@@ -97,82 +97,88 @@ public sealed class LocalSocks5RelayBridge : IDisposable
             try
             {
                 using var clientStream = new NetworkStream(client, ownsSocket: false);
-                using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                hsCts.CancelAfter(TimeSpan.FromSeconds(10));
-
-                // 1. SOCKS5 握手：仅本机 Redirector.bin 连入，免认证 (0x00)
-                var header = new byte[2];
-                await clientStream.ReadExactlyAsync(header, hsCts.Token).ConfigureAwait(false);
-                if (header[0] != 0x05) return;
-                int nMethods = header[1];
-                if (nMethods > 0)
-                {
-                    var methods = new byte[nMethods];
-                    await clientStream.ReadExactlyAsync(methods, hsCts.Token).ConfigureAwait(false);
-                }
-                await clientStream.WriteAsync(new byte[] { 0x05, 0x00 }, hsCts.Token).ConfigureAwait(false);
-
-                // 2. 读取 SOCKS5 请求头 [VER, CMD, RSV, ATYP]
-                var reqHead = new byte[4];
-                await clientStream.ReadExactlyAsync(reqHead, hsCts.Token).ConfigureAwait(false);
-                if (reqHead[0] != 0x05) return;
-                byte cmd = reqHead[1];
-                byte atyp = reqHead[3];
-
+                byte cmd;
                 string targetHost;
-                switch (atyp)
-                {
-                    case 0x01: // IPv4
-                    {
-                        var addr = new byte[4];
-                        await clientStream.ReadExactlyAsync(addr, hsCts.Token).ConfigureAwait(false);
-                        targetHost = new IPAddress(addr).ToString();
-                        break;
-                    }
-                    case 0x03: // 域名
-                    {
-                        var lenBuf = new byte[1];
-                        await clientStream.ReadExactlyAsync(lenBuf, hsCts.Token).ConfigureAwait(false);
-                        var domBuf = new byte[lenBuf[0]];
-                        await clientStream.ReadExactlyAsync(domBuf, hsCts.Token).ConfigureAwait(false);
-                        targetHost = Encoding.ASCII.GetString(domBuf);
-                        break;
-                    }
-                    case 0x04: // IPv6（不带方括号保存，按上游协议分别适配）
-                    {
-                        var addr = new byte[16];
-                        await clientStream.ReadExactlyAsync(addr, hsCts.Token).ConfigureAwait(false);
-                        targetHost = new IPAddress(addr).ToString();
-                        break;
-                    }
-                    default:
-                        await SendSocks5ReplyAsync(clientStream, 0x08, hsCts.Token).ConfigureAwait(false);
-                        return;
-                }
+                int targetPort;
 
-                var portBuf = new byte[2];
-                await clientStream.ReadExactlyAsync(portBuf, hsCts.Token).ConfigureAwait(false);
-                int targetPort = (portBuf[0] << 8) | portBuf[1];
-
-                // 3. 分发 CMD=0x03 (UDP ASSOCIATE) 或 CMD=0x01 (TCP CONNECT)
-                if (cmd == 0x03)
+                // 握手阶段独立 10s 超时，握手完毕立刻释放 CancellationTokenSource，避免长连接残留定时器
+                using (var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    if (!_enableDnsOverTcp || _dnsResolver is null)
+                    hsCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+                    // 1. SOCKS5 握手：仅本机 Redirector.bin 连入，免认证 (0x00)
+                    var header = new byte[2];
+                    await clientStream.ReadExactlyAsync(header, hsCts.Token).ConfigureAwait(false);
+                    if (header[0] != 0x05) return;
+                    int nMethods = header[1];
+                    if (nMethods > 0)
+                    {
+                        var methods = new byte[nMethods];
+                        await clientStream.ReadExactlyAsync(methods, hsCts.Token).ConfigureAwait(false);
+                    }
+                    await clientStream.WriteAsync(new byte[] { 0x05, 0x00 }, hsCts.Token).ConfigureAwait(false);
+
+                    // 2. 读取 SOCKS5 请求头 [VER, CMD, RSV, ATYP]
+                    var reqHead = new byte[4];
+                    await clientStream.ReadExactlyAsync(reqHead, hsCts.Token).ConfigureAwait(false);
+                    if (reqHead[0] != 0x05) return;
+                    cmd = reqHead[1];
+                    byte atyp = reqHead[3];
+
+                    switch (atyp)
+                    {
+                        case 0x01: // IPv4
+                        {
+                            var addr = new byte[4];
+                            await clientStream.ReadExactlyAsync(addr, hsCts.Token).ConfigureAwait(false);
+                            targetHost = new IPAddress(addr).ToString();
+                            break;
+                        }
+                        case 0x03: // 域名
+                        {
+                            var lenBuf = new byte[1];
+                            await clientStream.ReadExactlyAsync(lenBuf, hsCts.Token).ConfigureAwait(false);
+                            var domBuf = new byte[lenBuf[0]];
+                            await clientStream.ReadExactlyAsync(domBuf, hsCts.Token).ConfigureAwait(false);
+                            targetHost = Encoding.ASCII.GetString(domBuf);
+                            break;
+                        }
+                        case 0x04: // IPv6（不带方括号保存，按上游协议分别适配）
+                        {
+                            var addr = new byte[16];
+                            await clientStream.ReadExactlyAsync(addr, hsCts.Token).ConfigureAwait(false);
+                            targetHost = new IPAddress(addr).ToString();
+                            break;
+                        }
+                        default:
+                            await SendSocks5ReplyAsync(clientStream, 0x08, hsCts.Token).ConfigureAwait(false);
+                            return;
+                    }
+
+                    var portBuf = new byte[2];
+                    await clientStream.ReadExactlyAsync(portBuf, hsCts.Token).ConfigureAwait(false);
+                    targetPort = (portBuf[0] << 8) | portBuf[1];
+
+                    if (cmd == 0x03 && (!_enableDnsOverTcp || _dnsResolver is null))
                     {
                         await SendSocks5ReplyAsync(clientStream, 0x07, hsCts.Token).ConfigureAwait(false);
                         return;
                     }
+                    if (cmd is not (0x01 or 0x03))
+                    {
+                        await SendSocks5ReplyAsync(clientStream, 0x07, hsCts.Token).ConfigureAwait(false);
+                        return;
+                    }
+                }
+
+                // 3. 分发 CMD=0x03 (UDP ASSOCIATE) 或 CMD=0x01 (TCP CONNECT)
+                if (cmd == 0x03)
+                {
                     await HandleUdpAssociateAsync(clientStream, ct).ConfigureAwait(false);
                     return;
                 }
 
-                if (cmd != 0x01)
-                {
-                    await SendSocks5ReplyAsync(clientStream, 0x07, hsCts.Token).ConfigureAwait(false);
-                    return;
-                }
-
-                await HandleTcpConnectAsync(client, clientStream, targetHost, targetPort, hsCts.Token, ct).ConfigureAwait(false);
+                await HandleTcpConnectAsync(client, clientStream, targetHost, targetPort, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (ObjectDisposedException) { }
@@ -188,57 +194,74 @@ public sealed class LocalSocks5RelayBridge : IDisposable
 
     private async Task HandleTcpConnectAsync(
         Socket client, NetworkStream clientStream, string targetHost, int targetPort,
-        CancellationToken hsCt, CancellationToken lifetimeCt)
+        CancellationToken lifetimeCt)
     {
-        using var upstreamSocket = await ConnectIpv4FirstAsync(_upstream.Host, _upstream.Port, hsCt).ConfigureAwait(false);
-        using var upstreamStream = new NetworkStream(upstreamSocket, ownsSocket: false);
-
-        bool connectOk;
+        Socket upstreamSocket;
         byte[] leftover = Array.Empty<byte>();
-        if (_upstream.IsHttp)
+        using (var dialCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt))
         {
-            (connectOk, leftover) = await EstablishHttpConnectAsync(
-                upstreamStream, targetHost, targetPort, _upstream.Username, _upstream.Password, hsCt).ConfigureAwait(false);
+            dialCts.CancelAfter(TimeSpan.FromSeconds(10));
+            upstreamSocket = await ConnectIpv4FirstAsync(_upstream.Host, _upstream.Port, dialCts.Token).ConfigureAwait(false);
+            try
+            {
+                using var hsStream = new NetworkStream(upstreamSocket, ownsSocket: false);
+                bool connectOk;
+                if (_upstream.IsHttp)
+                {
+                    (connectOk, leftover) = await EstablishHttpConnectAsync(
+                        hsStream, targetHost, targetPort, _upstream.Username, _upstream.Password, dialCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    connectOk = await EstablishSocks5TcpConnectAsync(
+                        hsStream, targetHost, targetPort, _upstream.Username, _upstream.Password, dialCts.Token).ConfigureAwait(false);
+                }
+
+                if (!connectOk)
+                {
+                    await SendSocks5ReplyAsync(clientStream, 0x05, dialCts.Token).ConfigureAwait(false);
+                    upstreamSocket.Dispose();
+                    return;
+                }
+
+                await SendSocks5ReplyAsync(clientStream, 0x00, dialCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                upstreamSocket.Dispose();
+                throw;
+            }
         }
-        else
+
+        using (upstreamSocket)
+        using (var upstreamStream = new NetworkStream(upstreamSocket, ownsSocket: false))
         {
-            connectOk = await EstablishSocks5TcpConnectAsync(
-                upstreamStream, targetHost, targetPort, _upstream.Username, _upstream.Password, hsCt).ConfigureAwait(false);
-        }
+            if (leftover.Length > 0)
+                await clientStream.WriteAsync(leftover, lifetimeCt).ConfigureAwait(false);
 
-        if (!connectOk)
-        {
-            await SendSocks5ReplyAsync(clientStream, 0x05, hsCt).ConfigureAwait(false);
-            return;
-        }
+            // 双向透明转发（正确处理 TCP 半关闭；客户端发完 FIN 后给服务端留 30s 响应窗口）
+            using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
+            var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, pumpCts.Token);
+            var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, pumpCts.Token);
+            var firstDone = await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
+            var other = firstDone == c2u ? u2c : c2u;
 
-        await SendSocks5ReplyAsync(clientStream, 0x00, hsCt).ConfigureAwait(false);
+            using var graceCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
+            graceCts.CancelAfter(firstDone == c2u ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(5));
+            try
+            {
+                await other.WaitAsync(graceCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                pumpCts.Cancel();
+            }
 
-        if (leftover.Length > 0)
-            await clientStream.WriteAsync(leftover, lifetimeCt).ConfigureAwait(false);
-
-        // 双向透明转发（正确处理 TCP 半关闭；客户端发完 FIN 后给服务端留 30s 响应窗口）
-        using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
-        var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, pumpCts.Token);
-        var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, pumpCts.Token);
-        var firstDone = await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
-        var other = firstDone == c2u ? u2c : c2u;
-
-        using var graceCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
-        graceCts.CancelAfter(firstDone == c2u ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(5));
-        try
-        {
-            await other.WaitAsync(graceCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
             pumpCts.Cancel();
+            try { client.Shutdown(SocketShutdown.Both); } catch { }
+            try { upstreamSocket.Shutdown(SocketShutdown.Both); } catch { }
+            try { await Task.WhenAll(c2u, u2c).ConfigureAwait(false); } catch { }
         }
-
-        pumpCts.Cancel();
-        try { client.Shutdown(SocketShutdown.Both); } catch { }
-        try { upstreamSocket.Shutdown(SocketShutdown.Both); } catch { }
-        try { await Task.WhenAll(c2u, u2c).ConfigureAwait(false); } catch { }
     }
 
     /// <summary>
@@ -301,7 +324,8 @@ public sealed class LocalSocks5RelayBridge : IDisposable
 
                 var raw = pkt.Buffer;
                 var sender = pkt.RemoteEndPoint;
-                _ = Task.Run(() => HandleSocks5UdpDatagramAsync(udp, raw, sender, assocCts.Token), CancellationToken.None);
+                // 上游 DNS 解析使用桥级 lifetimeCt（防止单个 UDP 关联关闭取消其他并发查询共享的 _inFlight 任务）
+                _ = Task.Run(() => HandleSocks5UdpDatagramAsync(udp, raw, sender, lifetimeCt, assocCts.Token), CancellationToken.None);
             }
         }
         finally
@@ -312,7 +336,8 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         }
     }
 
-    private async Task HandleSocks5UdpDatagramAsync(UdpClient udp, byte[] datagram, IPEndPoint sender, CancellationToken ct)
+    private async Task HandleSocks5UdpDatagramAsync(
+        UdpClient udp, byte[] datagram, IPEndPoint sender, CancellationToken resolverCt, CancellationToken assocCt)
     {
         if (_dnsResolver is null) return;
         if (!TryParseSocks5UdpHeader(datagram, out int headerLen, out int dstPort))
@@ -330,14 +355,14 @@ public sealed class LocalSocks5RelayBridge : IDisposable
 
         try
         {
-            var answer = await _dnsResolver.ResolveAsync(query, ct).ConfigureAwait(false);
-            if (answer is not { Length: >= 12 } || ct.IsCancellationRequested) return;
+            var answer = await _dnsResolver.ResolveAsync(query, resolverCt).ConfigureAwait(false);
+            if (answer is not { Length: >= 12 } || assocCt.IsCancellationRequested) return;
 
             // 原样复用入站 SOCKS5 UDP 头（RSV+FRAG+ATYP+DST.ADDR+DST.PORT）+ DNS 应答体
             var responsePacket = new byte[headerLen + answer.Length];
             Buffer.BlockCopy(datagram, 0, responsePacket, 0, headerLen);
             Buffer.BlockCopy(answer, 0, responsePacket, headerLen, answer.Length);
-            await udp.SendAsync(responsePacket, sender, ct).ConfigureAwait(false);
+            await udp.SendAsync(responsePacket, sender, assocCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }

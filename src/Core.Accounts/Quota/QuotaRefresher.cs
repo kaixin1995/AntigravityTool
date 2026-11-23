@@ -262,8 +262,9 @@ public class QuotaRefresher
         rawTier = freshTier;
 
         // 2 & 3. fetchAvailableModels 与 retrieveUserQuotaSummary 无先后依赖，并行发起显著降低总 RTT
+        var summaryCacheKey = $"{account.Id}|{rawTier ?? account.RawTier ?? ""}|{projectId ?? ""}";
         var modelsTask = FetchAvailableModelsRawAsync(account, projectId);
-        var summaryTask = FetchQuotaSummaryAsync(account, projectId, rawTier);
+        var summaryTask = FetchQuotaSummaryAsync(account, projectId, summaryCacheKey);
         await Task.WhenAll(modelsTask, summaryTask);
 
         var (modelsResponse, modelsError) = modelsTask.Result;
@@ -280,13 +281,20 @@ public class QuotaRefresher
         }
 
         // 在 ApplyModels 之前写入分组双桶，保证分组配额参与合并与 3P 隔离
-        var groups = summaryTask.Result;
+        var (groups, summaryGot403) = summaryTask.Result;
         if (groups is not null)
             account.QuotaGroups = groups;
 
         // 4. 合并模型配额 + 分组双桶 + 3P 隔离
         if (modelsResponse is not null)
         {
+            // 仅当账号本身健康（fetchAvailableModels 成功）而摘要端点仍 403 时，才记入 6 小时冷却；
+            // 防止 PRO 账号因临时 validation_required 同时 403 被误冷却 6 小时
+            if (summaryGot403 && modelsError is null)
+            {
+                SummaryForbiddenUntil[summaryCacheKey] = DateTimeOffset.UtcNow.Add(Summary403Cooldown);
+                AppLog.Debug($"账号 {account.Email} 配额摘要端点返回 403，已缓存跳过 {Summary403Cooldown.TotalHours:0} 小时（不影响模型列表配额）");
+            }
             // 请求成功即清除陈旧的 403 标记
             account.Forbidden = false;
             account.ForbiddenReason = null;
@@ -568,13 +576,12 @@ public class QuotaRefresher
 
     // ---------- retrieveUserQuotaSummary ----------
 
-    private async Task<List<QuotaGroup>?> FetchQuotaSummaryAsync(Account account, string? projectId, string? rawTier)
+    private async Task<(List<QuotaGroup>? Groups, bool Got403)> FetchQuotaSummaryAsync(Account account, string? projectId, string summaryCacheKey)
     {
-        var summaryCacheKey = $"{account.Id}|{rawTier ?? account.RawTier ?? ""}|{projectId ?? ""}";
         if (SummaryForbiddenUntil.TryGetValue(summaryCacheKey, out var blockedUntil))
         {
             if (DateTimeOffset.UtcNow < blockedUntil)
-                return null;
+                return (null, false);
             SummaryForbiddenUntil.TryRemove(summaryCacheKey, out _);
         }
 
@@ -594,21 +601,17 @@ public class QuotaRefresher
                     int status = (int)res.StatusCode;
                     // 401：token 过期直接中止，由上层走 401 刷新重试，不白打 sandbox
                     if (status == 401)
-                        return null;
-                    // 403：该账号/套餐无配额摘要权限，缓存冷却 6 小时且不再盲打 sandbox 浪费 RTT
+                        return (null, false);
+                    // 403：不再盲打 sandbox 浪费 RTT，由上层在确认账号健康后再记入 6 小时冷却
                     if (status == 403)
-                    {
-                        SummaryForbiddenUntil[summaryCacheKey] = DateTimeOffset.UtcNow.Add(Summary403Cooldown);
-                        AppLog.Debug($"账号 {account.Email} 配额摘要端点返回 403，已缓存跳过 {Summary403Cooldown.TotalHours:0} 小时（不影响模型列表配额）");
-                        return null;
-                    }
+                        return (null, true);
                     AppLog.Warn($"配额摘要 {ep} 返回 {status}，尝试下一端点");
                     continue;
                 }
                 var summary = JsonUtil.TryDeserialize<QuotaSummaryResponse>(await res.Content.ReadAsStringAsync());
                 if (summary?.Groups is null) continue;
 
-                return summary.Groups.Select(g => new QuotaGroup
+                var list = summary.Groups.Select(g => new QuotaGroup
                 {
                     DisplayName = g.DisplayName ?? "",
                     Description = g.Description,
@@ -623,13 +626,14 @@ public class QuotaRefresher
                             ObservedAt = Account.NowSec(),
                         }).ToList(),
                 }).ToList();
+                return (list, false);
             }
             catch (Exception ex)
             {
                 AppLog.Warn($"配额摘要请求失败 {ep}：{ex.Message}");
             }
         }
-        return null;
+        return (null, false);
     }
 
     // ---------- 403 分类 ----------

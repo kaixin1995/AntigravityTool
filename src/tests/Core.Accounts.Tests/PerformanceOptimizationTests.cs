@@ -103,11 +103,54 @@ public class PerformanceOptimizationTests
         Assert.Single(acc.QuotaGroups);
     }
 
+    [Fact]
+    public async Task QuotaRefresher_TemporaryValidation403_DoesNotPoisonSummaryCooldownAfterUnlock()
+    {
+        QuotaRefresher.ClearSummary403Cache();
+
+        var handler = new ParallelQuotaStubHandler
+        {
+            CurrentTier = "g1-pro-tier",
+            ModelsReturn403Validation = true,
+            SummaryReturns403 = true,
+        };
+        using var http = new HttpClient(handler);
+        var refresher = new QuotaRefresher(OutboundProxyOptions.DirectOnly, http);
+
+        var acc = new Account
+        {
+            Id = "acc-val-" + Guid.NewGuid().ToString("N")[..8],
+            Email = "pro.val@gmail.com",
+            Token = new TokenData
+            {
+                AccessToken = "ya29.fake",
+                RefreshToken = "1//fake",
+                ExpiryTimestamp = Account.NowSec() + 3600,
+                ProjectId = "proj-1",
+            },
+        };
+
+        // 临时验证锁期间：models 与 summary 双 403，不应污染 summary 6 小时冷却
+        var locked = await refresher.RefreshAsync(acc);
+        Assert.NotNull(locked.Error);
+        Assert.True(acc.IsValidationBlocked);
+        Assert.Equal(1, handler.SummaryProdHits);
+
+        // 解锁后（同一账号同一 PRO tier）：应立即正常拉取 summary 双桶，不被误跳过
+        handler.ModelsReturn403Validation = false;
+        handler.SummaryReturns403 = false;
+        var unlocked = await refresher.RefreshAsync(acc);
+        Assert.Null(unlocked.Error);
+        Assert.Equal(2, handler.SummaryProdHits);
+        Assert.Single(acc.QuotaGroups);
+    }
+
     private sealed class ParallelQuotaStubHandler : HttpMessageHandler
     {
         private int _inFlightParallel;
         public volatile bool ObservedParallelOverlap;
         public string CurrentTier = "standard-tier";
+        public bool ModelsReturn403Validation;
         public bool SummaryReturns403 = true;
         public int SummaryProdHits;
         public int SummarySandboxHits;
@@ -129,6 +172,8 @@ public class PerformanceOptimizationTests
                 try
                 {
                     await Task.Delay(80, ct);
+                    if (ModelsReturn403Validation)
+                        return JsonResp(HttpStatusCode.Forbidden, """{"error":"validation_required: verify your account"}""");
                     const string json = """
                         {
                           "models": {
