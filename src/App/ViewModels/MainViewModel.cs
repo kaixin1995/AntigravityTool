@@ -10,6 +10,7 @@ public partial class MainViewModel : ObservableObject
     public DashboardViewModel Dashboard { get; }
     public AccountsViewModel Accounts { get; }
     public ProxyViewModel ProxyVm { get; }
+    public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
 
     [ObservableProperty]
@@ -19,6 +20,7 @@ public partial class MainViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsDashboardPage))]
     [NotifyPropertyChangedFor(nameof(IsAccountsPage))]
     [NotifyPropertyChangedFor(nameof(IsProxyPage))]
+    [NotifyPropertyChangedFor(nameof(IsLogsPage))]
     [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
     private string _currentPageKey = "dashboard";
 
@@ -31,6 +33,7 @@ public partial class MainViewModel : ObservableObject
     public bool IsDashboardPage => CurrentPageKey == "dashboard";
     public bool IsAccountsPage => CurrentPageKey == "accounts";
     public bool IsProxyPage => CurrentPageKey == "proxy";
+    public bool IsLogsPage => CurrentPageKey == "logs";
     public bool IsSettingsPage => CurrentPageKey == "settings";
 
     public bool IsDarkTheme => !string.Equals(AppServices.Config?.Theme, "light", StringComparison.OrdinalIgnoreCase);
@@ -40,11 +43,13 @@ public partial class MainViewModel : ObservableObject
         DashboardViewModel dashboard,
         AccountsViewModel accounts,
         ProxyViewModel proxy,
+        LogsViewModel logs,
         SettingsViewModel settings)
     {
         Dashboard = dashboard;
         Accounts = accounts;
         ProxyVm = proxy;
+        Logs = logs;
         Settings = settings;
         _currentView = dashboard;
 
@@ -78,6 +83,7 @@ public partial class MainViewModel : ObservableObject
         {
             "accounts" => "accounts",
             "proxy" => "proxy",
+            "logs" => "logs",
             "settings" => "settings",
             _ => "dashboard",
         };
@@ -86,6 +92,7 @@ public partial class MainViewModel : ObservableObject
         {
             "accounts" => Accounts,
             "proxy" => ProxyVm,
+            "logs" => Logs,
             "settings" => Settings,
             _ => Dashboard,
         };

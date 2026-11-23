@@ -525,6 +525,11 @@
                             <TextBox Style="{DynamicResource InputMono}" Width="72" Margin="12,0,6,0" Text="{Binding IcmpDelay}"/>
                             <TextBlock Text="ms" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                         </StackPanel>
+
+                        <Border Style="{DynamicResource CardInset}" Margin="0,14,0,0" Padding="11,8">
+                            <TextBlock Text="说明：本进程代理基于 netfilter2 按进程路径正则分流，不支持按 IP/CIDR 网段单独绕过。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11" TextWrapping="Wrap"/>
+                        </Border>
                     </StackPanel>
                 </Border>
             </UniformGrid>
@@ -548,9 +553,32 @@
                             <TextBlock Text="由上方 Desktop / CLI 开关与路径自动生成内核拦截正则，并自动对本程序转发器进程做防回环放行；下方可按需追加自定义 Handle / Bypass 规则（如浏览器等其他程序）。"
                                        Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
-                        <ComboBox Grid.Column="1" Style="{DynamicResource Select}" Width="230"
-                                  ItemsSource="{Binding RuleSets}" SelectedItem="{Binding SelectedRuleSet}"
-                                  DisplayMemberPath="Name" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ComboBox Style="{DynamicResource Select}" Width="210"
+                                      ItemsSource="{Binding RuleSets}" SelectedItem="{Binding SelectedRuleSet}"
+                                      DisplayMemberPath="Name" VerticalAlignment="Center"/>
+                            <Button Style="{DynamicResource BtnGhost}" Content="删除组" Margin="6,0,0,0"
+                                    FontSize="11.5" Foreground="{DynamicResource Brush.Error}"
+                                    Visibility="{Binding CanDeleteSelectedRuleSet, Converter={StaticResource BoolToVis}}"
+                                    Command="{Binding DeleteSelectedRuleSetCommand}"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 自定义规则组快速新建 -->
+                    <Grid Margin="0,4,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="220"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="自定义规则组" Style="{DynamicResource TextMuted}"
+                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBox Grid.Column="1" Style="{DynamicResource Input}" Height="32" Padding="10,5" FontSize="12"
+                                 Text="{Binding NewRuleSetName, UpdateSourceTrigger=PropertyChanged}"
+                                 Tag="输入新规则组名称…"/>
+                        <Button Grid.Column="2" Style="{DynamicResource BtnCompact}" Content="＋ 新建规则组"
+                                Margin="8,0,0,0" Command="{Binding CreateRuleSetCommand}"/>
                     </Grid>
 
                     <!-- 内联新增自定义规则 -->

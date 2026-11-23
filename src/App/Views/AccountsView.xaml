@@ -24,7 +24,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0">
+            <StackPanel Grid.Column="0" Margin="0,0,14,0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="账号管理" Style="{DynamicResource TextTitle}"/>
                     <Border Style="{DynamicResource BadgeInfo}" Margin="12,2,0,0">
@@ -35,13 +35,16 @@
                     </Border>
                     <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,0">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
-                            <Run Text="健康 "/>
+                            <Run Text="可用 "/>
                             <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
                         </TextBlock>
                     </Border>
                 </StackPanel>
-                <TextBlock Text="支持 OAuth 个人/企业授权、Refresh Token 批量导入、双桶配额监控与三端一键切号"
-                           Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding AutoRefreshStatusText}">
+                    <Run Text="双桶配额监控与三端手动切号  ·  "/>
+                    <Run Text="{Binding AutoRefreshStatusText, Mode=OneWay}" Foreground="{DynamicResource Brush.ContentSub}"/>
+                </TextBlock>
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -49,6 +52,8 @@
                         Click="OnAddAccount"/>
                 <Button Style="{DynamicResource BtnSecondary}" Content="批量导入" Margin="0,0,8,0"
                         Click="OnImportTokens"/>
+                <Button Style="{DynamicResource BtnSecondary}" Content="导出备份" Margin="0,0,8,0"
+                        Command="{Binding ExportAccountsCommand}"/>
                 <Button Style="{DynamicResource BtnSecondary}" Content="全量刷新"
                         Command="{Binding RefreshAllCommand}"/>
             </StackPanel>
@@ -74,6 +79,15 @@
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="异常"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=abnormal, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="abnormal"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="ULTRA"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=ultra, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="ultra"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="PRO"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=pro, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="pro"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="FREE"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=free, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="free"/>
                 </StackPanel>
             </Border>
 
@@ -275,6 +289,9 @@
                                             <Button Style="{DynamicResource BtnGhost}" Content="刷新" FontSize="11.5" Padding="7,3"
                                                     Command="{Binding DataContext.RefreshQuotaCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="详情" FontSize="11.5" Padding="7,3"
+                                                    ToolTip="编辑备注、优先级、模型配额与设备指纹"
+                                                    Click="OnEditAccountDetail" Tag="{Binding}"/>
                                             <Button Style="{DynamicResource BtnGhost}" Content="复制" FontSize="11.5" Padding="7,3"
                                                     ToolTip="复制邮箱"
                                                     Command="{Binding DataContext.CopyEmailCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"

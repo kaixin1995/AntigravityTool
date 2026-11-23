@@ -18,8 +18,13 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="仪表盘" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="账号算力池健康总览 · 实时进程代理 · 客户端凭据状态"
-                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                        <TextBlock Text="账号算力池健康总览 · 实时进程代理 · 客户端凭据状态"
+                                   Style="{DynamicResource TextMuted}"/>
+                        <TextBlock Text="  ·  " Style="{DynamicResource TextMuted}" Opacity="0.5"/>
+                        <TextBlock Text="{Binding AutoRefreshStatusText}" Style="{DynamicResource TextMuted}"
+                                   Foreground="{DynamicResource Brush.ContentSub}"/>
+                    </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Style="{DynamicResource BtnSecondary}" Content="重载状态" Margin="0,0,10,0"
@@ -176,9 +181,15 @@
                             <TextBlock Text="{Binding BestAccountSubtitle}" Style="{DynamicResource TextMuted}"
                                        Margin="0,6,0,22" TextTrimming="CharacterEllipsis"/>
                             <StackPanel Orientation="Horizontal">
-                                <Button Style="{DynamicResource BtnPrimary}" Content="一键切号（自动识别目标）"
-                                        Command="{Binding SwitchToBestCommand}"
-                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,10,0"/>
+                                <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切至 IDE"
+                                        Command="{Binding SwitchBestToIdeCommand}"
+                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,7,0"/>
+                                <Button Style="{DynamicResource BtnCompact}" Content="切至 agy"
+                                        Command="{Binding SwitchBestToAgyCommand}"
+                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,7,0"/>
+                                <Button Style="{DynamicResource BtnCompact}" Content="切至经典款"
+                                        Command="{Binding SwitchBestToClassicCommand}"
+                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,8,0"/>
                                 <Button Style="{DynamicResource BtnGhost}" Content="管理账号 →"
                                         Command="{Binding GoToPageCommand}" CommandParameter="accounts"/>
                             </StackPanel>
@@ -194,7 +205,11 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="进程代理实况" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="进程代理实况" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding TotalTrafficText}" FontFamily="{StaticResource Font.Mono}" FontSize="11"
+                                           Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                            </StackPanel>
                             <Border Grid.Column="1" CornerRadius="12" Padding="10,3.5">
                                 <Border.Style>
                                     <Style TargetType="Border">
@@ -320,6 +335,10 @@
                                 </StackPanel>
                                 <TextBlock Text="{Binding IdeAccountText}" Style="{DynamicResource TextBase}"
                                            FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding IdeQuotaText}" Style="{DynamicResource TextMuted}"
+                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding IdeQuotaText, Converter={StaticResource StrToVis}}"/>
                             </StackPanel>
                         </Border>
 
@@ -343,6 +362,10 @@
                                 </StackPanel>
                                 <TextBlock Text="{Binding AgyAccountText}" Style="{DynamicResource TextBase}"
                                            FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding AgyQuotaText}" Style="{DynamicResource TextMuted}"
+                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding AgyQuotaText, Converter={StaticResource StrToVis}}"/>
                             </StackPanel>
                         </Border>
 
@@ -366,6 +389,10 @@
                                 </StackPanel>
                                 <TextBlock Text="{Binding ClassicAccountText}" Style="{DynamicResource TextBase}"
                                            FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding ClassicQuotaText}" Style="{DynamicResource TextMuted}"
+                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding ClassicQuotaText, Converter={StaticResource StrToVis}}"/>
                             </StackPanel>
                         </Border>
                     </UniformGrid>

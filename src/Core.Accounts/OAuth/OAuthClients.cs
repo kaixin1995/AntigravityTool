@@ -201,8 +201,8 @@ public class OAuthService
     public async Task<TokenResponse?> RefreshTokenAsync(string refreshToken, OAuthClient client)
         => (await RefreshTokenWithStatusAsync(refreshToken, client)).Token;
 
-    /// <summary>userinfo 端点取邮箱。</summary>
-    public async Task<string?> FetchEmailAsync(string accessToken)
+    /// <summary>userinfo 端点取邮箱与显示名。</summary>
+    public async Task<(string? Email, string? Name)> FetchUserInfoAsync(string accessToken)
     {
         try
         {
@@ -210,16 +210,23 @@ public class OAuthService
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
             req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
             using var res = await Client.SendAsync(req);
-            if (!res.IsSuccessStatusCode) return null;
+            if (!res.IsSuccessStatusCode) return (null, null);
             using var json = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            return json.RootElement.TryGetProperty("email", out var email) ? email.GetString() : null;
+            var root = json.RootElement;
+            var email = root.TryGetProperty("email", out var e) ? e.GetString() : null;
+            var name = root.TryGetProperty("name", out var n) ? n.GetString() : null;
+            return (email, name);
         }
         catch (Exception ex)
         {
             AppLog.Warn($"userinfo 获取失败：{ex.Message}");
-            return null;
+            return (null, null);
         }
     }
+
+    /// <summary>userinfo 端点取邮箱（兼容封装）。</summary>
+    public async Task<string?> FetchEmailAsync(string accessToken)
+        => (await FetchUserInfoAsync(accessToken)).Email;
 
     // ---------- 内部 ----------
 

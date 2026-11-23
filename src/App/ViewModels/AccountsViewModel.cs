@@ -47,13 +47,32 @@ public partial class AccountRowVm : ObservableObject
         : Model.IsOauthInvalid ? "OAuth 失效"
         : Model.Forbidden ? "403 冻结"
         : Model.IsValidationBlocked ? "验证锁"
-        : Model.Disabled ? "已停用" : "正常";
+        : Model.Disabled ? "已停用"
+        : IsQuotaExhausted ? "配额耗尽" : "正常";
 
     public string StatusKind => Model.IsBanned || Model.IsOauthInvalid ? "error"
-        : Model.Forbidden || Model.IsValidationBlocked ? "warning"
+        : Model.Forbidden || Model.IsValidationBlocked || IsQuotaExhausted ? "warning"
         : Model.Disabled ? "muted" : "success";
 
-    public string StatusTooltip => Model.DisabledReason ?? Model.ForbiddenReason ?? Model.ValidationReason ?? "账号状态正常";
+    public bool IsQuotaExhausted
+    {
+        get
+        {
+            var observed = new List<int>();
+            if (GeminiWeeklyPct >= 0) observed.Add(GeminiWeeklyPct);
+            if (Gemini5hPct >= 0) observed.Add(Gemini5hPct);
+            if (ClaudeWeeklyPct >= 0) observed.Add(ClaudeWeeklyPct);
+            if (Claude5hPct >= 0) observed.Add(Claude5hPct);
+            return observed.Count > 0 && observed.All(p => p <= 0);
+        }
+    }
+
+    public bool HasDeviceProfile => Model.DeviceProfile is not null;
+
+    public string StatusTooltip => Model.DisabledReason
+        ?? Model.ForbiddenReason
+        ?? Model.ValidationReason
+        ?? (IsQuotaExhausted ? "所有已观测模型组配额均为 0%，等待重置" : "账号状态正常");
     public bool IsDisabled => Model.Disabled;
     public string ToggleDisableLabel => Model.Disabled ? "启用" : "停用";
 
@@ -107,10 +126,29 @@ public partial class AccountRowVm : ObservableObject
         _ => "#6366f1",
     };
 
-    private static string FormatTooltip(string label, QuotaBucket? b) =>
-        b is null ? $"{label}：暂无数据"
-        : string.IsNullOrEmpty(b.ResetTime) ? $"{label}：{b.Percentage}%"
-        : $"{label}：{b.Percentage}%（重置：{b.ResetTime}）";
+    private static string FormatTooltip(string label, QuotaBucket? b)
+    {
+        if (b is null) return $"{label}：暂无数据";
+        var countdown = FormatResetCountdown(b.ResetTime);
+        return string.IsNullOrEmpty(countdown)
+            ? $"{label}：{b.Percentage}%"
+            : $"{label}：{b.Percentage}%（{countdown}）";
+    }
+
+    public static string FormatResetCountdown(string? resetTime)
+    {
+        if (string.IsNullOrWhiteSpace(resetTime)) return "";
+        if (!DateTimeOffset.TryParse(resetTime, out var target)) return $"重置：{resetTime}";
+        var local = target.ToLocalTime();
+        var delta = target - DateTimeOffset.UtcNow;
+        if (delta <= TimeSpan.Zero) return "已到重置时间";
+        string rel = delta.TotalDays >= 1
+            ? $"{(int)delta.TotalDays}天{delta.Hours}小时后重置"
+            : delta.TotalHours >= 1
+                ? $"{(int)delta.TotalHours}小时{delta.Minutes}分后重置"
+                : $"{Math.Max(1, (int)Math.Ceiling(delta.TotalMinutes))}分钟后重置";
+        return $"{rel}（{local:MM-dd HH:mm}）";
+    }
 
     private (QuotaBucket?, QuotaBucket?) GetBuckets(string kind)
     {
@@ -134,6 +172,8 @@ public partial class AccountRowVm : ObservableObject
 
 public partial class AccountsViewModel : ObservableObject
 {
+    private int _refreshingAll;
+
     [ObservableProperty]
     private ObservableCollection<AccountRowVm> _accounts = new();
 
@@ -141,13 +181,16 @@ public partial class AccountsViewModel : ObservableObject
     private string _searchText = "";
 
     [ObservableProperty]
-    private string _statusFilter = "all"; // all|ok|abnormal
+    private string _statusFilter = "all"; // all|ok|abnormal|ultra|pro|free
 
     [ObservableProperty]
     private bool _isBusy;
 
     [ObservableProperty]
     private string _busyText = "";
+
+    [ObservableProperty]
+    private string _autoRefreshStatusText = "自动刷新：准备中";
 
     [ObservableProperty]
     private AccountRowVm? _selectedAccount;
@@ -169,6 +212,10 @@ public partial class AccountsViewModel : ObservableObject
                 {
                     "ok" => a.StatusKind == "success",
                     "abnormal" => a.StatusKind != "success",
+                    "ultra" => string.Equals(a.Tier, "ULTRA", StringComparison.OrdinalIgnoreCase),
+                    "pro" => string.Equals(a.Tier, "PRO", StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(a.Tier, "ENTERPRISE", StringComparison.OrdinalIgnoreCase),
+                    "free" => string.Equals(a.Tier, "FREE", StringComparison.OrdinalIgnoreCase),
                     _ => true,
                 };
             }).ToList();
@@ -253,44 +300,100 @@ public partial class AccountsViewModel : ObservableObject
         finally { IsBusy = false; }
     }
 
-    /// <summary>静默全量刷新（受控并发 + 滑动延迟，含 401 自动重试）。</summary>
-    public async Task<(int Ok, int Fail)> RefreshAllSilentlyAsync()
+    /// <summary>静默全量刷新（受控并发 + 滑动延迟 + 防重入 + 末端一次性重建索引，含 401 自动重试与 429 缓存保底）。</summary>
+    public async Task<(int Ok, int Fail)> RefreshAllSilentlyAsync(CancellationToken ct = default)
     {
-        var all = await Task.Run(() => AppServices.AccountStore.ListAll());
-        int concurrency = Math.Clamp(AppServices.Config.AutoRefresh.Concurrency, 1, 10);
-        int staggerMs = Math.Clamp(AppServices.Config.AutoRefresh.SlideDelayMs, 0, 5000);
-        using var gate = new SemaphoreSlim(concurrency, concurrency);
-        int ok = 0, fail = 0;
+        if (Interlocked.CompareExchange(ref _refreshingAll, 1, 0) != 0)
+            return (0, 0);
 
-        var tasks = new List<Task>();
-        foreach (var account in all)
+        try
         {
-            await gate.WaitAsync();
-            tasks.Add(Task.Run(async () =>
-            {
-                try
-                {
-                    var outcome = await AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
-                        account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
-                    if (string.IsNullOrEmpty(outcome.Error)) Interlocked.Increment(ref ok);
-                    else Interlocked.Increment(ref fail);
-                }
-                catch (Exception ex)
-                {
-                    Interlocked.Increment(ref fail);
-                    AppLog.Warn($"[{account.Email}] 自动刷新失败：{ex.Message}");
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            }));
-            if (staggerMs > 0) await Task.Delay(staggerMs);
-        }
+            var all = await Task.Run(() => AppServices.AccountStore.ListAll(), ct);
+            var targets = all.Where(a => !a.IsBanned && !a.Disabled).ToList();
+            if (targets.Count == 0)
+                return (0, 0);
 
-        await Task.WhenAll(tasks);
-        await RefreshAsync();
-        return (ok, fail);
+            int concurrency = Math.Clamp(AppServices.Config.AutoRefresh.Concurrency, 1, 10);
+            int staggerMs = Math.Clamp(AppServices.Config.AutoRefresh.SlideDelayMs, 0, 5000);
+            using var gate = new SemaphoreSlim(concurrency, concurrency);
+            int ok = 0, fail = 0;
+
+            var tasks = new List<Task>();
+            foreach (var account in targets)
+            {
+                if (ct.IsCancellationRequested) break;
+                await gate.WaitAsync(ct);
+                tasks.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        var outcome = await AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                            account, acc => Task.Run(() => AppServices.AccountStore.SaveEntityOnly(acc)));
+                        if (string.IsNullOrEmpty(outcome.Error) || outcome.UsedCachedQuota)
+                            Interlocked.Increment(ref ok);
+                        else
+                            Interlocked.Increment(ref fail);
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.Increment(ref fail);
+                        AppLog.Warn($"[{account.Email}] 自动刷新失败：{ex.Message}");
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, ct));
+                if (staggerMs > 0)
+                {
+                    try { await Task.Delay(staggerMs, ct); }
+                    catch (OperationCanceledException) { break; }
+                }
+            }
+
+            try { await Task.WhenAll(tasks); } catch (OperationCanceledException) { }
+            await Task.Run(() => AppServices.AccountStore.CommitIndexAndNotify());
+            await RefreshAsync();
+            return (ok, fail);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _refreshingAll, 0);
+        }
+    }
+
+    [RelayCommand]
+    public void ExportAccounts()
+    {
+        if (AppServices.AccountStore is null) return;
+        var all = AppServices.AccountStore.ListAll();
+        if (all.Count == 0)
+        {
+            Toast?.Invoke("当前暂无可导出的账号");
+            return;
+        }
+        var warn = MessageBox.Show(
+            $"即将导出 {all.Count} 个账号的备份 JSON。\n\n⚠ 安全提醒：导出文件包含明文 refresh_token，请妥善保管并切勿上传或泄露给他人。",
+            "导出账号备份", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+        if (warn != MessageBoxResult.OK) return;
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "JSON 备份文件 (*.json)|*.json",
+            FileName = $"antigravity-accounts-{DateTime.Now:yyyyMMdd-HHmm}.json",
+            Title = "保存账号备份 JSON",
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var json = AppServices.AccountStore.ExportBackupJson();
+            System.IO.File.WriteAllText(dlg.FileName, json, System.Text.Encoding.UTF8);
+            Toast?.Invoke($"已导出 {all.Count} 个账号到 {System.IO.Path.GetFileName(dlg.FileName)}");
+        }
+        catch (Exception ex)
+        {
+            Toast?.Invoke($"导出失败：{ex.Message}");
+        }
     }
 
     [RelayCommand]

@@ -21,6 +21,17 @@ public partial class AccountsView : UserControl
         }
     }
 
+    private void OnEditAccountDetail(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: AccountRowVm row }) return;
+        var fresh = AppServices.AccountStore.GetById(row.Id) ?? row.Model;
+        var dlg = new Dialogs.AccountDetailDialog(fresh) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() == true && dlg.Saved)
+        {
+            _ = Vm.RefreshCommand.ExecuteAsync(null);
+        }
+    }
+
     private async void OnImportTokens(object sender, RoutedEventArgs e)
     {
         var dlg = new Dialogs.ImportTokenDialog { Owner = Window.GetWindow(this) };

@@ -50,11 +50,19 @@ public class SwitchService
         try
         {
             var status = ProcessKiller.Detect();
+            var fallbackDesktop = _config.Proxy?.Targets?.DesktopPath;
+            var ideExe = !string.IsNullOrWhiteSpace(_config.Paths.IdeExecutable)
+                ? _config.Paths.IdeExecutable
+                : (fallbackDesktop is not null && fallbackDesktop.Contains("IDE", StringComparison.OrdinalIgnoreCase) ? fallbackDesktop : null);
+            var classicExe = !string.IsNullOrWhiteSpace(_config.Paths.ClassicExecutable)
+                ? _config.Paths.ClassicExecutable
+                : (fallbackDesktop is not null && !fallbackDesktop.Contains("IDE", StringComparison.OrdinalIgnoreCase) ? fallbackDesktop : null);
 
-            // 2. 设备指纹（有绑定则写，无绑定跳过）
+            // 2. 设备指纹（首次切换前捕获原始基线 device_original.json；账号有绑定则写）
             if (account.DeviceProfile is { } fp)
             {
-                _fingerprints.WriteAll(fp, _injector, _config.Paths.IdeExecutable);
+                _fingerprints.CaptureGlobalOriginal();
+                _fingerprints.WriteAll(fp, _injector, target == SwitchTarget.Classic ? (classicExe ?? ideExe) : (ideExe ?? classicExe));
             }
 
             // 3. 凭据写入（按目标分发；统一先写系统凭据管理器——agy 与 IDE 2.6.0+ 共用真理源）
@@ -68,12 +76,14 @@ public class SwitchService
                 case SwitchTarget.Ide:
                 {
                     // state.vscdb 注入（IDE 命名变体）
-                    var db = VscDbInjector.FindExistingDb(_config.Paths.IdeExecutable, null, ideTarget: true);
+                    var db = VscDbInjector.FindExistingDb(ideExe, status.IdeUserDataDir, ideTarget: true);
                     bool dbOk = false;
                     if (db is not null)
                     {
                         _injector.InjectToken(db, account.Token, account.Token.ProjectId);
-                        dbOk = true;
+                        var verified = VscDbInjector.ReadKey(db, "agy.onboarding.lastLoginUsername");
+                        dbOk = string.Equals(verified, account.Token.Email, StringComparison.OrdinalIgnoreCase);
+                        if (!dbOk) AppLog.Warn($"IDE vscdb 回读校验不一致：{verified}");
                     }
                     else
                     {
@@ -103,12 +113,14 @@ public class SwitchService
                 default:
                 {
                     // 经典款：新版本（≥2.0）走凭据管理器；旧版 SQLite 与 IDE 同构（Antigravity 目录）
-                    var db = VscDbInjector.FindExistingDb(_config.Paths.ClassicExecutable, null, ideTarget: false);
+                    var db = VscDbInjector.FindExistingDb(classicExe, null, ideTarget: false);
                     bool dbOk = false;
                     if (db is not null)
                     {
                         _injector.InjectToken(db, account.Token, account.Token.ProjectId);
-                        dbOk = true;
+                        var verified = VscDbInjector.ReadKey(db, "jetski.onboarding.lastLoginUsername");
+                        dbOk = string.Equals(verified, account.Token.Email, StringComparison.OrdinalIgnoreCase);
+                        if (!dbOk) AppLog.Warn($"经典款 vscdb 回读校验不一致：{verified}");
                     }
                     bool fileOk = FileCredentialStore.WriteAll(account.Token, keyringPayload);
                     if (status.ClassicRunning) ProcessKiller.RestartLanguageServers();

@@ -54,13 +54,14 @@ public static class AccountImport
             IdToken = form.IdToken,
         };
 
-        // 2. userinfo 取邮箱
-        var email = await oauth.FetchEmailAsync(token.AccessToken)
-            ?? throw new InvalidOperationException("无法获取账号邮箱（userinfo 失败）");
+        // 2. userinfo 取邮箱与显示名
+        var (email, name) = await oauth.FetchUserInfoAsync(token.AccessToken);
+        if (string.IsNullOrWhiteSpace(email))
+            throw new InvalidOperationException("无法获取账号邮箱（userinfo 失败）");
         token.Email = email;
 
         // 3. 落盘
-        var account = AppServices.AccountStore.Upsert(email, null, token);
+        var account = AppServices.AccountStore.Upsert(email, name, token);
         account.LastUsed = Account.NowSec();
         AppServices.AccountStore.Save(account);
 

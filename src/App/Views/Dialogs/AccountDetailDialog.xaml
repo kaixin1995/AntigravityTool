@@ -1,0 +1,186 @@
+<Window x:Class="AntigravityManager.App.Views.Dialogs.AccountDetailDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="账号详情与设置"
+        Icon="pack://application:,,,/AntigravityManager;component/app.ico"
+        Width="660" Height="640"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="{DynamicResource Brush.Base}"
+        Foreground="{DynamicResource Brush.Content}"
+        FontFamily="{StaticResource Font.Sans}"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="42" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="42"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- 标题栏 -->
+            <Border Grid.Row="0" Background="{DynamicResource Brush.Sidebar}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
+                    MouseLeftButtonDown="OnTitleDrag">
+                <Grid Margin="18,0,6,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="账号详情 · 备注 · 配额明细 · 设备指纹" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Style="{DynamicResource WindowCloseBtn}" Click="OnCancel" ToolTip="关闭">
+                        <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="22,18,22,18">
+
+                    <!-- 身份摘要卡 -->
+                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="18,15">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock x:Name="EmailTitle" FontSize="16" FontWeight="Bold" Style="{DynamicResource TextBase}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="MetaSubtitle" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Border Grid.Column="1" x:Name="TierBadge" Style="{DynamicResource BadgeInfo}" VerticalAlignment="Top">
+                                    <TextBlock x:Name="TierText" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                                </Border>
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="82"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="90"/>
+                                    <ColumnDefinition Width="82"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="自定义备注" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="1" x:Name="LabelBox" Style="{DynamicResource Input}" Margin="0,0,14,0"
+                                         Tag="例如：主力 Ultra / 备用号"/>
+                                <TextBlock Grid.Column="2" Text="推荐优先级" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"
+                                           ToolTip="1~100，数字越小越优先推荐（默认 50）"/>
+                                <TextBox Grid.Column="3" x:Name="PriorityBox" Style="{DynamicResource InputMono}" Tag="50"
+                                         ToolTip="1~100，数字越小越优先推荐"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 模型级配额明细 -->
+                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="18,15">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="模型级配额明细" Style="{DynamicResource TextSection}"/>
+                                <TextBlock Grid.Column="1" x:Name="ModelsCountText" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <TextBlock x:Name="EmptyModelsHint" Text="暂无模型级配额数据，请在账号列表点击「刷新」获取。"
+                                       Style="{DynamicResource TextMuted}" Visibility="Collapsed" Margin="0,4,0,2"/>
+
+                            <ItemsControl x:Name="ModelsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource Brush.InputBg}"
+                                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                                CornerRadius="8" Padding="12,8" Margin="0,0,0,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="78"/>
+                                                    <ColumnDefinition Width="48"/>
+                                                    <ColumnDefinition Width="196"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Name}" Style="{DynamicResource TextBase}"
+                                                           FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                           ToolTip="{Binding Name}"/>
+                                                <ProgressBar Grid.Column="1" Style="{DynamicResource QuotaProgressBar}"
+                                                             Value="{Binding Percentage, Mode=OneWay}"
+                                                             Foreground="{Binding BarColor}"
+                                                             VerticalAlignment="Center" Margin="8,0"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding PctText}"
+                                                           FontFamily="{StaticResource Font.Mono}" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.ContentSub}"
+                                                           HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding ResetText}"
+                                                           Style="{DynamicResource TextMuted}" FontSize="11"
+                                                           Margin="12,0,0,0"
+                                                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding ResetText}"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 账号独立设备指纹（FR-304） -->
+                    <Border Style="{DynamicResource Card}" Padding="18,15">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="账号独立设备指纹（可选）" Style="{DynamicResource TextSection}"/>
+                                    <TextBlock Text="绑定后，手动切号到此账号时会自动将对应指纹写入 storage.json 与 state.vscdb。"
+                                               Style="{DynamicResource TextMuted}" FontSize="11.5" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <Border Style="{DynamicResource CardInset}" Padding="12,9" Margin="0,4,0,10">
+                                <TextBlock x:Name="FingerprintText" FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                           Style="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
+                            </Border>
+
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource BtnCompact}" Content="捕获当前客户端指纹" Margin="0,0,8,0"
+                                        Click="OnCaptureFingerprint"/>
+                                <Button Style="{DynamicResource BtnCompact}" Content="生成新独立指纹" Margin="0,0,8,0"
+                                        Click="OnGenerateFingerprint"/>
+                                <Button Style="{DynamicResource BtnGhost}" Content="清除绑定" Foreground="{DynamicResource Brush.Error}"
+                                        Click="OnClearFingerprint"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 底部操作栏 -->
+            <Border Grid.Row="2" Background="{DynamicResource Brush.Sidebar}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0"
+                    Padding="22,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" x:Name="StatusHint" Style="{DynamicResource TextMuted}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Style="{DynamicResource BtnSecondary}" Content="取消" Click="OnCancel" Margin="0,0,10,0" MinWidth="84"/>
+                        <Button Style="{DynamicResource BtnPrimary}" Content="保存修改" Click="OnSave" MinWidth="104"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

@@ -50,13 +50,20 @@
                 <TextBlock Grid.Row="0" Text="支持粘贴 JSON、CSV 或纯文本，系统会自动正则提取并去重以 1// 开头的凭据。"
                            Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,14"/>
 
-                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
-                    <TextBlock Text="目标客户端类型" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <ComboBox x:Name="ClientTypeBox" Style="{DynamicResource Select}" Width="240">
+                <Grid Grid.Row="1" Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="目标客户端类型" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <ComboBox Grid.Column="1" x:Name="ClientTypeBox" Style="{DynamicResource Select}" HorizontalAlignment="Left" Width="230">
                         <ComboBoxItem Tag="antigravity_personal" Content="Antigravity（标准个人）" IsSelected="True"/>
                         <ComboBoxItem Tag="antigravity_gcp" Content="GCP / Vertex AI（企业）"/>
                     </ComboBox>
-                </StackPanel>
+                    <Button Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="从 JSON 文件导入…"
+                            Click="OnImportFromFile" VerticalAlignment="Center"/>
+                </Grid>
 
                 <TextBox Grid.Row="2" x:Name="TokenBox" Style="{DynamicResource InputMono}"
                          TextWrapping="Wrap" AcceptsReturn="True"

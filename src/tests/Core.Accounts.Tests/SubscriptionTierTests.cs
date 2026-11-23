@@ -182,6 +182,39 @@ public class AccountStoreTests : IDisposable
         Assert.Equal(a.Id, idx.CurrentAgyAccountId);
         Assert.True(callbackCount >= 2);
     }
+
+    [Fact]
+    public void SaveEntityOnly_And_ExportBackupJson_WorkCleanly()
+    {
+        var store = new Core.Accounts.Storage.AccountStore(_dir);
+        var a1 = store.Upsert("one@gmail.com", "One", new TokenData { RefreshToken = "1//token_one", Email = "one@gmail.com" });
+        var a2 = store.Upsert("two@gmail.com", "Two", new TokenData { RefreshToken = "1//token_two", Email = "two@gmail.com" });
+
+        int changedCalls = 0;
+        store.Changed += () => changedCalls++;
+
+        a1.CustomLabel = "主力 Ultra";
+        a1.Priority = 10;
+        a1.SubscriptionTier = "ULTRA";
+        store.SaveEntityOnly(a1);
+        store.SaveEntityOnly(a2);
+        Assert.Equal(0, changedCalls);
+
+        store.CommitIndexAndNotify();
+        Assert.Equal(1, changedCalls);
+
+        var backupJson = store.ExportBackupJson();
+        Assert.Contains("1//token_one", backupJson);
+        Assert.Contains("1//token_two", backupJson);
+        Assert.Contains("主力 Ultra", backupJson);
+
+        // 删除后索引中 CurrentIdeAccountId 同步清理
+        store.SetCurrentAccount(null, a1.Id, null);
+        Assert.True(store.Delete(a1.Id));
+        var idx = store.LoadIndex();
+        Assert.Null(idx.CurrentIdeAccountId);
+        Assert.Single(idx.Accounts);
+    }
 }
 
 public class QuotaAndSwitchingRegressionTests : IDisposable

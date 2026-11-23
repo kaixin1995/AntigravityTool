@@ -169,6 +169,18 @@
                         </RadioButton>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                     IsChecked="{Binding IsLogsPage, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="logs">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round"
+                                      Data="M4,5 H20 M4,10 H20 M4,15 H14 M4,20 H10"/>
+                                <TextBlock Text="运行日志" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
                                      IsChecked="{Binding IsSettingsPage, Mode=OneWay}"
                                      Command="{Binding NavigateCommand}" CommandParameter="settings">
                             <StackPanel Orientation="Horizontal">

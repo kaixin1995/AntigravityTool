@@ -168,6 +168,50 @@ public class AccountStore
         NotifyChanged();
     }
 
+    /// <summary>仅原子落盘单个账号实体（供全量刷新使用，末端统一调用 CommitIndexAndNotify 一次重建索引）。</summary>
+    public void SaveEntityOnly(Account account)
+    {
+        _indexLock.Wait();
+        try
+        {
+            var path = AccountPath(account.Id);
+            var json = JsonSerializer.Serialize(account, JsonOpts.Default);
+            AtomicFile.WriteText(path, json);
+        }
+        finally { _indexLock.Release(); }
+    }
+
+    /// <summary>批量写入后统一重建索引并触发一次 Changed 通知（避免全量刷新反复刷盘与重绘托盘）。</summary>
+    public void CommitIndexAndNotify()
+    {
+        _indexLock.Wait();
+        try { RebuildIndexLocked(ListAllNoLock()); }
+        finally { _indexLock.Release(); }
+        NotifyChanged();
+    }
+
+    /// <summary>导出全部账号备份 JSON（包含 refresh_token，可直接用于批量导入恢复）。</summary>
+    public string ExportBackupJson()
+    {
+        var all = ListAll();
+        var payload = new
+        {
+            exportedAt = DateTimeOffset.Now.ToString("O"),
+            count = all.Count,
+            accounts = all.Select(a => new
+            {
+                email = a.Email,
+                name = a.Name,
+                customLabel = a.CustomLabel,
+                priority = a.Priority,
+                subscriptionTier = a.SubscriptionTier,
+                oauthClientKey = a.Token.OauthClientKey,
+                refreshToken = a.Token.RefreshToken,
+            }),
+        };
+        return JsonSerializer.Serialize(payload, JsonOpts.Default);
+    }
+
     private void SaveLocked(Account account)
     {
         var path = AccountPath(account.Id);
@@ -201,9 +245,11 @@ public class AccountStore
         {
             var path = AccountPath(id);
             if (!File.Exists(path)) return false;
+            // FR-105：先写更新后的索引成功再删物理文件，防孤儿索引
+            var remaining = ListAllNoLock().Where(a => !string.Equals(a.Id, id, StringComparison.Ordinal)).ToList();
+            RebuildIndexLocked(remaining);
             File.Delete(path);
             try { if (File.Exists(path + ".bak")) File.Delete(path + ".bak"); } catch { }
-            RebuildIndexLocked(ListAllNoLock());
             deleted = true;
         }
         finally { _indexLock.Release(); }

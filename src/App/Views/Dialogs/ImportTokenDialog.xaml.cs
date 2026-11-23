@@ -21,6 +21,28 @@ public partial class ImportTokenDialog : Window
         };
     }
 
+    private void OnImportFromFile(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "JSON / 文本文件 (*.json;*.txt;*.csv)|*.json;*.txt;*.csv|所有文件 (*.*)|*.*",
+            Title = "选择包含 Refresh Token 的备份文件",
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var content = System.IO.File.ReadAllText(dlg.FileName);
+            TokenBox.Text = string.IsNullOrWhiteSpace(TokenBox.Text)
+                ? content
+                : TokenBox.Text + Environment.NewLine + content;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"读取文件失败：{ex.Message}", "错误",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
     private void OnOk(object sender, RoutedEventArgs e)
     {
         Tokens = AccountImport.ExtractRefreshTokens(TokenBox.Text);

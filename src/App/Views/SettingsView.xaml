@@ -85,14 +85,35 @@
             <UniformGrid Columns="2" Margin="0,0,0,14">
                 <Border Style="{DynamicResource Card}" Margin="0,0,14,0">
                     <StackPanel>
-                        <TextBlock Text="配额自动刷新" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="定时在后台刷新所有账号配额"
+                        <TextBlock Text="配额自动刷新" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                        <TextBlock Text="开启后软件启动若配额过期会自动补刷，之后按设定间隔后台静默刷新。"
+                                   Style="{DynamicResource TextMuted}" FontSize="11.5" Margin="0,0,0,12" TextWrapping="Wrap"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="定时在后台自动刷新所有账号配额"
                                   IsChecked="{Binding AutoRefreshEnabled}" Margin="0,0,0,14"/>
-                        <StackPanel Orientation="Horizontal" Margin="51,0,0,0">
-                            <TextBlock Text="刷新间隔" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <TextBox Style="{DynamicResource InputMono}" Width="78" Text="{Binding RefreshIntervalMinutes}"/>
-                            <TextBlock Text="分钟（1 ~ 1440）" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                        </StackPanel>
+                        <Grid Margin="51,0,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="74"/>
+                                <ColumnDefinition Width="78"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="40"/>
+                                <RowDefinition Height="40"/>
+                                <RowDefinition Height="40"/>
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="刷新间隔" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center" Text="{Binding RefreshIntervalMinutes}"/>
+                            <TextBlock Grid.Row="0" Grid.Column="2" Text="分钟（1 ~ 1440）" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="并发上限" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center" Text="{Binding RefreshConcurrency}"/>
+                            <TextBlock Grid.Row="1" Grid.Column="2" Text="同时请求数（1 ~ 10）" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="滑动间隔" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center" Text="{Binding RefreshSlideDelayMs}"/>
+                            <TextBlock Grid.Row="2" Grid.Column="2" Text="ms 防风控节流（0 ~ 5000）" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        </Grid>
                     </StackPanel>
                 </Border>
 
@@ -185,17 +206,27 @@
                 </StackPanel>
             </Border>
 
-            <!-- 数据目录 -->
+            <!-- 数据与备份 -->
             <Border Style="{DynamicResource Card}">
-                <DockPanel>
-                    <Button DockPanel.Dock="Right" Style="{DynamicResource BtnSecondary}" Content="打开数据目录"
-                            Command="{Binding OpenDataFolderCommand}" VerticalAlignment="Center"/>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="本地数据存储目录" Style="{DynamicResource TextSection}"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                        <TextBlock Text="本地数据、日志与备份" Style="{DynamicResource TextSection}"/>
                         <TextBlock Text="{Binding DataDirectory}" FontFamily="{StaticResource Font.Mono}"
-                                   Style="{DynamicResource TextMuted}" Margin="0,4,16,0" TextTrimming="CharacterEllipsis"/>
+                                   Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
-                </DockPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{DynamicResource BtnSecondary}" Content="导出账号备份" Margin="0,0,8,0"
+                                Command="{Binding ExportAccountsCommand}"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="打开日志目录" Margin="0,0,8,0"
+                                Command="{Binding OpenLogsFolderCommand}"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="打开数据目录"
+                                Command="{Binding OpenDataFolderCommand}"/>
+                    </StackPanel>
+                </Grid>
             </Border>
 
         </StackPanel>

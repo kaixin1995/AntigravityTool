@@ -32,6 +32,9 @@ public partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private string _ideAccountText = "未登录 / 未识别";
     [ObservableProperty] private string _agyAccountText = "未登录 / 未识别";
     [ObservableProperty] private string _classicAccountText = "未登录 / 未识别";
+    [ObservableProperty] private string _ideQuotaText = "";
+    [ObservableProperty] private string _agyQuotaText = "";
+    [ObservableProperty] private string _classicQuotaText = "";
     [ObservableProperty] private bool _ideActive;
     [ObservableProperty] private bool _agyActive;
     [ObservableProperty] private bool _classicActive;
@@ -41,8 +44,10 @@ public partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private string _proxyActionLabel = "启动代理";
     [ObservableProperty] private string _upstreamSummary = "127.0.0.1:1080";
     [ObservableProperty] private string _selfRouteSummary = "本程序：自动直连";
+    [ObservableProperty] private string _autoRefreshStatusText = "自动刷新：准备中";
     [ObservableProperty] private string _upSpeedText = "0 B/s";
     [ObservableProperty] private string _downSpeedText = "0 B/s";
+    [ObservableProperty] private string _totalTrafficText = "累计 ↑ 0 B  ↓ 0 B";
     [ObservableProperty] private string _trafficText = "↑ 0 B/s   ↓ 0 B/s";
     [ObservableProperty] private bool _isBusy;
 
@@ -66,6 +71,7 @@ public partial class DashboardViewModel : ObservableObject
                 {
                     UpSpeedText = TrafficStatsService.FormatBytes(s.UpBps);
                     DownSpeedText = TrafficStatsService.FormatBytes(s.DownBps);
+                    TotalTrafficText = $"累计 ↑ {TrafficStatsService.FormatBytesStatic(s.TotalUp)}  ↓ {TrafficStatsService.FormatBytesStatic(s.TotalDown)}";
                     TrafficText = $"↑ {UpSpeedText}   ↓ {DownSpeedText}";
                 });
         }
@@ -92,7 +98,7 @@ public partial class DashboardViewModel : ObservableObject
         {
             var accounts = await Task.Run(() => AppServices.AccountStore.ListAll());
             TotalCount = accounts.Count;
-            HealthyCount = accounts.Count(a => !a.HasSystemLock && !a.Disabled);
+            HealthyCount = accounts.Count(a => new AccountRowVm(a).StatusKind == "success");
             AbnormalCount = TotalCount - HealthyCount;
 
             GeminiPool = ComputePool(accounts, isClaude: false);
@@ -125,7 +131,7 @@ public partial class DashboardViewModel : ObservableObject
                 BestAccountSubtitle = $"{best.Email}  ·  周池均值 {AveragePoolPct(best):0}%";
             }
 
-            // 客户端登录状态
+            // 客户端登录状态 + 当前账号配额快照（FR-501）
             var (classic, ide, agy) = await AppServices.SwitchService.DetectActiveAccountsAsync();
             var map = accounts.ToDictionary(a => a.Id, a => a);
             IdeActive = ide is not null && map.ContainsKey(ide);
@@ -134,6 +140,9 @@ public partial class DashboardViewModel : ObservableObject
             IdeAccountText = ide is not null && map.TryGetValue(ide, out var i) ? $"{i.DisplayName}（{i.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
             AgyAccountText = agy is not null && map.TryGetValue(agy, out var g) ? $"{g.DisplayName}（{g.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
             ClassicAccountText = classic is not null && map.TryGetValue(classic, out var c) ? $"{c.DisplayName}（{c.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
+            IdeQuotaText = ide is not null && map.TryGetValue(ide, out var iq) ? FormatAccountQuotaSnapshot(iq) : "";
+            AgyQuotaText = agy is not null && map.TryGetValue(agy, out var gq) ? FormatAccountQuotaSnapshot(gq) : "";
+            ClassicQuotaText = classic is not null && map.TryGetValue(classic, out var cq) ? FormatAccountQuotaSnapshot(cq) : "";
 
             // 代理摘要与本程序自身出站出口
             RefreshProxySummary();
@@ -183,8 +192,21 @@ public partial class DashboardViewModel : ObservableObject
     [RelayCommand]
     public async Task SwitchToBestAsync()
     {
+        await SwitchBestToTargetAsync(PickSwitchTarget());
+    }
+
+    [RelayCommand]
+    public async Task SwitchBestToIdeAsync() => await SwitchBestToTargetAsync(SwitchTarget.Ide);
+
+    [RelayCommand]
+    public async Task SwitchBestToAgyAsync() => await SwitchBestToTargetAsync(SwitchTarget.Agy);
+
+    [RelayCommand]
+    public async Task SwitchBestToClassicAsync() => await SwitchBestToTargetAsync(SwitchTarget.Classic);
+
+    private async Task SwitchBestToTargetAsync(SwitchTarget target)
+    {
         if (BestAccount is null) { Toast?.Invoke("没有可切换的账号"); return; }
-        var target = PickSwitchTarget();
         IsBusy = true;
         try
         {
@@ -193,6 +215,13 @@ public partial class DashboardViewModel : ObservableObject
             await RefreshAsync();
         }
         finally { IsBusy = false; }
+    }
+
+    private static string FormatAccountQuotaSnapshot(Account account)
+    {
+        var row = new AccountRowVm(account);
+        if (row.GeminiWeeklyPct < 0 && row.ClaudeWeeklyPct < 0) return "暂无配额数据";
+        return $"Gemini {row.GeminiWeeklyDisplay}/{row.Gemini5hDisplay}  ·  Claude {row.ClaudeWeeklyDisplay}/{row.Claude5hDisplay}";
     }
 
     [RelayCommand]

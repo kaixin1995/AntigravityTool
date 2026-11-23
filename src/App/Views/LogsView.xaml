@@ -1,0 +1,151 @@
+<UserControl x:Class="AntigravityManager.App.Views.LogsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <conv:StringEqualsConverter x:Key="StrEq"/>
+        <conv:StatusToVisibilityConverter x:Key="KindInfo" MatchKind="info"/>
+        <conv:StatusToVisibilityConverter x:Key="KindWarning" MatchKind="warning"/>
+        <conv:StatusToVisibilityConverter x:Key="KindError" MatchKind="error"/>
+        <conv:StatusToVisibilityConverter x:Key="KindMuted" MatchKind="muted"/>
+    </UserControl.Resources>
+
+    <Grid Margin="30,10,30,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 页面头部 -->
+        <Grid Grid.Row="0" Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="运行日志" Style="{DynamicResource TextTitle}"/>
+                    <Border Style="{DynamicResource BadgeMuted}" Margin="12,2,0,0">
+                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.ContentSub}">
+                            <Run Text="{Binding TotalCount, Mode=OneWay}"/>
+                            <Run Text=" 条记录"/>
+                        </TextBlock>
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="实时查看代理启停、OAuth 登录、自动配额刷新与切号执行日志（最新记录显示在最上方）"
+                           Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Style="{DynamicResource BtnSecondary}" Content="复制日志" Margin="0,0,8,0"
+                        Command="{Binding CopyFilteredCommand}"/>
+                <Button Style="{DynamicResource BtnSecondary}" Content="打开日志目录" Margin="0,0,8,0"
+                        Command="{Binding OpenLogsFolderCommand}"/>
+                <Button Style="{DynamicResource BtnGhost}" Content="清空视图"
+                        Command="{Binding ClearViewCommand}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- 级别筛选 + 搜索 -->
+        <Grid Grid.Row="1" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                    CornerRadius="10" Padding="3">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="logFilter" Content="全部"
+                                 IsChecked="{Binding LevelFilter, Converter={StaticResource StrEq}, ConverterParameter=all, Mode=OneWay}"
+                                 Command="{Binding SetLevelCommand}" CommandParameter="all"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="logFilter" Content="信息"
+                                 IsChecked="{Binding LevelFilter, Converter={StaticResource StrEq}, ConverterParameter=info, Mode=OneWay}"
+                                 Command="{Binding SetLevelCommand}" CommandParameter="info"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="logFilter" Content="警告"
+                                 IsChecked="{Binding LevelFilter, Converter={StaticResource StrEq}, ConverterParameter=warn, Mode=OneWay}"
+                                 Command="{Binding SetLevelCommand}" CommandParameter="warn"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="logFilter" Content="错误"
+                                 IsChecked="{Binding LevelFilter, Converter={StaticResource StrEq}, ConverterParameter=error, Mode=OneWay}"
+                                 Command="{Binding SetLevelCommand}" CommandParameter="error"/>
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Column="2" Width="280">
+                <TextBox Style="{DynamicResource Input}" Padding="34,8,12,8"
+                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                         Tag="过滤日志关键词…"/>
+                <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Left" Margin="12,0,0,0"
+                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.7" IsHitTestVisible="False"
+                      Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
+            </Grid>
+        </Grid>
+
+        <!-- 日志流列表（虚拟化 ListBox 保证流畅） -->
+        <Border Grid.Row="2" Style="{DynamicResource Card}" Padding="10">
+            <ListBox ItemsSource="{Binding FilteredEntries}"
+                     Background="Transparent" BorderThickness="0"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Recycling">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="6,4"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="6">
+                                        <ContentPresenter/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="92"/>
+                                <ColumnDefinition Width="52"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{Binding TimeText}"
+                                       FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                       Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1.5"
+                                        Visibility="{Binding LevelKind, Converter={StaticResource KindInfo}}">
+                                    <TextBlock Text="{Binding LevelText}" Style="{DynamicResource BadgeText}" FontSize="10.5"
+                                               Foreground="{DynamicResource Brush.Primary}"/>
+                                </Border>
+                                <Border Style="{DynamicResource BadgeWarning}" Padding="6,1.5"
+                                        Visibility="{Binding LevelKind, Converter={StaticResource KindWarning}}">
+                                    <TextBlock Text="{Binding LevelText}" Style="{DynamicResource BadgeText}" FontSize="10.5"
+                                               Foreground="{DynamicResource Brush.Warning}"/>
+                                </Border>
+                                <Border Style="{DynamicResource BadgeError}" Padding="6,1.5"
+                                        Visibility="{Binding LevelKind, Converter={StaticResource KindError}}">
+                                    <TextBlock Text="{Binding LevelText}" Style="{DynamicResource BadgeText}" FontSize="10.5"
+                                               Foreground="{DynamicResource Brush.Error}"/>
+                                </Border>
+                                <Border Style="{DynamicResource BadgeMuted}" Padding="6,1.5"
+                                        Visibility="{Binding LevelKind, Converter={StaticResource KindMuted}}">
+                                    <TextBlock Text="{Binding LevelText}" Style="{DynamicResource BadgeText}" FontSize="10.5"
+                                               Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{Binding Message}"
+                                       FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                       Style="{DynamicResource TextBase}" TextWrapping="Wrap"
+                                       VerticalAlignment="Center"/>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+    </Grid>
+</UserControl>

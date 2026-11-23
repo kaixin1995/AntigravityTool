@@ -243,8 +243,9 @@ public partial class AddAccountDialog : Window
                 throw new InvalidOperationException("Google 未返回 refresh_token，请在授权页重新勾选全部权限后重试");
 
             SetStatus("正在获取账号信息…");
-            var email = await oauth.FetchEmailAsync(token.AccessToken)
-                ?? throw new InvalidOperationException("无法获取账号邮箱");
+            var (email, name) = await oauth.FetchUserInfoAsync(token.AccessToken);
+            if (string.IsNullOrWhiteSpace(email))
+                throw new InvalidOperationException("无法获取账号邮箱");
 
             var tokenData = new TokenData
             {
@@ -260,7 +261,7 @@ public partial class AddAccountDialog : Window
             };
 
             SetStatus($"正在保存 {email} 并拉取配额…");
-            var account = AppServices.AccountStore.Upsert(email, null, tokenData);
+            var account = AppServices.AccountStore.Upsert(email, name, tokenData);
             account.LastUsed = Account.NowSec();
             AppServices.AccountStore.Save(account);
 

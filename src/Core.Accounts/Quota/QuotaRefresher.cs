@@ -97,7 +97,7 @@ public class TierInfo
     [JsonPropertyName("quotaTier")] public string? QuotaTier { get; set; }
 }
 
-public record QuotaFetchOutcome(Account Account, string? ProjectId, bool NeedTokenRefresh, string? Error);
+public record QuotaFetchOutcome(Account Account, string? ProjectId, bool NeedTokenRefresh, string? Error, bool UsedCachedQuota = false);
 
 public record TokenEnsureResult(bool Success, bool ConfirmedInvalidGrant, string? Error);
 
@@ -248,10 +248,19 @@ public class QuotaRefresher
         }
         rawTier = freshTier;
 
-        // 2. fetchAvailableModels（只拉取原始响应，若 401/403 提前中止）
+        // 2. fetchAvailableModels（只拉取原始响应，若 401/403/429 按策略处理）
         var (modelsResponse, modelsError) = await FetchAvailableModelsRawAsync(account, projectId);
         if (modelsError?.NeedTokenRefresh == true)
             return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: true, null);
+        if (modelsError?.RateLimited == true)
+        {
+            account.RawTier = rawTier ?? account.RawTier;
+            account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier);
+            bool hasCached = account.QuotaGroups.Count > 0 || account.Models.Count > 0;
+            return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: false,
+                hasCached ? "配额接口限流（429），已保留上次缓存配额" : "配额接口限流（429），请稍后重试",
+                UsedCachedQuota: hasCached);
+        }
 
         // 3. retrieveUserQuotaSummary（必须在 ApplyModels 之前拉取，使分组配额能参与合并与 3P 隔离）
         var groups = await FetchQuotaSummaryAsync(account, projectId);
@@ -314,7 +323,7 @@ public class QuotaRefresher
 
     // ---------- fetchAvailableModels ----------
 
-    private record ModelFetchError(bool NeedTokenRefresh, string? Error);
+    private record ModelFetchError(bool NeedTokenRefresh, string? Error, bool RateLimited = false);
 
     private async Task<(QuotaApiResponse? Response, ModelFetchError? Error)> FetchAvailableModelsRawAsync(Account account, string? projectId)
     {
@@ -322,6 +331,7 @@ public class QuotaRefresher
             ? "{}"
             : JsonSerializer.Serialize(new { project = projectId });
 
+        bool saw429 = false;
         foreach (var ep in QuotaApiEndpoints)
         {
             try
@@ -341,6 +351,13 @@ public class QuotaRefresher
                     return (null, new ModelFetchError(false, $"403: {Truncate(body)}"));
                 }
 
+                if (status == 429)
+                {
+                    saw429 = true;
+                    AppLog.Warn($"配额 API {ep} 返回 429 限流，尝试下一端点");
+                    continue;
+                }
+
                 if (status >= 400)
                 {
                     AppLog.Warn($"配额 API {ep} 返回 {status}，尝试下一端点");
@@ -357,7 +374,9 @@ public class QuotaRefresher
                 AppLog.Warn($"配额 API 请求失败 {ep}：{ex.Message}");
             }
         }
-        return (null, new ModelFetchError(false, "所有配额端点均失败"));
+        return saw429
+            ? (null, new ModelFetchError(false, "配额接口限流（429）", RateLimited: true))
+            : (null, new ModelFetchError(false, "所有配额端点均失败"));
     }
 
     /// <summary>

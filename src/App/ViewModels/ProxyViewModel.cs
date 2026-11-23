@@ -82,11 +82,16 @@ public partial class ProxyViewModel : ObservableObject
 
     // ----- 规则引擎 -----
     [ObservableProperty] private ObservableCollection<RuleSetConfig> _ruleSets = new();
-    [ObservableProperty] private RuleSetConfig? _selectedRuleSet;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanDeleteSelectedRuleSet))]
+    private RuleSetConfig? _selectedRuleSet;
     [ObservableProperty] private ObservableCollection<RuleRowVm> _rules = new();
     [ObservableProperty] private string _newRulePattern = "";
     [ObservableProperty] private string _newRuleKind = "Handle";
+    [ObservableProperty] private string _newRuleSetName = "";
     [ObservableProperty] private string _effectiveRuleCountText = "";
+
+    public bool CanDeleteSelectedRuleSet => SelectedRuleSet is not null && !SelectedRuleSet.IsBuiltin;
 
     // ----- 流量遥测 -----
     [ObservableProperty] private string _upSpeedText = "0 B/s";
@@ -472,6 +477,74 @@ public partial class ProxyViewModel : ObservableObject
 
         Rules = new ObservableCollection<RuleRowVm>(rows);
         EffectiveRuleCountText = $"生效规则：Handle {composed.Handle.Count} 条 · Bypass {composed.Bypass.Count} 条";
+    }
+
+    [RelayCommand]
+    private void CreateRuleSet()
+    {
+        if (AppServices.Config is null) return;
+        var name = NewRuleSetName.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            Toast?.Invoke("请先输入新建规则组的名称");
+            return;
+        }
+        if (AppServices.Config.Proxy.RuleSets.Any(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            Toast?.Invoke($"已存在同名规则组：{name}");
+            return;
+        }
+        var created = new RuleSetConfig
+        {
+            Id = "custom-" + Guid.NewGuid().ToString("N")[..8],
+            Name = name,
+            Enabled = true,
+            IsBuiltin = false,
+        };
+        AppServices.Config.Proxy.RuleSets.Add(created);
+        AppServices.Config.Proxy.ActiveRuleSetId = created.Id;
+        AppServices.SaveConfig();
+
+        _loading = true;
+        try
+        {
+            RuleSets = new ObservableCollection<RuleSetConfig>(AppServices.Config.Proxy.RuleSets);
+            SelectedRuleSet = created;
+            NewRuleSetName = "";
+        }
+        finally { _loading = false; }
+
+        RebuildComposedRulesPreview();
+        Toast?.Invoke($"已新建并切换到自定义规则组：{name}");
+    }
+
+    [RelayCommand]
+    private void DeleteSelectedRuleSet()
+    {
+        if (AppServices.Config is null || SelectedRuleSet is null || SelectedRuleSet.IsBuiltin) return;
+        var target = SelectedRuleSet;
+        var confirm = MessageBox.Show(
+            $"确定删除自定义规则组「{target.Name}」吗？",
+            "删除规则组", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.OK) return;
+
+        AppServices.Config.Proxy.RuleSets.RemoveAll(r => r.Id == target.Id);
+        var fallback = AppServices.Config.Proxy.RuleSets.FirstOrDefault(r => r.Id == BuiltinRules.AntigravityId)
+            ?? AppServices.Config.Proxy.RuleSets.FirstOrDefault();
+        if (fallback is not null)
+            AppServices.Config.Proxy.ActiveRuleSetId = fallback.Id;
+        AppServices.SaveConfig();
+
+        _loading = true;
+        try
+        {
+            RuleSets = new ObservableCollection<RuleSetConfig>(AppServices.Config.Proxy.RuleSets);
+            SelectedRuleSet = fallback;
+        }
+        finally { _loading = false; }
+
+        RebuildComposedRulesPreview();
+        Toast?.Invoke($"已删除规则组：{target.Name}");
     }
 
     [RelayCommand]

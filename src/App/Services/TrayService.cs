@@ -18,12 +18,14 @@ public sealed class TrayService : IDisposable
     private readonly WinForms.ToolStripMenuItem _accountsMenu;
     private readonly WinForms.ToolStripMenuItem _proxyItem;
     private int _disposed;
+    private int _balloonShown;
 
     public event Action? ExitRequested;
 
     public TrayService(
         Window mainWindow,
         Action toggleProxy,
+        Action refreshAllQuotas,
         Func<string, Task> quickSwitchById)
     {
         _mainWindow = mainWindow;
@@ -50,9 +52,18 @@ public sealed class TrayService : IDisposable
             catch (Exception ex) { AppLog.Error($"托盘切换代理异常：{ex.Message}", ex); }
         };
         _menu.Items.Add(_proxyItem);
+
+        var refreshItem = new WinForms.ToolStripMenuItem("立即刷新全部配额");
+        refreshItem.Click += (_, _) =>
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            try { refreshAllQuotas(); }
+            catch (Exception ex) { AppLog.Error($"托盘刷新配额异常：{ex.Message}", ex); }
+        };
+        _menu.Items.Add(refreshItem);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
-        _accountsMenu = new WinForms.ToolStripMenuItem("快速切号（agy CLI）");
+        _accountsMenu = new WinForms.ToolStripMenuItem("手动快速切号（agy CLI）");
         _accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
         _menu.Items.Add(_accountsMenu);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -65,6 +76,22 @@ public sealed class TrayService : IDisposable
         });
 
         _icon.ContextMenuStrip = _menu;
+    }
+
+    /// <summary>首次点击关闭按钮最小化到托盘时弹出一次轻量提示，避免用户误以为程序已退出。</summary>
+    public void ShowMinimizedHintOnce()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Interlocked.Exchange(ref _balloonShown, 1) != 0) return;
+        try
+        {
+            _icon.ShowBalloonTip(
+                2200,
+                "Antigravity Account Manager",
+                "已最小化到系统托盘，后台自动刷新与进程代理继续运行；双击图标恢复窗口，右键可彻底退出。",
+                WinForms.ToolTipIcon.Info);
+        }
+        catch { /* ignore */ }
     }
 
     public void RefreshAccounts(IReadOnlyList<(string Id, string Email, string Label)> accounts)
@@ -112,6 +139,9 @@ public sealed class TrayService : IDisposable
             _mainWindow.Show();
             if (_mainWindow.WindowState == WindowState.Minimized)
                 _mainWindow.WindowState = WindowState.Normal;
+            // 短暂 Topmost 脉冲确保窗口从托盘还原时可靠置顶
+            _mainWindow.Topmost = true;
+            _mainWindow.Topmost = false;
             _mainWindow.Activate();
         });
     }

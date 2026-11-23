@@ -14,6 +14,8 @@ public partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty] private bool _autoRefreshEnabled = true;
     [ObservableProperty] private string _refreshIntervalMinutes = "30";
+    [ObservableProperty] private string _refreshConcurrency = "5";
+    [ObservableProperty] private string _refreshSlideDelayMs = "200";
     [ObservableProperty] private bool _autoStart;
     [ObservableProperty] private bool _quietStart;
     [ObservableProperty] private bool _autoStartProxy;
@@ -60,6 +62,8 @@ public partial class SettingsViewModel : ObservableObject
         Theme = string.Equals(c.Theme, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
         AutoRefreshEnabled = c.AutoRefresh.Enabled;
         RefreshIntervalMinutes = c.AutoRefresh.IntervalMinutes.ToString();
+        RefreshConcurrency = c.AutoRefresh.Concurrency.ToString();
+        RefreshSlideDelayMs = c.AutoRefresh.SlideDelayMs.ToString();
         AutoStart = c.General.AutoStart;
         QuietStart = c.General.QuietStart;
         AutoStartProxy = c.General.AutoStartProxy;
@@ -133,11 +137,58 @@ public partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     public void OpenDataFolder()
     {
+        OpenDirectory(DataDirectory);
+    }
+
+    [RelayCommand]
+    public void OpenLogsFolder()
+    {
+        OpenDirectory(Core.Common.Utils.AppPaths.LogsDirectory);
+    }
+
+    [RelayCommand]
+    public void ExportAccounts()
+    {
+        if (AppServices.AccountStore is null) return;
+        var all = AppServices.AccountStore.ListAll();
+        if (all.Count == 0)
+        {
+            Toast?.Invoke("当前暂无可导出的账号");
+            return;
+        }
+        var warn = System.Windows.MessageBox.Show(
+            $"即将导出 {all.Count} 个账号的备份 JSON。\n\n⚠ 安全提醒：导出文件包含明文 refresh_token，请妥善保管并切勿上传或泄露给他人。",
+            "导出账号备份", System.Windows.MessageBoxButton.OKCancel, System.Windows.MessageBoxImage.Warning);
+        if (warn != System.Windows.MessageBoxResult.OK) return;
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Filter = "JSON 备份文件 (*.json)|*.json",
+            FileName = $"antigravity-accounts-{DateTime.Now:yyyyMMdd-HHmm}.json",
+            Title = "保存账号备份 JSON",
+        };
+        if (dlg.ShowDialog() != true) return;
         try
         {
+            var json = AppServices.AccountStore.ExportBackupJson();
+            System.IO.File.WriteAllText(dlg.FileName, json, System.Text.Encoding.UTF8);
+            Toast?.Invoke($"已导出 {all.Count} 个账号到 {System.IO.Path.GetFileName(dlg.FileName)}");
+        }
+        catch (Exception ex)
+        {
+            Toast?.Invoke($"导出失败：{ex.Message}");
+        }
+    }
+
+    private void OpenDirectory(string path)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+                System.IO.Directory.CreateDirectory(path);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = DataDirectory,
+                FileName = path,
                 UseShellExecute = true,
             });
         }
@@ -155,7 +206,11 @@ public partial class SettingsViewModel : ObservableObject
             return;
         }
         int interval = int.TryParse(RefreshIntervalMinutes, out var mi) ? Math.Clamp(mi, 1, 1440) : 30;
+        int concurrency = int.TryParse(RefreshConcurrency, out var mc) ? Math.Clamp(mc, 1, 10) : 5;
+        int slideDelayMs = int.TryParse(RefreshSlideDelayMs, out var md) ? Math.Clamp(md, 0, 5000) : 200;
         RefreshIntervalMinutes = interval.ToString();
+        RefreshConcurrency = concurrency.ToString();
+        RefreshSlideDelayMs = slideDelayMs.ToString();
 
         // 2. 应用开机自启计划任务（仅在状态变化时调用 schtasks）
         var c = AppServices.Config;
@@ -176,6 +231,8 @@ public partial class SettingsViewModel : ObservableObject
         // 3. 写入配置并保存（触发 ConfigSaved 事件热重建定时器与代理客户端）
         c.AutoRefresh.Enabled = AutoRefreshEnabled;
         c.AutoRefresh.IntervalMinutes = interval;
+        c.AutoRefresh.Concurrency = concurrency;
+        c.AutoRefresh.SlideDelayMs = slideDelayMs;
         c.General.QuietStart = QuietStart;
         c.General.AutoStartProxy = AutoStartProxy;
         c.Proxy.SetSelfProxyMode(SelfProxyMode);
