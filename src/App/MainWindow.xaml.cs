@@ -35,7 +35,8 @@ public partial class MainWindow : Window
 
         Loaded += OnLoaded;
         Closing += OnClosing;
-        AppServices.Proxy.StateChanged += OnProxyStateChanged;
+        if (AppServices.Proxy is not null)
+            AppServices.Proxy.StateChanged += OnProxyStateChanged;
 
         _vm.PropertyChanged += (_, ev) =>
         {
@@ -54,6 +55,9 @@ public partial class MainWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        // 离屏渲染/设计时下 AppServices 未初始化，跳过业务装配
+        if (AppServices.AccountStore is null) return;
+
         _tray = new TrayService(
             this,
             () => AppServices.Proxy.State == ProxyState.Started,

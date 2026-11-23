@@ -2,7 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,22" MaxWidth="1120" HorizontalAlignment="Left">
+        <StackPanel Margin="28,22" MaxWidth="1120">
 
             <!-- 标题行 -->
             <DockPanel Margin="0,0,0,18">
@@ -11,7 +11,7 @@
                     <TextBlock Text="账号池健康总览 · 客户端登录状态 · 代理状态" Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
                 </StackPanel>
                 <Button DockPanel.Dock="Right" Style="{DynamicResource BtnPrimary}" Content="全量刷新配额"
-                        Command="{Binding RefreshCommand}" VerticalAlignment="Top"/>
+                        Command="{Binding RefreshCommand}" VerticalAlignment="Top" HorizontalAlignment="Right"/>
             </DockPanel>
 
             <!-- 概览行 -->

@@ -1,5 +1,13 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:conv="clr-namespace:AntigravityManager.App.Views;assembly=AntigravityManager">
+
+    <!-- ===== 值转换器 ===== -->
+    <conv:BoolToVisibilityConverter x:Key="BoolToVisibility"/>
+    <conv:InverseBoolConverter x:Key="InverseBool"/>
+    <conv:StatusToVisibilityConverter x:Key="StatusToSuccessVisibility" MatchKind="success"/>
+    <conv:StatusToVisibilityConverter x:Key="StatusToWarningVisibility" MatchKind="warning"/>
+    <conv:StatusToVisibilityConverter x:Key="StatusToErrorVisibility" MatchKind="error"/>
 
     <!-- ===== 基础文本 ===== -->
     <Style x:Key="TextBase" TargetType="TextBlock">
@@ -304,9 +312,6 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
-    </Style>
-    <Style TargetType="ScrollBar" x:Key="{x:Static SystemParameters.VerticalScrollBarWidthKey}">
-        <Setter Property="Width" Value="8"/>
     </Style>
 
     <!-- ===== TabControl（对话框用） ===== -->

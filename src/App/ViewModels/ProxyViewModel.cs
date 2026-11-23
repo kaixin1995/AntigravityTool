@@ -37,8 +37,11 @@ public partial class ProxyViewModel : ObservableObject
 
     public ProxyViewModel()
     {
-        AppServices.Proxy.StateChanged += OnStateChanged;
-        AppServices.TrafficStats.Sampled += OnTraffic;
+        // 设计时/离屏渲染下 AppServices 可能未初始化，做空容忍
+        if (AppServices.Proxy is not null)
+            AppServices.Proxy.StateChanged += OnStateChanged;
+        if (AppServices.TrafficStats is not null)
+            AppServices.TrafficStats.Sampled += OnTraffic;
     }
 
     private void OnStateChanged(ProxyState s)
