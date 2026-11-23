@@ -12,6 +12,10 @@ artifacts/
 .vs/
 .idea/
 
+# 例外：原生二进制资产目录（README.md 入库，二进制仍被下方规则忽略）
+!src/assets/bin/
+!src/assets/bin/README.md
+
 # ===== 运行时数据/日志 =====
 logs/
 *.log
