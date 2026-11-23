@@ -9,7 +9,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core.Proxy", "Core.Proxy\Co
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Core.Accounts", "Core.Accounts\Core.Accounts.csproj", "{7C063D83-0589-4ED0-A1C4-EC983557DDB3}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "App\App.csproj", "{4FFBA452-F0AC-46A5-9FCA-CC33438B602C}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AntigravityManager", "AntigravityManager\AntigravityManager.csproj", "{4FFBA452-F0AC-46A5-9FCA-CC33438B602C}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
 EndProject

@@ -22,7 +22,9 @@
 ```powershell
 cd src
 dotnet build -c Release
-# 产物：src\App\bin\Release\net8.0-windows\AntigravityManager.exe
+# 产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
+# 单文件发布：
+dotnet publish AntigravityManager\AntigravityManager.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
 原生二进制（`Redirector.bin` / `nfapi.dll` / `nfdriver.sys`）不入库，构建时自动从
@@ -52,9 +54,9 @@ src/
 ├── Core.Common/      配置 / 原子IO / Protobuf 编解码 / 日志 / 工具
 ├── Core.Proxy/       aio_* P/Invoke / netfilter2 驱动管理 / 规则引擎 / 启停状态机 / 流量统计
 ├── Core.Accounts/    账号模型与存储 / OAuth / 配额管线(v1internal) / 切号引擎(vscdb+Keyring+指纹)
-├── App/              WPF 界面（深浅主题 / 仪表盘 / 账号 / 代理 / 设置 / 托盘 / 对话框）
-├── assets/bin/       netch 原生组件（不入库）
-└── tests/            xUnit 单元测试（44 个）
+├── AntigravityManager/ WPF 界面（深浅主题 / 仪表盘 / 账号 / 代理 / 日志 / 设置 / 托盘 / 对话框）
+├── assets/bin/         netch 原生组件（不入库）
+└── tests/              xUnit 单元测试（81 个）
 ```
 
 ## 测试
