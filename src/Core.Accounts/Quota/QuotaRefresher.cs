@@ -1,0 +1,512 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Core.Accounts.GoogleApi;
+using Core.Accounts.OAuth;
+using Core.Accounts.Models;
+using Core.Common.Logging;
+
+namespace Core.Accounts.Quota;
+
+// ---------- 上游响应 DTO ----------
+
+public class QuotaApiResponse
+{
+    [JsonPropertyName("models")] public Dictionary<string, OfficialModelInfo>? Models { get; set; }
+    [JsonPropertyName("deprecatedModelIds")] public Dictionary<string, DeprecatedModelInfo>? DeprecatedModelIds { get; set; }
+    [JsonPropertyName("agentModelSorts")] public List<AgentModelSort>? AgentModelSorts { get; set; }
+    [JsonPropertyName("imageGenerationModelIds")] public List<string>? ImageGenerationModelIds { get; set; }
+    [JsonPropertyName("tieredModelIds")] public Dictionary<string, List<string>>? TieredModelIds { get; set; }
+}
+
+public class OfficialModelInfo
+{
+    [JsonPropertyName("displayName")] public string? DisplayName { get; set; }
+    [JsonPropertyName("model")] public string Model { get; set; } = "";
+    [JsonPropertyName("maxOutputTokens")] public long? MaxOutputTokens { get; set; }
+    [JsonPropertyName("maxTokens")] public long? MaxTokens { get; set; }
+    [JsonPropertyName("supportsThinking")] public bool? SupportsThinking { get; set; }
+    [JsonPropertyName("thinkingBudget")] public long? ThinkingBudget { get; set; }
+    [JsonPropertyName("supportsImages")] public bool? SupportsImages { get; set; }
+    [JsonPropertyName("recommended")] public bool? Recommended { get; set; }
+    [JsonPropertyName("disabled")] public bool? Disabled { get; set; }
+    [JsonPropertyName("quotaInfo")] public OfficialQuotaInfo? QuotaInfo { get; set; }
+
+    [JsonIgnore] public bool IsDisabled => Disabled == true
+        || Model.Contains("-disabled", StringComparison.OrdinalIgnoreCase)
+        || Model.EndsWith("_disabled", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Model, "gemini-flash-worker-agy", StringComparison.OrdinalIgnoreCase);
+}
+
+public class OfficialQuotaInfo
+{
+    [JsonPropertyName("remainingFraction")] public double? RemainingFraction { get; set; }
+    [JsonPropertyName("resetTime")] public string? ResetTime { get; set; }
+}
+
+public class DeprecatedModelInfo
+{
+    [JsonPropertyName("newModelId")] public string NewModelId { get; set; } = "";
+}
+
+public class AgentModelSort
+{
+    [JsonPropertyName("displayName")] public string? DisplayName { get; set; }
+    [JsonPropertyName("groups")] public List<AgentModelSortGroup> Groups { get; set; } = new();
+}
+
+public class AgentModelSortGroup
+{
+    [JsonPropertyName("modelIds")] public List<string> ModelIds { get; set; } = new();
+}
+
+public class QuotaSummaryResponse
+{
+    [JsonPropertyName("groups")] public List<QuotaSummaryGroup>? Groups { get; set; }
+}
+
+public class QuotaSummaryGroup
+{
+    [JsonPropertyName("displayName")] public string? DisplayName { get; set; }
+    [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("buckets")] public List<QuotaSummaryBucket>? Buckets { get; set; }
+}
+
+public class QuotaSummaryBucket
+{
+    [JsonPropertyName("bucketId")] public string? BucketId { get; set; }
+    [JsonPropertyName("window")] public string? Window { get; set; }
+    [JsonPropertyName("remainingFraction")] public double? RemainingFraction { get; set; }
+    [JsonPropertyName("resetTime")] public string? ResetTime { get; set; }
+    [JsonPropertyName("displayName")] public string? DisplayName { get; set; }
+}
+
+public class LoadProjectResponse
+{
+    [JsonPropertyName("cloudaicompanionProject")] public string? ProjectId { get; set; }
+    [JsonPropertyName("currentTier")] public TierInfo? CurrentTier { get; set; }
+    [JsonPropertyName("paidTier")] public TierInfo? PaidTier { get; set; }
+    [JsonPropertyName("allowedTiers")] public List<TierInfo>? AllowedTiers { get; set; }
+}
+
+public class TierInfo
+{
+    [JsonPropertyName("isDefault")] public bool? IsDefault { get; set; }
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("quotaTier")] public string? QuotaTier { get; set; }
+}
+
+public record QuotaFetchOutcome(Account Account, string? ProjectId, bool NeedTokenRefresh, string? Error);
+
+/// <summary>
+/// 配额刷新管线（照搬 AM modules/quota.rs fetch_quota_with_cache，裁剪封禁探针）：
+/// loadCodeAssist（project+tier 权威）→ fetchAvailableModels（模型目录+模型级配额）
+/// → retrieveUserQuotaSummary（weekly+5h 双桶）→ 合并（模型 0% 优先，否则取较严格值）。
+/// </summary>
+public class QuotaRefresher
+{
+    private static readonly string[] LoadProjectEndpoints =
+    {
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist",
+        "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+    };
+
+    private static readonly string[] QuotaApiEndpoints =
+    {
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
+    };
+
+    private static readonly string[] QuotaSummaryEndpoints =
+    {
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
+    };
+
+    private readonly OAuthService _oauth = new();
+    private readonly string? _proxyHost;
+    private readonly int _proxyPort;
+    private readonly string? _proxyUser;
+    private readonly string? _proxyPass;
+
+    public QuotaRefresher(string? proxyHost = null, int proxyPort = 0, string? proxyUser = null, string? proxyPass = null)
+    {
+        _proxyHost = proxyHost; _proxyPort = proxyPort; _proxyUser = proxyUser; _proxyPass = proxyPass;
+    }
+
+    private HttpClient Client => string.IsNullOrWhiteSpace(_proxyHost)
+        ? GoogleApiClientFactory.GetDirect()
+        : GoogleApiClientFactory.GetProxied(_proxyHost, _proxyPort, _proxyUser, _proxyPass);
+
+    private HttpRequestMessage NewRequest(HttpMethod method, string url, string? accessToken = null)
+    {
+        var req = new HttpRequestMessage(method, url);
+        if (accessToken is not null)
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+        req.Headers.UserAgent.ParseAdd(HubFingerprint.Current());
+        return req;
+    }
+
+    // ---------- 对外主流程 ----------
+
+    /// <summary>确保 token 新鲜（到期前 900s 刷新）。刷新失败（invalid_grant 两次）返回 false 并标记账号 OAuth 失效。</summary>
+    public async Task<bool> EnsureFreshTokenAsync(Account account, Func<Account, Task> persist)
+    {
+        var now = Account.NowSec();
+        if (account.Token.ExpiryTimestamp > now + 900 && !string.IsNullOrEmpty(account.Token.AccessToken))
+            return true;
+
+        var client = OAuthClients.Get(account.Token.OauthClientKey);
+        var fresh = await _oauth.RefreshTokenAsync(account.Token.RefreshToken, client);
+        if (fresh is null || string.IsNullOrEmpty(fresh.AccessToken))
+        {
+            account.Disabled = true;
+            account.DisabledAt = now;
+            account.DisabledReason = "invalid_grant: refresh_token 已失效，请重新授权";
+            await persist(account);
+            AppLog.Warn($"账号 {account.Email} 的 refresh_token 已失效");
+            return false;
+        }
+
+        account.Token.AccessToken = fresh.AccessToken;
+        account.Token.ExpiresIn = fresh.ExpiresIn;
+        account.Token.ExpiryTimestamp = now + fresh.ExpiresIn;
+        if (!string.IsNullOrEmpty(fresh.IdToken)) account.Token.IdToken = fresh.IdToken;
+        await persist(account);
+        AppLog.Info($"账号 {account.Email} token 已刷新");
+        return true;
+    }
+
+    /// <summary>补齐 userinfo 邮箱/名字（首次添加时）。</summary>
+    public async Task<string?> FetchEmailAsync(string accessToken) => await _oauth.FetchEmailAsync(accessToken);
+
+    /// <summary>
+    /// 完整配额刷新。返回更新后的账号（内部已合并配额数据）。
+    /// </summary>
+    public async Task<QuotaFetchOutcome> RefreshAsync(Account account)
+    {
+        string? projectId = account.Token.ProjectId;
+        string? rawTier = null;
+
+        // 1. loadCodeAssist（tier 唯一权威；每次都调用——防错误 tier 永不自愈）
+        var (freshProject, freshTier) = await FetchProjectAsync(account);
+        projectId = freshProject ?? projectId;
+        rawTier = freshTier;
+
+        // 2. fetchAvailableModels
+        var modelsError = await FetchAvailableModelsAsync(account, projectId);
+        if (modelsError?.NeedTokenRefresh == true)
+            return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: true, null);
+
+        // 3. retrieveUserQuotaSummary（best-effort，失败不阻塞）
+        var groups = await FetchQuotaSummaryAsync(account, projectId);
+        account.QuotaGroups = groups ?? account.QuotaGroups;
+
+        // 4. tier 归一化
+        account.RawTier = rawTier ?? account.RawTier;
+        account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier);
+
+        return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: false, modelsError?.Error);
+    }
+
+    // ---------- loadCodeAssist ----------
+
+    private async Task<(string? ProjectId, string? RawTier)> FetchProjectAsync(Account account)
+    {
+        var meta = JsonSerializer.Serialize(new { metadata = new { ideType = "ANTIGRAVITY" } });
+        foreach (var ep in LoadProjectEndpoints)
+        {
+            try
+            {
+                using var req = NewRequest(HttpMethod.Post, ep, account.Token.AccessToken);
+                req.Content = new StringContent(meta, Encoding.UTF8, "application/json");
+                var res = await Client.SendAsync(req);
+                if (!res.IsSuccessStatusCode)
+                {
+                    if ((int)res.StatusCode == 401) return (null, null);
+                    continue;
+                }
+                var data = JsonUtil.TryDeserialize<LoadProjectResponse>(await res.Content.ReadAsStringAsync());
+                if (data is null) continue;
+
+                // tier 提取优先级：paid_tier > current_tier > allowed_tiers 中 free/default（照搬 AM）
+                var rawTier =
+                    data.PaidTier?.Id ?? data.PaidTier?.Name
+                    ?? data.CurrentTier?.Id ?? data.CurrentTier?.Name
+                    ?? data.AllowedTiers?
+                        .FirstOrDefault(t => t.Id == "free-tier" || t.IsDefault == true)?
+                        .Id ?? data.AllowedTiers?.FirstOrDefault()?.Name
+                    ?? "free-tier";
+                return (data.ProjectId, rawTier);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Debug($"loadCodeAssist {ep} 失败：{ex.Message}");
+            }
+        }
+        return (null, null);
+    }
+
+    // ---------- fetchAvailableModels ----------
+
+    private record ModelFetchError(bool NeedTokenRefresh, string? Error);
+
+    private async Task<ModelFetchError?> FetchAvailableModelsAsync(Account account, string? projectId)
+    {
+        var payload = string.IsNullOrWhiteSpace(projectId)
+            ? "{}"
+            : JsonSerializer.Serialize(new { project = projectId });
+
+        foreach (var ep in QuotaApiEndpoints)
+        {
+            try
+            {
+                using var req = NewRequest(HttpMethod.Post, ep, account.Token.AccessToken);
+                req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                var res = await Client.SendAsync(req);
+                var status = (int)res.StatusCode;
+                var body = await res.Content.ReadAsStringAsync();
+
+                if (status == 401)
+                    return new ModelFetchError(NeedTokenRefresh: true, null);
+
+                if (status == 403)
+                {
+                    MarkForbidden(account, body);
+                    return new ModelFetchError(false, $"403: {Truncate(body)}");
+                }
+
+                if (status >= 400)
+                {
+                    AppLog.Warn($"配额 API {ep} 返回 {status}，尝试下一端点");
+                    continue;
+                }
+
+                var response = JsonUtil.TryDeserialize<QuotaApiResponse>(body);
+                if (response?.Models is null) continue;
+
+                ApplyModels(account, response);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"配额 API 请求失败 {ep}：{ex.Message}");
+            }
+        }
+        return new ModelFetchError(false, "所有配额端点均失败");
+    }
+
+    private void ApplyModels(Account account, QuotaApiResponse response)
+    {
+        var officialSupported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sort in response.AgentModelSorts ?? new())
+            foreach (var g in sort.Groups)
+                foreach (var id in g.ModelIds)
+                    officialSupported.Add(id.Trim());
+        foreach (var id in response.ImageGenerationModelIds ?? new())
+            officialSupported.Add(id.Trim());
+        foreach (var ids in (response.TieredModelIds ?? new()).Values)
+            foreach (var id in ids)
+                officialSupported.Add(id.Trim());
+
+        var groups = account.QuotaGroups;
+        var models = new List<ModelQuota>();
+
+        foreach (var (name, info) in response.Models)
+        {
+            var nameLower = name.Trim().ToLowerInvariant();
+            if (info.IsDisabled) continue;
+            if (officialSupported.Count > 0 && !officialSupported.Contains(nameLower)) continue;
+            if (!IsModelCompliant(nameLower)) continue;
+
+            int? modelPct = info.QuotaInfo is not null
+                ? (int)Math.Round((info.QuotaInfo.RemainingFraction ?? 1.0) * 100.0)
+                : null;
+            var modelReset = info.QuotaInfo?.ResetTime;
+
+            // 分组配额匹配（照搬 AM 简化版）
+            int? groupPct = null;
+            string? groupReset = null;
+            var group = MatchGroupForModel(groups, nameLower);
+            if (group is not null)
+            {
+                var bucket = ChooseStrictestBucket(group);
+                if (bucket is not null)
+                {
+                    groupPct = bucket.Percentage;
+                    if (!string.IsNullOrEmpty(bucket.ResetTime)) groupReset = bucket.ResetTime;
+                }
+            }
+
+            // 合并策略：模型 0% 优先；两者皆有取较严格；两者皆缺省 100%
+            int finalPct; string finalReset;
+            switch (modelPct, groupPct)
+            {
+                case ( { } m, { } g) when m <= 0:
+                    finalPct = 0; finalReset = modelReset ?? groupReset ?? ""; break;
+                case ( { } m, { } g):
+                    finalPct = Math.Min(m, g);
+                    finalReset = finalPct == g ? (groupReset ?? modelReset ?? "") : (modelReset ?? groupReset ?? "");
+                    break;
+                case ( { } m, null):
+                    finalPct = m; finalReset = modelReset ?? ""; break;
+                case (null, { } g):
+                    finalPct = g; finalReset = groupReset ?? ""; break;
+                default:
+                    finalPct = 100; finalReset = ""; break;
+            }
+
+            models.Add(new ModelQuota
+            {
+                Name = name,
+                Percentage = finalPct,
+                ResetTime = finalReset,
+                DisplayName = info.DisplayName,
+                SupportsImages = info.SupportsImages,
+                SupportsThinking = info.SupportsThinking,
+                ThinkingBudget = info.ThinkingBudget is > int.MaxValue ? int.MaxValue : (int?)info.ThinkingBudget,
+                Recommended = info.Recommended,
+                MaxTokens = info.MaxTokens is > int.MaxValue ? int.MaxValue : (int?)info.MaxTokens,
+                MaxOutputTokens = info.MaxOutputTokens is > int.MaxValue ? int.MaxValue : (int?)info.MaxOutputTokens,
+            });
+        }
+
+        // 若账号无任何 Claude/GPT 模型 → 剔除虚假 3P 分组（照搬 AM 3P ISOLATION）
+        bool hasThirdParty = models.Any(m => m.Name.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
+                                           || m.Name.StartsWith("gpt", StringComparison.OrdinalIgnoreCase));
+        if (!hasThirdParty)
+        {
+            account.QuotaGroups = account.QuotaGroups
+                .Where(g => !g.DisplayName.Contains("claude", StringComparison.OrdinalIgnoreCase)
+                         && !g.DisplayName.Contains("gpt", StringComparison.OrdinalIgnoreCase)
+                         && !g.DisplayName.Contains("3p", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        account.Models = models;
+    }
+
+    /// <summary>基准线（照搬 AM is_model_compliant_with_baseline 简化版）：过滤遗留内部条目。</summary>
+    private static bool IsModelCompliant(string nameLower)
+    {
+        if (nameLower.Contains("chat_")) return false;
+        if (nameLower.StartsWith("gemini-2")) return false;           // Gemini≤2.x 全下线
+        if (nameLower.StartsWith("gemini-1")) return false;
+        if (nameLower.Contains("3-flash-agent") || nameLower.Contains("3.5-flash-low")) return false;
+        return true;
+    }
+
+    private static QuotaGroup? MatchGroupForModel(List<QuotaGroup> groups, string modelName)
+    {
+        foreach (var g in groups)
+        {
+            var gname = g.DisplayName;
+            if (string.IsNullOrEmpty(gname)) continue;
+            var nl = modelName;
+            bool isClaudeOrGpt = nl.StartsWith("claude") || nl.StartsWith("gpt");
+            bool groupThirdParty = gname.Contains("claude", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("gpt", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("3p", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("Claude", StringComparison.OrdinalIgnoreCase);
+
+            if (isClaudeOrGpt && groupThirdParty) return g;
+            if (!isClaudeOrGpt && !groupThirdParty
+                && (gname.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+                    || gname.Contains("Gemini", StringComparison.OrdinalIgnoreCase)))
+                return g;
+        }
+        return groups.FirstOrDefault();
+    }
+
+    private static QuotaBucket? ChooseStrictestBucket(QuotaGroup group)
+    {
+        var bucket5h = group.Buckets.FirstOrDefault(b =>
+            b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase)
+            || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase));
+        var bucketWeekly = group.Buckets.FirstOrDefault(b =>
+            b.Window.Contains("week", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("week", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("7d", StringComparison.OrdinalIgnoreCase));
+
+        return (bucket5h, bucketWeekly) switch
+        {
+            (null, null) => group.Buckets.FirstOrDefault(),
+            ( { } h, null) => h,
+            (null, { } w) => w,
+            ( { } h, { } w) => w.RemainingFraction <= 0.001 ? w
+                : h.RemainingFraction <= w.RemainingFraction ? h : w,
+        };
+    }
+
+    // ---------- retrieveUserQuotaSummary ----------
+
+    private async Task<List<QuotaGroup>?> FetchQuotaSummaryAsync(Account account, string? projectId)
+    {
+        var payload = string.IsNullOrWhiteSpace(projectId)
+            ? "{}"
+            : JsonSerializer.Serialize(new { project = projectId });
+
+        foreach (var ep in QuotaSummaryEndpoints)
+        {
+            try
+            {
+                using var req = NewRequest(HttpMethod.Post, ep, account.Token.AccessToken);
+                req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                var res = await Client.SendAsync(req);
+                if (!res.IsSuccessStatusCode)
+                {
+                    AppLog.Warn($"配额摘要 {ep} 返回 {(int)res.StatusCode}，尝试下一端点");
+                    continue;
+                }
+                var summary = JsonUtil.TryDeserialize<QuotaSummaryResponse>(await res.Content.ReadAsStringAsync());
+                if (summary?.Groups is null) continue;
+
+                return summary.Groups.Select(g => new QuotaGroup
+                {
+                    DisplayName = g.DisplayName ?? "",
+                    Description = g.Description,
+                    Buckets = (g.Buckets ?? new())
+                        .Where(b => b.RemainingFraction.HasValue)
+                        .Select(b => new QuotaBucket
+                        {
+                            BucketId = b.BucketId ?? "",
+                            Window = b.Window ?? "",
+                            RemainingFraction = b.RemainingFraction!.Value,
+                            ResetTime = b.ResetTime ?? "",
+                            ObservedAt = Account.NowSec(),
+                        }).ToList(),
+                }).ToList();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"配额摘要请求失败 {ep}：{ex.Message}");
+            }
+        }
+        return null;
+    }
+
+    // ---------- 403 分类 ----------
+
+    private static void MarkForbidden(Account account, string body)
+    {
+        var lower = body.ToLowerInvariant();
+        bool isValidation = lower.Contains("validation_required")
+            || lower.Contains("verify your account")
+            || lower.Contains("validation_url");
+        if (isValidation)
+        {
+            account.ValidationBlockedUntil = Account.NowSec() + 600; // 10 分钟
+            account.ValidationReason = Truncate(body);
+        }
+        else
+        {
+            account.Forbidden = true;
+            account.ForbiddenReason = $"Forbidden (403): {Truncate(body)}";
+        }
+    }
+
+    private static string Truncate(string s) => s.Length <= 200 ? s : s[..200] + "…";
+}
