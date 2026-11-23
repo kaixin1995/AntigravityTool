@@ -103,10 +103,27 @@
                                   IsChecked="{Binding AutoStart}" Margin="0,0,0,11"/>
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="静默启动到系统托盘（不弹出主窗口）"
                                   IsChecked="{Binding QuietStart}" Margin="0,0,0,11"/>
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="启动时自动开启进程代理"
-                                  IsChecked="{Binding AutoStartProxy}" Margin="0,0,0,11"/>
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="管理面请求（配额与 OAuth）也经由上游 SOCKS5"
-                                  IsChecked="{Binding ManageThroughProxy}"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="启动时自动开启进程代理（可选）"
+                                  IsChecked="{Binding AutoStartProxy}" Margin="0,0,0,14"/>
+                        <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,0,0,12"/>
+                        <TextBlock Text="本程序自身出站网络（OAuth 登录与配额刷新，可选）" Style="{DynamicResource TextMuted}"
+                                   FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
+                                BorderThickness="1" CornerRadius="9" Padding="3" HorizontalAlignment="Left">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeSettings"
+                                             Content="跟随系统" IsChecked="{Binding IsSelfSystem, Mode=OneWay}"
+                                             Command="{Binding SetSelfProxyModeCommand}" CommandParameter="system"/>
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeSettings"
+                                             Content="上游 SOCKS5" IsChecked="{Binding IsSelfUpstream, Mode=OneWay}"
+                                             Command="{Binding SetSelfProxyModeCommand}" CommandParameter="upstream"/>
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeSettings"
+                                             Content="强制直连" IsChecked="{Binding IsSelfDirect, Mode=OneWay}"
+                                             Command="{Binding SetSelfProxyModeCommand}" CommandParameter="direct"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Text="{Binding SelfRouteSummaryText}" Style="{DynamicResource TextMuted}"
+                                   FontSize="11.5" Margin="0,7,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
             </UniformGrid>

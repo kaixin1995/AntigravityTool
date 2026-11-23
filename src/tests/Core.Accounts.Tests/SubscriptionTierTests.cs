@@ -309,3 +309,141 @@ public class QuotaAndSwitchingRegressionTests : IDisposable
         Assert.False(File.Exists(dbPath));
     }
 }
+
+public class OutboundProxyTests
+{
+    [Fact]
+    public void OutboundProxyOptions_FromConfig_SupportsSystemUpstreamDirectAndIpv6()
+    {
+        var cfg = new Core.Common.Config.ProxySectionConfig();
+        cfg.Upstream.Host = "::1";
+        cfg.Upstream.Port = 10808;
+
+        // 默认 system（不强制走代理）
+        var sys = Core.Accounts.GoogleApi.OutboundProxyOptions.FromConfig(cfg);
+        Assert.Equal(Core.Accounts.GoogleApi.OutboundProxyMode.System, sys.Mode);
+
+        // 切换 upstream（兼容 IPv6）
+        cfg.SetSelfProxyMode(Core.Common.Config.SelfProxyModes.Upstream);
+        var up = Core.Accounts.GoogleApi.OutboundProxyOptions.FromConfig(cfg);
+        Assert.Equal(Core.Accounts.GoogleApi.OutboundProxyMode.Upstream, up.Mode);
+        Assert.True(up.TryBuildProxyUri(out var uri));
+        Assert.Equal("socks5://[::1]:10808/", uri!.AbsoluteUri);
+
+        // 切换 direct
+        cfg.SetSelfProxyMode(Core.Common.Config.SelfProxyModes.Direct);
+        var direct = Core.Accounts.GoogleApi.OutboundProxyOptions.FromConfig(cfg);
+        Assert.Equal(Core.Accounts.GoogleApi.OutboundProxyMode.Direct, direct.Mode);
+        Assert.Equal("强制直连", direct.DescribeEffectiveRoute().BadgeText);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1:7890", "https", "http://127.0.0.1:7890/")]
+    [InlineData("http=127.0.0.1:7890;https=127.0.0.1:7891", "https", "http://127.0.0.1:7891/")]
+    [InlineData("http=127.0.0.1:7890;https=127.0.0.1:7891", "http", "http://127.0.0.1:7890/")]
+    [InlineData("socks=127.0.0.1:1080", "https", "socks5://127.0.0.1:1080/")]
+    [InlineData("socks5h://127.0.0.1:10808", "https", "socks5://127.0.0.1:10808/")]
+    public void SystemProxyResolver_ParsesWindowsProxyStrings(string raw, string scheme, string expected)
+    {
+        var uri = Core.Accounts.GoogleApi.SystemProxyResolver.ParseWindowsProxyServer(raw, scheme);
+        Assert.NotNull(uri);
+        Assert.Equal(expected, uri!.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("localhost", "<local>", true)]
+    [InlineData("oauth2.googleapis.com", "<local>;*.local", false)]
+    [InlineData("oauth2.googleapis.com", "*.googleapis.com", true)]
+    [InlineData("oauth2.googleapis.com", "*", true)]
+    public void SystemProxyResolver_EvaluatesBypassRules(string host, string bypass, bool expected)
+    {
+        Assert.Equal(expected, Core.Accounts.GoogleApi.SystemProxyResolver.IsHostBypassed(host, bypass));
+    }
+
+    [Fact]
+    public async Task GoogleApiClientFactory_UpstreamSocks5_UsesAuthAndRemoteDomainDns()
+    {
+        // 本地回环模拟 SOCKS5 服务器：验证 .NET 8 HttpClient 真实走账密握手与远端域名解析（ATYP=0x03，防 DNS 污染）
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+
+        byte capturedAtyp = 0;
+        string capturedDomain = "";
+        string capturedUser = "";
+        string capturedPass = "";
+
+        var serverTask = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+
+            // 1. Greeting
+            var hdr = new byte[2];
+            await stream.ReadExactlyAsync(hdr);
+            var methods = new byte[hdr[1]];
+            await stream.ReadExactlyAsync(methods);
+            // 选择用户名/密码认证 0x02
+            await stream.WriteAsync(new byte[] { 0x05, 0x02 });
+
+            // 2. Username/Password Auth
+            var authHdr = new byte[2];
+            await stream.ReadExactlyAsync(authHdr);
+            var uBytes = new byte[authHdr[1]];
+            await stream.ReadExactlyAsync(uBytes);
+            capturedUser = System.Text.Encoding.UTF8.GetString(uBytes);
+
+            var pLen = new byte[1];
+            await stream.ReadExactlyAsync(pLen);
+            var pBytes = new byte[pLen[0]];
+            await stream.ReadExactlyAsync(pBytes);
+            capturedPass = System.Text.Encoding.UTF8.GetString(pBytes);
+            await stream.WriteAsync(new byte[] { 0x01, 0x00 }); // auth OK
+
+            // 3. CONNECT Request
+            var reqHdr = new byte[4];
+            await stream.ReadExactlyAsync(reqHdr);
+            capturedAtyp = reqHdr[3];
+            if (capturedAtyp == 0x03)
+            {
+                var dLen = new byte[1];
+                await stream.ReadExactlyAsync(dLen);
+                var dBytes = new byte[dLen[0]];
+                await stream.ReadExactlyAsync(dBytes);
+                capturedDomain = System.Text.Encoding.UTF8.GetString(dBytes);
+                var portBytes = new byte[2];
+                await stream.ReadExactlyAsync(portBytes);
+            }
+            // Reply succeeded
+            await stream.WriteAsync(new byte[] { 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 80 });
+
+            // 4. Read HTTP request & write simple HTTP 200 response
+            var buf = new byte[2048];
+            _ = await stream.ReadAsync(buf);
+            var httpResp = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong";
+            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(httpResp));
+            await stream.FlushAsync();
+        });
+
+        try
+        {
+            var opts = new Core.Accounts.GoogleApi.OutboundProxyOptions(
+                Core.Accounts.GoogleApi.OutboundProxyMode.Upstream,
+                "127.0.0.1", port, "user1", "pass2", "socks5");
+            var http = Core.Accounts.GoogleApi.GoogleApiClientFactory.GetClient(opts);
+            var body = await http.GetStringAsync("http://mock-google.invalid/ping");
+
+            await serverTask;
+            Assert.Equal("pong", body);
+            Assert.Equal("user1", capturedUser);
+            Assert.Equal("pass2", capturedPass);
+            Assert.Equal((byte)0x03, capturedAtyp); // 确认走远端域名解析，不在本地触发 DNS 污染
+            Assert.Equal("mock-google.invalid", capturedDomain);
+        }
+        finally
+        {
+            listener.Stop();
+            Core.Accounts.GoogleApi.GoogleApiClientFactory.Shutdown();
+        }
+    }
+}

@@ -11,6 +11,7 @@
         <conv:StatusToVisibilityConverter x:Key="KindInfo" MatchKind="info"/>
         <conv:StatusToVisibilityConverter x:Key="KindWarning" MatchKind="warning"/>
         <conv:StatusToVisibilityConverter x:Key="KindError" MatchKind="error"/>
+        <conv:StatusToVisibilityConverter x:Key="KindMuted" MatchKind="muted"/>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -126,8 +127,8 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="代理目标客户端" Style="{DynamicResource TextSection}"/>
-                            <TextBlock Text="支持双装同时代理或仅启用其中一个；自动扫描本机安装路径，便携版或自定义位置可手动浏览指定。"
+                            <TextBlock Text="代理目标与网络策略" Style="{DynamicResource TextSection}"/>
+                            <TextBlock Text="所有代理均按需可选、绝不强制：Desktop / CLI 各自独立开关，本程序自身可自由选择跟随系统、上游 SOCKS5 或强制直连。"
                                        Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Command="{Binding RescanClientsCommand}" VerticalAlignment="Center">
@@ -305,6 +306,98 @@
                             </StackPanel>
                         </Border>
                     </UniformGrid>
+
+                    <!-- 第三目标：本程序自身（OAuth 登录与配额刷新，完全可选，无需启动内核驱动即可生效） -->
+                    <Border Style="{DynamicResource CardInset}" Margin="0,12,0,0" Padding="16,14">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="34" Height="34" CornerRadius="9"
+                                        Background="{DynamicResource Brush.SuccessSoft}" Margin="0,0,11,0">
+                                    <Path Width="16" Height="16" Stretch="Uniform"
+                                          Stroke="{DynamicResource Brush.Success}" StrokeThickness="1.7"
+                                          Data="M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 M2,12 H22 M12,2 A15,15 0 0,1 16,12 A15,15 0 0,1 12,22 A15,15 0 0,1 8,12 A15,15 0 0,1 12,2"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="本程序自身（OAuth 登录 · Token 刷新 · 配额拉取）" FontSize="14" FontWeight="SemiBold"
+                                               Style="{DynamicResource TextBase}"/>
+                                    <TextBlock Text="应用层独立控制（完全可选）：无需启动上方进程代理也可生效；启动进程代理时内核层自动防回环"
+                                               FontSize="11.5" Style="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+
+                                <!-- 三态分段开关 -->
+                                <Border Grid.Column="2" Background="{DynamicResource Brush.Base}"
+                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                        CornerRadius="9" Padding="3" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeProxyView"
+                                                     Content="跟随系统" ToolTip="自动识别 Windows 系统代理与环境变量；未开启系统代理时直接连接"
+                                                     IsChecked="{Binding IsSelfSystem, Mode=OneWay}"
+                                                     Command="{Binding SetSelfProxyModeCommand}" CommandParameter="system"/>
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeProxyView"
+                                                     Content="上游 SOCKS5" ToolTip="本程序所有 OAuth 与配额请求经由下方配置的上游 SOCKS5 代理"
+                                                     IsChecked="{Binding IsSelfUpstream, Mode=OneWay}"
+                                                     Command="{Binding SetSelfProxyModeCommand}" CommandParameter="upstream"/>
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeProxyView"
+                                                     Content="强制直连" ToolTip="禁用所有代理，直接访问 Google 服务"
+                                                     IsChecked="{Binding IsSelfDirect, Mode=OneWay}"
+                                                     Command="{Binding SetSelfProxyModeCommand}" CommandParameter="direct"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- 实时生效出口状态 + Google 连通测试 -->
+                            <Grid Margin="0,11,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,8,0">
+                                    <Border Style="{DynamicResource BadgeSuccess}"
+                                            Visibility="{Binding SelfRouteBadgeKind, Converter={StaticResource KindSuccess}}">
+                                        <TextBlock Text="{Binding SelfRouteBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}"/>
+                                    </Border>
+                                    <Border Style="{DynamicResource BadgeInfo}"
+                                            Visibility="{Binding SelfRouteBadgeKind, Converter={StaticResource KindInfo}}">
+                                        <TextBlock Text="{Binding SelfRouteBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                                    </Border>
+                                    <Border Style="{DynamicResource BadgeWarning}"
+                                            Visibility="{Binding SelfRouteBadgeKind, Converter={StaticResource KindWarning}}">
+                                        <TextBlock Text="{Binding SelfRouteBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}"/>
+                                    </Border>
+                                    <Border Style="{DynamicResource BadgeMuted}"
+                                            Visibility="{Binding SelfRouteBadgeKind, Converter={StaticResource KindMuted}}">
+                                        <TextBlock Text="{Binding SelfRouteBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Grid.Column="1" Text="{Binding SelfRouteSummaryText}" ToolTip="{Binding SelfRouteSummaryText}"
+                                           Style="{DynamicResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                                <Button Grid.Column="2" Style="{DynamicResource BtnCompact}" Content="测试 Google 连通性"
+                                        Command="{Binding TestSelfConnectivityCommand}"
+                                        IsEnabled="{Binding IsTestingGoogle, Converter={StaticResource InverseBool}}"/>
+                            </Grid>
+
+                            <TextBlock Margin="0,8,0,0" FontSize="12" FontWeight="Medium" TextWrapping="Wrap"
+                                       Text="{Binding SelfConnectivityText}"
+                                       Visibility="{Binding SelfConnectivityText, Converter={StaticResource StrToVis}}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding SelfConnectivityOk}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Border>
 
@@ -452,8 +545,8 @@
                                                Foreground="{DynamicResource Brush.ContentSub}"/>
                                 </Border>
                             </StackPanel>
-                            <TextBlock Text="由上方 Desktop / CLI 开关与路径自动生成精确 C++ 正则，并可在此追加额外的 Handle / Bypass 规则。"
-                                       Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
+                            <TextBlock Text="由上方 Desktop / CLI 开关与路径自动生成内核拦截正则，并自动对本程序转发器进程做防回环放行；下方可按需追加自定义 Handle / Bypass 规则（如浏览器等其他程序）。"
+                                       Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <ComboBox Grid.Column="1" Style="{DynamicResource Select}" Width="230"
                                   ItemsSource="{Binding RuleSets}" SelectedItem="{Binding SelectedRuleSet}"

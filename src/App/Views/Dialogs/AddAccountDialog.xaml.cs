@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using AntigravityManager.App.Services;
+using Core.Accounts.GoogleApi;
 using Core.Accounts.Models;
 using Core.Accounts.OAuth;
+using Core.Common.Config;
 using Core.Common.Logging;
 
 namespace AntigravityManager.App.Views.Dialogs;
@@ -16,6 +18,7 @@ public partial class AddAccountDialog : Window
     private string? _preparedClientKey;
     private bool _importing;
     private bool _closed;
+    private bool _initializingProxyUi;
 
     public bool AccountAdded { get; private set; }
     public int ImportedCount { get; private set; }
@@ -23,6 +26,79 @@ public partial class AddAccountDialog : Window
     public AddAccountDialog()
     {
         InitializeComponent();
+        InitSelfProxySelector();
+    }
+
+    private void InitSelfProxySelector()
+    {
+        if (AppServices.Config is null) return;
+        _initializingProxyUi = true;
+        try
+        {
+            var up = AppServices.Config.Proxy.Upstream;
+            var endpoint = !string.IsNullOrWhiteSpace(up.Host) && up.Port > 0
+                ? $"{up.Host}:{up.Port}" : "未配置";
+            UpstreamProxyOption.Content = $"使用上游 SOCKS5 代理（{endpoint}）";
+
+            var currentMode = AppServices.Config.Proxy.EffectiveSelfProxyMode;
+            foreach (ComboBoxItem item in SelfProxyModeBox.Items)
+            {
+                if (string.Equals(item.Tag as string, currentMode, StringComparison.OrdinalIgnoreCase))
+                {
+                    SelfProxyModeBox.SelectedItem = item;
+                    break;
+                }
+            }
+            UpdateNetworkRouteHint();
+        }
+        finally
+        {
+            _initializingProxyUi = false;
+        }
+    }
+
+    private void UpdateNetworkRouteHint()
+    {
+        if (AppServices.Config is null || NetworkRouteHint is null) return;
+        var opts = AppServices.GetSelfProxyOptions();
+        var desc = opts.DescribeEffectiveRoute();
+        var extra = opts.Mode == OutboundProxyMode.Upstream
+            ? "；若默认浏览器打不开 Google 登录页，可点「复制授权链接」到已配置代理的浏览器打开"
+            : "";
+        NetworkRouteHint.Text = $"当前出口：{desc.SummaryText}{extra}";
+    }
+
+    private void OnSelfProxyModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializingProxyUi || AppServices.Config is null) return;
+        var tag = (SelfProxyModeBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (string.IsNullOrWhiteSpace(tag)) return;
+        AppServices.SetSelfProxyMode(tag);
+        UpdateNetworkRouteHint();
+        SetStatus($"已切换本程序出站模式：{AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().ShortLabel}");
+    }
+
+    private async void OnTestGoogleClick(object sender, RoutedEventArgs e)
+    {
+        if (AppServices.Config is null) return;
+        TestGoogleBtn.IsEnabled = false;
+        SetStatus("正在测试连接 Google OAuth…");
+        try
+        {
+            var opts = AppServices.GetSelfProxyOptions();
+            var res = await Task.Run(() => GoogleApiClientFactory.TestGoogleConnectivityAsync(opts));
+            if (_closed) return;
+            UpdateNetworkRouteHint();
+            SetStatus((res.Reachable ? "✓ " : "✗ ") + res.Message);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"✗ 测试异常：{ex.Message}");
+        }
+        finally
+        {
+            if (!_closed) TestGoogleBtn.IsEnabled = true;
+        }
     }
 
     private OAuthClient SelectedClient =>

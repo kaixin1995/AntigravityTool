@@ -273,10 +273,15 @@
                                 <Button Style="{DynamicResource BtnGhost}" Content="配置规则 →"
                                         Command="{Binding GoToPageCommand}" CommandParameter="proxy"/>
                             </StackPanel>
-                            <TextBlock Grid.Column="1" Text="{Binding UpstreamSummary}"
-                                       FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
-                                       Foreground="{DynamicResource Brush.ContentMuted}"
-                                       VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                <TextBlock Text="{Binding UpstreamSummary}"
+                                           FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                           Foreground="{DynamicResource Brush.ContentMuted}"
+                                           HorizontalAlignment="Right"/>
+                                <TextBlock Text="{Binding SelfRouteSummary}" FontSize="11"
+                                           Foreground="{DynamicResource Brush.ContentSub}"
+                                           HorizontalAlignment="Right" Margin="0,2,0,0"/>
+                            </StackPanel>
                         </Grid>
                     </StackPanel>
                 </Border>

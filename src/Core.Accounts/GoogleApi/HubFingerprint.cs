@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Core.Common.Config;
 
 namespace Core.Accounts.GoogleApi;
 
@@ -44,42 +47,405 @@ public static class HubFingerprint
     }
 }
 
-/// <summary>统一出站 HttpClient 工厂（可选 SOCKS5 代理供管理面流量走代理）。</summary>
+/// <summary>本程序自身出站网络模式（全部可选，绝不强制代理）。</summary>
+public enum OutboundProxyMode
+{
+    /// <summary>自动跟随系统代理（Windows 系统代理 / HTTP(S)_PROXY 环境变量）；未配置系统代理时自动直连。</summary>
+    System,
+    /// <summary>经由配置的上游代理（SOCKS5/HTTP），无需开启内核进程代理即可独立生效。</summary>
+    Upstream,
+    /// <summary>强制直连（忽略系统代理与上游代理）。</summary>
+    Direct,
+}
+
+public sealed record OutboundRouteDescription(
+    string BadgeText,
+    string BadgeKind,
+    string SummaryText,
+    string ShortLabel,
+    bool UsesProxy);
+
+public sealed record ConnectivityTestResult(
+    bool Reachable,
+    long LatencyMs,
+    string RouteLabel,
+    string Message);
+
+public sealed record OutboundProxyOptions(
+    OutboundProxyMode Mode,
+    string? Host = null,
+    int Port = 0,
+    string? Username = null,
+    string? Password = null,
+    string Scheme = "socks5")
+{
+    public static OutboundProxyOptions SystemDefault { get; } = new(OutboundProxyMode.System);
+    public static OutboundProxyOptions DirectOnly { get; } = new(OutboundProxyMode.Direct);
+
+    public static OutboundProxyOptions FromConfig(ProxySectionConfig? proxy)
+    {
+        if (proxy is null) return SystemDefault;
+        var mode = proxy.EffectiveSelfProxyMode switch
+        {
+            SelfProxyModes.Upstream => OutboundProxyMode.Upstream,
+            SelfProxyModes.Direct => OutboundProxyMode.Direct,
+            _ => OutboundProxyMode.System,
+        };
+        var up = proxy.Upstream ?? new UpstreamProxyConfig();
+        return new OutboundProxyOptions(
+            mode,
+            up.Host?.Trim(),
+            up.Port,
+            up.Username,
+            up.Password,
+            string.IsNullOrWhiteSpace(up.Type) ? "socks5" : up.Type.Trim().ToLowerInvariant());
+    }
+
+    public bool TryBuildProxyUri(out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(Host) || Port is <= 0 or > 65535)
+            return false;
+        var scheme = NormalizeScheme(Scheme);
+        try
+        {
+            uri = new UriBuilder(scheme, Host.Trim(), Port).Uri;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public OutboundRouteDescription DescribeEffectiveRoute()
+    {
+        switch (Mode)
+        {
+            case OutboundProxyMode.Direct:
+                return new OutboundRouteDescription(
+                    "强制直连", "muted",
+                    "已禁用所有代理，直接访问 Google OAuth 与配额接口",
+                    "强制直连",
+                    UsesProxy: false);
+
+            case OutboundProxyMode.Upstream:
+                if (TryBuildProxyUri(out var upUri) && upUri is not null)
+                {
+                    var schemeLabel = upUri.Scheme.ToUpperInvariant();
+                    return new OutboundRouteDescription(
+                        $"上游 {schemeLabel}", "info",
+                        $"经上游代理 {upUri.Scheme}://{Host!.Trim()}:{Port}（独立于进程代理开关，随时可用）",
+                        $"上游 {Host!.Trim()}:{Port}",
+                        UsesProxy: true);
+                }
+                return new OutboundRouteDescription(
+                    "上游未配置", "warning",
+                    "上游代理地址或端口无效，当前自动回退直连",
+                    "上游无效→直连",
+                    UsesProxy: false);
+
+            default:
+                var sysUri = SystemProxyResolver.ResolveForTarget(GoogleApiClientFactory.GoogleOAuthProbeUri);
+                if (sysUri is not null)
+                {
+                    var display = $"{sysUri.Scheme}://{sysUri.Host}:{sysUri.Port}";
+                    return new OutboundRouteDescription(
+                        "系统代理", "success",
+                        $"自动跟随系统代理 {display}（系统代理关闭后自动切回直连）",
+                        $"系统代理 {sysUri.Host}:{sysUri.Port}",
+                        UsesProxy: true);
+                }
+                return new OutboundRouteDescription(
+                    "自动直连", "muted",
+                    "未检测到系统代理，当前直连；如网络直连不了 Google，可切为「上游 SOCKS5」或开启系统代理",
+                    "自动直连",
+                    UsesProxy: false);
+        }
+    }
+
+    internal static string NormalizeScheme(string? scheme)
+    {
+        var s = (scheme ?? "socks5").Trim().ToLowerInvariant();
+        return s switch
+        {
+            "socks5" or "socks5h" or "socks" => "socks5",
+            "socks4" or "socks4a" => s,
+            "http" or "https" => s,
+            _ => "socks5",
+        };
+    }
+}
+
+/// <summary>
+/// 动态解析本机系统代理（环境变量优先 + Windows WinHTTP 实时注册表读取 + PAC 回退）。
+/// 与 .NET 内置静态快照不同，用户运行期开关 Clash/v2rayN 系统代理后可即时生效，无需重启软件。
+/// </summary>
+public static class SystemProxyResolver
+{
+    public static Uri? ResolveForTarget(Uri target)
+    {
+        // 1. 环境变量优先（遵循业界通用惯例：HTTPS_PROXY / ALL_PROXY / HTTP_PROXY）
+        var noProxy = GetEnv("NO_PROXY", "no_proxy");
+        if (!IsHostBypassed(target.Host, noProxy))
+        {
+            var envRaw = target.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+                ? GetEnv("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy")
+                : GetEnv("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy");
+            var envUri = ParseSingleProxyUri(envRaw);
+            if (envUri is not null) return envUri;
+        }
+
+        // 2. Windows 实时读取当前用户 IE/WinINET 系统代理设置
+        if (OperatingSystem.IsWindows())
+        {
+            if (TryReadWindowsLiveProxy(target, out var winUri, out var hasPacOrAutoDetect))
+            {
+                if (winUri is not null) return winUri;
+                if (!hasPacOrAutoDetect) return null; // 系统代理已明确关闭，避免命中旧快照
+            }
+        }
+
+        // 3. 回退 .NET DefaultProxy（覆盖 PAC / WPAD 或非 Windows 平台）
+        try
+        {
+            var def = HttpClient.DefaultProxy;
+            if (def is not null && !def.IsBypassed(target))
+            {
+                var resolved = def.GetProxy(target);
+                if (resolved is not null && !Uri.Equals(resolved, target))
+                    return resolved;
+            }
+        }
+        catch { /* ignore */ }
+
+        return null;
+    }
+
+    internal static Uri? ParseWindowsProxyServer(string? proxyServer, string targetScheme)
+    {
+        if (string.IsNullOrWhiteSpace(proxyServer)) return null;
+        var raw = proxyServer.Trim();
+
+        // 若包含协议键值映射（如 "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:1080"）
+        if (raw.Contains('='))
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in raw.Split(new[] { ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = part.IndexOf('=');
+                if (eq <= 0 || eq >= part.Length - 1) continue;
+                var key = part[..eq].Trim().ToLowerInvariant();
+                var val = part[(eq + 1)..].Trim();
+                if (!string.IsNullOrEmpty(val)) map[key] = val;
+            }
+
+            if (targetScheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+            {
+                if (map.TryGetValue("https", out var httpsVal)) return ParseSingleProxyUri(httpsVal, "http");
+                if (map.TryGetValue("http", out var httpVal)) return ParseSingleProxyUri(httpVal, "http");
+                if (map.TryGetValue("socks", out var socksVal)) return ParseSingleProxyUri(socksVal, "socks5");
+            }
+            else
+            {
+                if (map.TryGetValue("http", out var httpVal)) return ParseSingleProxyUri(httpVal, "http");
+                if (map.TryGetValue("https", out var httpsVal)) return ParseSingleProxyUri(httpsVal, "http");
+                if (map.TryGetValue("socks", out var socksVal)) return ParseSingleProxyUri(socksVal, "socks5");
+            }
+            return null;
+        }
+
+        return ParseSingleProxyUri(raw, "http");
+    }
+
+    internal static Uri? ParseSingleProxyUri(string? raw, string defaultScheme = "http")
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase))
+            trimmed = "socks5://" + trimmed["socks5h://".Length..];
+        else if (trimmed.StartsWith("socks://", StringComparison.OrdinalIgnoreCase))
+            trimmed = "socks5://" + trimmed["socks://".Length..];
+        else if (!trimmed.Contains("://", StringComparison.Ordinal))
+            trimmed = $"{defaultScheme}://{trimmed}";
+
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.Port > 0 ? uri : null;
+    }
+
+    internal static bool IsHostBypassed(string host, string? bypassList)
+    {
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(bypassList))
+            return false;
+
+        bool isLocal = !host.Contains('.')
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("127.0.0.1", StringComparison.Ordinal)
+            || host.Equals("::1", StringComparison.Ordinal);
+
+        foreach (var rawEntry in bypassList.Split(new[] { ';', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var entry = rawEntry.Trim();
+            if (entry.Length == 0) continue;
+            if (entry == "*") return true;
+            if (entry.Equals("<local>", StringComparison.OrdinalIgnoreCase) && isLocal) return true;
+            if (entry.StartsWith("*.", StringComparison.Ordinal))
+            {
+                var suffix = entry[1..]; // ".example.com"
+                if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    || host.Equals(entry[2..], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            else if (entry.StartsWith(".", StringComparison.Ordinal))
+            {
+                if (host.EndsWith(entry, StringComparison.OrdinalIgnoreCase)
+                    || host.Equals(entry[1..], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            else if (host.Equals(entry, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string? GetEnv(params string[] names)
+    {
+        foreach (var n in names)
+        {
+            var v = Environment.GetEnvironmentVariable(n);
+            if (!string.IsNullOrWhiteSpace(v)) return v.Trim();
+        }
+        return null;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinHttpCurrentUserIeProxyConfig
+    {
+        [MarshalAs(UnmanagedType.Bool)] public bool AutoDetect;
+        public IntPtr AutoConfigUrl;
+        public IntPtr Proxy;
+        public IntPtr ProxyBypass;
+    }
+
+    [DllImport("winhttp.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WinHttpGetIEProxyConfigForCurrentUser(ref WinHttpCurrentUserIeProxyConfig config);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
+
+    private static bool TryReadWindowsLiveProxy(Uri target, out Uri? proxyUri, out bool hasPacOrAutoDetect)
+    {
+        proxyUri = null;
+        hasPacOrAutoDetect = false;
+        var cfg = new WinHttpCurrentUserIeProxyConfig();
+        try
+        {
+            if (!WinHttpGetIEProxyConfigForCurrentUser(ref cfg))
+                return false;
+
+            hasPacOrAutoDetect = cfg.AutoDetect || cfg.AutoConfigUrl != IntPtr.Zero;
+            var proxyStr = cfg.Proxy != IntPtr.Zero ? Marshal.PtrToStringUni(cfg.Proxy) : null;
+            var bypassStr = cfg.ProxyBypass != IntPtr.Zero ? Marshal.PtrToStringUni(cfg.ProxyBypass) : null;
+
+            if (!string.IsNullOrWhiteSpace(proxyStr) && !IsHostBypassed(target.Host, bypassStr))
+                proxyUri = ParseWindowsProxyServer(proxyStr, target.Scheme);
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (cfg.AutoConfigUrl != IntPtr.Zero) GlobalFree(cfg.AutoConfigUrl);
+            if (cfg.Proxy != IntPtr.Zero) GlobalFree(cfg.Proxy);
+            if (cfg.ProxyBypass != IntPtr.Zero) GlobalFree(cfg.ProxyBypass);
+        }
+    }
+}
+
+/// <summary>统一出站 HttpClient 工厂（支持 跟随系统代理 / 上游 SOCKS5 / 强制直连 三模式）。</summary>
 public static class GoogleApiClientFactory
 {
+    public static readonly Uri GoogleOAuthProbeUri = new("https://oauth2.googleapis.com");
+
     private static readonly object Gate = new();
     private static HttpClient? _direct;
+    private static HttpClient? _system;
+    private static string? _systemKey;
     private static HttpClient? _proxied;
     private static string? _proxiedKey;
 
-    /// <summary>直连客户端（15s 超时）。</summary>
+    /// <summary>强制直连客户端（15s 超时，显式禁用代理）。</summary>
     public static HttpClient GetDirect()
     {
         lock (Gate)
         {
-            _direct ??= Build(proxy: null, timeoutSeconds: 15);
+            _direct ??= Build(proxy: null, useProxy: false, timeoutSeconds: 15);
             return _direct;
         }
     }
 
-    /// <summary>可走 SOCKS5 的客户端（15s 超时）。proxyHost 为空时返回直连。</summary>
-    public static HttpClient GetProxied(string? proxyHost, int proxyPort, string? username, string? password)
+    /// <summary>跟随系统代理客户端（动态探测 Windows 系统代理与环境变量；无系统代理时自动直连）。</summary>
+    public static HttpClient GetSystem()
     {
+        var sysUri = SystemProxyResolver.ResolveForTarget(GoogleOAuthProbeUri);
+        var key = sysUri?.AbsoluteUri ?? "";
         lock (Gate)
         {
-            if (string.IsNullOrWhiteSpace(proxyHost) || proxyPort <= 0) return GetDirect();
-            var key = $"{proxyHost}:{proxyPort}:{username}:{password}";
+            if (_system is null || _systemKey != key)
+            {
+                if (sysUri is not null)
+                {
+                    var webProxy = BuildWebProxy(sysUri, username: null, password: null);
+                    _system = Build(webProxy, useProxy: true, timeoutSeconds: 15);
+                }
+                else
+                {
+                    _system = Build(proxy: null, useProxy: false, timeoutSeconds: 15);
+                }
+                _systemKey = key;
+            }
+            return _system;
+        }
+    }
+
+    /// <summary>走指定上游代理的客户端（默认 SOCKS5，15s 超时）。host/port 无效时自动回退直连。</summary>
+    public static HttpClient GetProxied(
+        string? proxyHost, int proxyPort, string? username, string? password, string scheme = "socks5")
+    {
+        if (string.IsNullOrWhiteSpace(proxyHost) || proxyPort is <= 0 or > 65535)
+            return GetDirect();
+
+        var normScheme = OutboundProxyOptions.NormalizeScheme(scheme);
+        var cleanHost = proxyHost.Trim();
+        var key = $"{normScheme}://{cleanHost}:{proxyPort}|{username}|{password}";
+        lock (Gate)
+        {
             if (_proxied is null || _proxiedKey != key)
             {
-                var proxy = new WebProxy($"socks5://{proxyHost}:{proxyPort}");
-                if (!string.IsNullOrEmpty(username))
-                    proxy.Credentials = new NetworkCredential(username, password ?? "");
+                var uri = new UriBuilder(normScheme, cleanHost, proxyPort).Uri;
+                var proxy = BuildWebProxy(uri, username, password);
                 // 不主动 Dispose 旧实例，避免并发中的在途请求触发 ObjectDisposedException
-                _proxied = Build(proxy, timeoutSeconds: 15);
+                _proxied = Build(proxy, useProxy: true, timeoutSeconds: 15);
                 _proxiedKey = key;
             }
             return _proxied;
         }
+    }
+
+    public static HttpClient GetClient(OutboundProxyOptions? options)
+    {
+        if (options is null) return GetSystem();
+        return options.Mode switch
+        {
+            OutboundProxyMode.Direct => GetDirect(),
+            OutboundProxyMode.Upstream => GetProxied(options.Host, options.Port, options.Username, options.Password, options.Scheme),
+            _ => GetSystem(),
+        };
     }
 
     public static HttpClient GetClient(string? proxyHost, int proxyPort, string? username, string? password) =>
@@ -87,28 +453,101 @@ public static class GoogleApiClientFactory
             ? GetDirect()
             : GetProxied(proxyHost, proxyPort, username, password);
 
+    /// <summary>实测本程序当前出站网络能否连通 Google OAuth 服务（用于诊断登录与配额刷新）。</summary>
+    public static async Task<ConnectivityTestResult> TestGoogleConnectivityAsync(
+        OutboundProxyOptions options, CancellationToken ct = default)
+    {
+        var route = options.DescribeEffectiveRoute();
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var client = GetClient(options);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linkedCts.CancelAfter(TimeSpan.FromSeconds(8));
+
+            using var req = new HttpRequestMessage(HttpMethod.Head, GoogleOAuthProbeUri);
+            req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
+            using var res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token);
+            sw.Stop();
+
+            // 收到 Google 服务端任意 HTTP 应答（包括 404/405）均代表 TCP+代理+TLS+Google 链路畅通
+            return new ConnectivityTestResult(
+                Reachable: true,
+                LatencyMs: sw.ElapsedMilliseconds,
+                RouteLabel: route.ShortLabel,
+                Message: $"Google OAuth 连通正常（{sw.ElapsedMilliseconds} ms，出口：{route.ShortLabel}）");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            var hint = options.Mode == OutboundProxyMode.Upstream
+                ? "请检查上游 SOCKS5 节点是否可用"
+                : "当前网络可能无法直连 Google，可切换为「上游 SOCKS5」或开启系统代理";
+            return new ConnectivityTestResult(
+                Reachable: false,
+                LatencyMs: sw.ElapsedMilliseconds,
+                RouteLabel: route.ShortLabel,
+                Message: $"连接 Google 超时（出口：{route.ShortLabel}）：{hint}");
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            var root = ex.InnerException?.Message ?? ex.Message;
+            return new ConnectivityTestResult(
+                Reachable: false,
+                LatencyMs: sw.ElapsedMilliseconds,
+                RouteLabel: route.ShortLabel,
+                Message: $"连接 Google 失败（出口：{route.ShortLabel}）：{root}");
+        }
+    }
+
     /// <summary>应用退出时取消在途 HTTP 请求并释放连接池资源。</summary>
     public static void Shutdown()
     {
-        HttpClient? d, p;
+        HttpClient? d, s, p;
         lock (Gate)
         {
             d = _direct; _direct = null;
-            p = _proxied; _proxied = null;
-            _proxiedKey = null;
+            s = _system; _system = null; _systemKey = null;
+            p = _proxied; _proxied = null; _proxiedKey = null;
         }
         try { d?.CancelPendingRequests(); d?.Dispose(); } catch { }
+        try { s?.CancelPendingRequests(); s?.Dispose(); } catch { }
         try { p?.CancelPendingRequests(); p?.Dispose(); } catch { }
     }
 
-    private static HttpClient Build(IWebProxy? proxy, int timeoutSeconds)
+    private static WebProxy BuildWebProxy(Uri uri, string? username, string? password)
+    {
+        var proxy = new WebProxy(uri);
+        if (!string.IsNullOrEmpty(username))
+        {
+            proxy.Credentials = new NetworkCredential(username, password ?? "");
+        }
+        else if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            var sep = uri.UserInfo.IndexOf(':');
+            if (sep >= 0)
+            {
+                var u = Uri.UnescapeDataString(uri.UserInfo[..sep]);
+                var p = Uri.UnescapeDataString(uri.UserInfo[(sep + 1)..]);
+                proxy.Credentials = new NetworkCredential(u, p);
+            }
+            else
+            {
+                proxy.Credentials = new NetworkCredential(Uri.UnescapeDataString(uri.UserInfo), "");
+            }
+        }
+        return proxy;
+    }
+
+    private static HttpClient Build(IWebProxy? proxy, bool useProxy, int timeoutSeconds)
     {
         var handler = new SocketsHttpHandler
         {
             Proxy = proxy,
-            UseProxy = proxy is not null,
+            UseProxy = useProxy,
             ConnectTimeout = TimeSpan.FromSeconds(10),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(3),
             AutomaticDecompression = DecompressionMethods.All,
         };
         // 不设置 DefaultRequestHeaders.UserAgent，由每次请求按需写入，避免多值叠加与 UA 热更新失效

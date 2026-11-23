@@ -36,8 +36,9 @@ public static class AccountImport
         {
             if (refresh.ConfirmedInvalidGrant)
                 throw new InvalidOperationException("refresh_token 已失效（invalid_grant 两次确认）");
+            var route = oauth.ProxyOptions.DescribeEffectiveRoute().ShortLabel;
             throw new InvalidOperationException(
-                $"无法连接 Google OAuth（{refresh.Error ?? "网络错误"}），请检查网络或在「设置」中开启管理面走上游代理");
+                $"无法连接 Google OAuth（当前出口：{route}，{refresh.Error ?? "网络错误"}）。如需代理，请将「本程序自身」切为「上游 SOCKS5」或开启系统代理");
         }
         var form = refresh.Token;
 

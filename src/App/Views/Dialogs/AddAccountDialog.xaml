@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="添加账号"
         Icon="pack://application:,,,/AntigravityManager;component/app.ico"
-        Width="660" Height="610"
+        Width="680" Height="668"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
         Background="{DynamicResource Brush.Base}"
         Foreground="{DynamicResource Brush.Content}"
@@ -39,8 +39,9 @@
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="1" Margin="24,20,24,22">
+            <Grid Grid.Row="1" Margin="24,18,24,20">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -48,10 +49,35 @@
                 </Grid.RowDefinitions>
 
                 <TextBlock Grid.Row="0" Text="支持 Google OAuth 本地环回授权，或直接粘贴 Refresh Token 导入"
-                           Style="{DynamicResource TextMuted}" Margin="0,0,0,14"/>
+                           Style="{DynamicResource TextMuted}" Margin="0,0,0,12"/>
+
+                <!-- 本程序出站网络条（可选代理，方便无系统代理或受限网络时一键切换与测通） -->
+                <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="12,9" Margin="0,0,0,14">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="本程序出站" Style="{DynamicResource TextMuted}"
+                                       FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <ComboBox Grid.Column="1" x:Name="SelfProxyModeBox" Style="{DynamicResource Select}"
+                                      Height="32" FontSize="12" Margin="0,0,8,0" SelectionChanged="OnSelfProxyModeChanged">
+                                <ComboBoxItem Tag="system" Content="跟随系统代理（无系统代理时自动直连）"/>
+                                <ComboBoxItem x:Name="UpstreamProxyOption" Tag="upstream" Content="使用上游 SOCKS5 代理"/>
+                                <ComboBoxItem Tag="direct" Content="强制直连（不使用代理）"/>
+                            </ComboBox>
+                            <Button Grid.Column="2" x:Name="TestGoogleBtn" Style="{DynamicResource BtnCompact}"
+                                    Content="测试连通" Click="OnTestGoogleClick" VerticalAlignment="Center"/>
+                        </Grid>
+                        <TextBlock x:Name="NetworkRouteHint" Style="{DynamicResource TextMuted}" FontSize="11"
+                                   Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
 
                 <!-- 切换标签 + 客户端类型 -->
-                <Grid Grid.Row="1" Margin="0,0,0,16">
+                <Grid Grid.Row="2" Margin="0,0,0,14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
@@ -72,7 +98,7 @@
                 </Grid>
 
                 <!-- OAuth Tab -->
-                <Border Grid.Row="2" x:Name="OAuthPanel" Style="{DynamicResource Card}">
+                <Border Grid.Row="3" x:Name="OAuthPanel" Style="{DynamicResource Card}">
                     <StackPanel>
                         <TextBlock Text="点击「开始授权」在默认浏览器完成 Google 登录，凭据将通过本机环回端口自动回传。"
                                    Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,14"/>
@@ -86,7 +112,7 @@
                         <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,0,0,14"/>
 
                         <TextBlock Text="浏览器无法自动跳转时，可手动粘贴回调 URL 或授权码：" Style="{DynamicResource TextMuted}" Margin="0,0,0,8"/>
-                        <TextBox Style="{DynamicResource InputMono}" x:Name="ManualCodeBox" Height="110"
+                        <TextBox Style="{DynamicResource InputMono}" x:Name="ManualCodeBox" Height="96"
                                  TextWrapping="Wrap" AcceptsReturn="True"
                                  VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
                                  Tag="粘贴 http://localhost:xxxx/oauth-callback?code=... 或纯授权码"/>
@@ -96,11 +122,11 @@
                 </Border>
 
                 <!-- Token Tab -->
-                <Border Grid.Row="2" x:Name="TokenPanel" Style="{DynamicResource Card}" Visibility="Collapsed">
+                <Border Grid.Row="3" x:Name="TokenPanel" Style="{DynamicResource Card}" Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Text="粘贴包含 refresh_token 的任意文本或 JSON（自动提取所有 1// 开头凭据并去重）："
                                    Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                        <TextBox Style="{DynamicResource InputMono}" x:Name="TokenBox" Height="230"
+                        <TextBox Style="{DynamicResource InputMono}" x:Name="TokenBox" Height="214"
                                  TextWrapping="Wrap" AcceptsReturn="True"
                                  VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
                                  Tag="1//0gxxxxxxxxxxxxxxxx..."/>
@@ -110,7 +136,7 @@
                 </Border>
 
                 <!-- 状态栏 -->
-                <Border Grid.Row="3" Style="{DynamicResource CardInset}" Margin="0,14,0,0" Padding="14,10">
+                <Border Grid.Row="4" Style="{DynamicResource CardInset}" Margin="0,14,0,0" Padding="14,10">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Primary}" Margin="0,0,10,0" VerticalAlignment="Center"/>
                         <TextBlock x:Name="StatusText" Style="{DynamicResource TextMuted}"

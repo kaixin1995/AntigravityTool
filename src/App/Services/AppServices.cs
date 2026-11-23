@@ -72,14 +72,19 @@ public static class AppServices
         OnConfigSaved();
     }
 
-    /// <summary>构建遵循 ManageThroughProxy 配置的 OAuth 客户端。</summary>
-    public static OAuthService BuildOAuthService()
+    /// <summary>获取当前本程序自身（OAuth 登录与配额刷新）的出站代理选项。</summary>
+    public static OutboundProxyOptions GetSelfProxyOptions() =>
+        OutboundProxyOptions.FromConfig(Config?.Proxy);
+
+    /// <summary>切换本程序自身出站代理模式（system | upstream | direct）并立即持久化与热生效。</summary>
+    public static void SetSelfProxyMode(string mode)
     {
-        var up = Config.Proxy.Upstream;
-        return Config.Proxy.ManageThroughProxy
-            ? new OAuthService(up.Host, up.Port, up.Username, up.Password)
-            : new OAuthService();
+        Config.Proxy.SetSelfProxyMode(mode);
+        SaveConfig();
     }
+
+    /// <summary>构建遵循 SelfProxyMode 配置的 OAuth 客户端。</summary>
+    public static OAuthService BuildOAuthService() => new(GetSelfProxyOptions());
 
     /// <summary>退出前统一释放代理、统计定时器与 HTTP 连接池（带超时保护，绝不卡死退出）。</summary>
     public static void ShutdownAll(int proxyStopTimeoutMs = 3000)
@@ -104,11 +109,5 @@ public static class AppServices
         try { GoogleApiClientFactory.Shutdown(); } catch { }
     }
 
-    private static QuotaRefresher BuildRefresher()
-    {
-        var up = Config.Proxy.Upstream;
-        return Config.Proxy.ManageThroughProxy
-            ? new QuotaRefresher(up.Host, up.Port, up.Username, up.Password)
-            : new QuotaRefresher();
-    }
+    private static QuotaRefresher BuildRefresher() => new(GetSelfProxyOptions());
 }

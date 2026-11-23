@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Core.Accounts.GoogleApi;
 using Core.Common.Config;
 using Core.Common.Discovery;
 using Core.Common.Utils;
@@ -42,6 +43,24 @@ public partial class ProxyViewModel : ObservableObject
     [ObservableProperty] private string _cliDetectedDisplay = "";
     [ObservableProperty] private string _cliDetectedTooltip = "";
     [ObservableProperty] private bool _hasManualCliPath;
+
+    // ----- 本程序自身出站网络（OAuth 登录 / Token 刷新 / 配额拉取，完全可选，独立于内核进程代理） -----
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSelfSystem))]
+    [NotifyPropertyChangedFor(nameof(IsSelfUpstream))]
+    [NotifyPropertyChangedFor(nameof(IsSelfDirect))]
+    private string _selfProxyMode = SelfProxyModes.System;
+
+    [ObservableProperty] private string _selfRouteBadgeText = "自动直连";
+    [ObservableProperty] private string _selfRouteBadgeKind = "muted";
+    [ObservableProperty] private string _selfRouteSummaryText = "";
+    [ObservableProperty] private string _selfConnectivityText = "";
+    [ObservableProperty] private bool _selfConnectivityOk;
+    [ObservableProperty] private bool _isTestingGoogle;
+
+    public bool IsSelfSystem => string.Equals(SelfProxyMode, SelfProxyModes.System, StringComparison.OrdinalIgnoreCase);
+    public bool IsSelfUpstream => string.Equals(SelfProxyMode, SelfProxyModes.Upstream, StringComparison.OrdinalIgnoreCase);
+    public bool IsSelfDirect => string.Equals(SelfProxyMode, SelfProxyModes.Direct, StringComparison.OrdinalIgnoreCase);
 
     // ----- 上游 SOCKS5 -----
     [ObservableProperty] private string _upstreamHost = "127.0.0.1";
@@ -122,6 +141,108 @@ public partial class ProxyViewModel : ObservableObject
         RunDiscoverySync();
     }
 
+    partial void OnUpstreamHostChanged(string value)
+    {
+        if (!_loading) RefreshSelfRoutePreview();
+    }
+
+    partial void OnUpstreamPortTextChanged(string value)
+    {
+        if (!_loading) RefreshSelfRoutePreview();
+    }
+
+    [RelayCommand]
+    public void SetSelfProxyMode(string mode)
+    {
+        if (AppServices.Config is null) return;
+        var normalized = SelfProxyModes.Normalize(mode);
+        SelfProxyMode = normalized;
+        SelfConnectivityText = "";
+
+        // 同步当前界面上填写的上游配置，避免用户改完端口直接点“上游 SOCKS5”却仍读旧端口
+        var c = AppServices.Config.Proxy;
+        c.Upstream.Host = UpstreamHost.Trim();
+        if (int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536)
+            c.Upstream.Port = p;
+        c.Upstream.Username = UpstreamUser;
+        c.Upstream.Password = UpstreamPassword;
+
+        AppServices.SetSelfProxyMode(normalized);
+        RefreshSelfRoutePreview();
+
+        Toast?.Invoke(normalized switch
+        {
+            SelfProxyModes.Upstream => "本程序自身已切为「上游 SOCKS5」（无需启动进程代理即可生效）",
+            SelfProxyModes.Direct => "本程序自身已切为「强制直连」（不使用任何代理）",
+            _ => "本程序自身已切为「跟随系统代理」（无系统代理时自动直连）",
+        });
+    }
+
+    [RelayCommand]
+    public async Task TestSelfConnectivityAsync()
+    {
+        if (IsTestingGoogle || AppServices.Config is null) return;
+        IsTestingGoogle = true;
+        SelfConnectivityOk = false;
+        SelfConnectivityText = "正在测试连通 Google OAuth…";
+        try
+        {
+            SaveFromUi();
+            var options = AppServices.GetSelfProxyOptions();
+            var result = await Task.Run(() => GoogleApiClientFactory.TestGoogleConnectivityAsync(options));
+            SelfConnectivityOk = result.Reachable;
+            SelfConnectivityText = (result.Reachable ? "✓ " : "✗ ") + result.Message;
+            RefreshSelfRoutePreview();
+        }
+        catch (Exception ex)
+        {
+            SelfConnectivityOk = false;
+            SelfConnectivityText = $"✗ 测试异常：{ex.Message}";
+        }
+        finally
+        {
+            IsTestingGoogle = false;
+        }
+    }
+
+    /// <summary>配置在其他页面（设置 / 添加账号弹窗）变更后同步本页自身代理显示。</summary>
+    public void SyncSelfProxyFromConfig()
+    {
+        if (AppServices.Config is null) return;
+        _loading = true;
+        try
+        {
+            SelfProxyMode = AppServices.Config.Proxy.EffectiveSelfProxyMode;
+        }
+        finally
+        {
+            _loading = false;
+        }
+        RefreshSelfRoutePreview();
+    }
+
+    private void RefreshSelfRoutePreview()
+    {
+        var port = int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536 ? p : 0;
+        var mode = SelfProxyMode switch
+        {
+            SelfProxyModes.Upstream => OutboundProxyMode.Upstream,
+            SelfProxyModes.Direct => OutboundProxyMode.Direct,
+            _ => OutboundProxyMode.System,
+        };
+        var opts = new OutboundProxyOptions(
+            mode,
+            UpstreamHost?.Trim(),
+            port,
+            UpstreamUser,
+            UpstreamPassword,
+            AppServices.Config?.Proxy.Upstream.Type ?? "socks5");
+        var desc = opts.DescribeEffectiveRoute();
+        SelfRouteBadgeText = desc.BadgeText;
+        SelfRouteBadgeKind = desc.BadgeKind;
+        SelfRouteSummaryText = desc.SummaryText;
+    }
+
     partial void OnSelectedRuleSetChanged(RuleSetConfig? value)
     {
         if (_loading || value is null || AppServices.Config is null) return;
@@ -186,6 +307,8 @@ public partial class ProxyViewModel : ObservableObject
             CliPathInput = c.Targets.CliPath ?? "";
             HasManualCliPath = !string.IsNullOrWhiteSpace(CliPathInput);
 
+            SelfProxyMode = c.EffectiveSelfProxyMode;
+
             UpstreamHost = c.Upstream.Host;
             UpstreamPortText = c.Upstream.Port.ToString();
             UpstreamUser = c.Upstream.Username;
@@ -213,6 +336,7 @@ public partial class ProxyViewModel : ObservableObject
             _loading = false;
         }
 
+        RefreshSelfRoutePreview();
         RunDiscoverySync();
     }
 
@@ -338,7 +462,8 @@ public partial class ProxyViewModel : ObservableObject
     {
         if (AppServices.Config is null) return;
         var discovery = _lastDiscovery ?? ClientDiscoveryService.Discover(AppServices.Config);
-        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, discovery, AppPaths.AppBaseDirectory);
+        var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
+        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, discovery, selfPath);
 
         var rows = composed.Handle
             .Select(r => new RuleRowVm(r.Pattern, r.Kind, r.Source, r.IsAutoGenerated))
@@ -401,6 +526,7 @@ public partial class ProxyViewModel : ObservableObject
         c.Targets.DesktopPath = string.IsNullOrWhiteSpace(DesktopPathInput) ? null : DesktopPathInput.Trim();
         c.Targets.ProxyCli = ProxyCli;
         c.Targets.CliPath = string.IsNullOrWhiteSpace(CliPathInput) ? null : CliPathInput.Trim();
+        c.SetSelfProxyMode(SelfProxyMode);
 
         c.Upstream.Host = UpstreamHost.Trim();
         c.Upstream.Port = int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536 ? p : 1080;
@@ -446,13 +572,14 @@ public partial class ProxyViewModel : ObservableObject
                 return;
             }
 
-            var composed = ProxyRuleComposer.Compose(c, discovery, AppPaths.AppBaseDirectory);
+            var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
+            var composed = ProxyRuleComposer.Compose(c, discovery, selfPath);
             var handle = composed.Handle.Select(r => r.Pattern).ToList();
             var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
 
             if (handle.Count == 0)
             {
-                Toast?.Invoke("请至少启用一个代理目标（Antigravity Desktop / CLI）或添加至少一条 Handle 规则");
+                Toast?.Invoke("请至少启用一个进程代理目标（Desktop / CLI）或添加自定义 Handle 规则；若仅需本程序自身代理，选择「上游 SOCKS5」即可直接生效，无需启动进程代理");
                 return;
             }
 

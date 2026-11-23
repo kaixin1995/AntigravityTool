@@ -17,7 +17,14 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _autoStart;
     [ObservableProperty] private bool _quietStart;
     [ObservableProperty] private bool _autoStartProxy;
-    [ObservableProperty] private bool _manageThroughProxy;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSelfSystem))]
+    [NotifyPropertyChangedFor(nameof(IsSelfUpstream))]
+    [NotifyPropertyChangedFor(nameof(IsSelfDirect))]
+    private string _selfProxyMode = SelfProxyModes.System;
+
+    [ObservableProperty] private string _selfRouteSummaryText = "";
     [ObservableProperty] private string _ideExecutable = "";
     [ObservableProperty] private string _cliExecutable = "";
     [ObservableProperty] private string _classicExecutable = "";
@@ -30,10 +37,20 @@ public partial class SettingsViewModel : ObservableObject
 
     public bool IsDark => !string.Equals(Theme, "light", StringComparison.OrdinalIgnoreCase);
     public bool IsLight => string.Equals(Theme, "light", StringComparison.OrdinalIgnoreCase);
+    public bool IsSelfSystem => string.Equals(SelfProxyMode, SelfProxyModes.System, StringComparison.OrdinalIgnoreCase);
+    public bool IsSelfUpstream => string.Equals(SelfProxyMode, SelfProxyModes.Upstream, StringComparison.OrdinalIgnoreCase);
+    public bool IsSelfDirect => string.Equals(SelfProxyMode, SelfProxyModes.Direct, StringComparison.OrdinalIgnoreCase);
 
     public void SyncThemeFromConfig()
     {
         Theme = string.Equals(AppServices.Config?.Theme, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
+    }
+
+    public void SyncProxyFromConfig()
+    {
+        if (AppServices.Config is null) return;
+        SelfProxyMode = AppServices.Config.Proxy.EffectiveSelfProxyMode;
+        SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
     }
 
     public void ReloadFromConfig()
@@ -46,13 +63,30 @@ public partial class SettingsViewModel : ObservableObject
         AutoStart = c.General.AutoStart;
         QuietStart = c.General.QuietStart;
         AutoStartProxy = c.General.AutoStartProxy;
-        ManageThroughProxy = c.Proxy.ManageThroughProxy;
+        SelfProxyMode = c.Proxy.EffectiveSelfProxyMode;
+        SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
         IdeExecutable = c.Paths.IdeExecutable ?? "";
         CliExecutable = c.Paths.CliExecutable ?? "";
         ClassicExecutable = c.Paths.ClassicExecutable ?? "";
         DataDirectory = Core.Common.Utils.AppPaths.DataDirectory;
         UserAgentOverride = c.UserAgent?.Override ?? "";
         BaselineUserAgent = HubFingerprint.Baseline();
+    }
+
+    [RelayCommand]
+    public void SetSelfProxyMode(string mode)
+    {
+        if (AppServices.Config is null) return;
+        var normalized = SelfProxyModes.Normalize(mode);
+        SelfProxyMode = normalized;
+        AppServices.SetSelfProxyMode(normalized);
+        SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
+        Toast?.Invoke(normalized switch
+        {
+            SelfProxyModes.Upstream => "本程序自身已切为「上游 SOCKS5」",
+            SelfProxyModes.Direct => "本程序自身已切为「强制直连」",
+            _ => "本程序自身已切为「跟随系统代理」",
+        });
     }
 
     [RelayCommand]
@@ -144,7 +178,7 @@ public partial class SettingsViewModel : ObservableObject
         c.AutoRefresh.IntervalMinutes = interval;
         c.General.QuietStart = QuietStart;
         c.General.AutoStartProxy = AutoStartProxy;
-        c.Proxy.ManageThroughProxy = ManageThroughProxy;
+        c.Proxy.SetSelfProxyMode(SelfProxyMode);
         c.Paths.IdeExecutable = string.IsNullOrWhiteSpace(IdeExecutable) ? null : IdeExecutable.Trim();
         c.Paths.CliExecutable = string.IsNullOrWhiteSpace(CliExecutable) ? null : CliExecutable.Trim();
         c.Paths.ClassicExecutable = string.IsNullOrWhiteSpace(ClassicExecutable) ? null : ClassicExecutable.Trim();

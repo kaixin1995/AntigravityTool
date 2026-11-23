@@ -41,7 +41,7 @@ public static class ProxyRuleComposer
     public static ComposedProxyRules Compose(
         ProxySectionConfig proxyConfig,
         ClientDiscoveryResult discovery,
-        string appBaseDirectory)
+        string appSelfPath)
     {
         var handles = new List<ResolvedProxyRule>();
         var bypasses = new List<ResolvedProxyRule>();
@@ -105,11 +105,14 @@ public static class ProxyRuleComposer
             }
         }
 
-        // 4. 自我保护：恒定绕过本程序所在目录（防死循环）
-        if (!string.IsNullOrWhiteSpace(appBaseDirectory))
+        // 4. 防回环保护：内核驱动层仅绕过本程序自身转发器进程（避免 Redirector.bin 转发上游 SOCKS5 时死循环）；
+        //    本程序自身的 OAuth 登录与配额拉取走独立的应用层 SelfProxyMode，不受此内核绕过限制。
+        if (!string.IsNullOrWhiteSpace(appSelfPath))
         {
-            var selfPattern = BuildWindowsPathRegex(appBaseDirectory, isDirectory: true);
-            AddBypass(selfPattern, "自身保护", isAuto: true);
+            var trimmedSelf = appSelfPath.Trim().Trim('"');
+            bool isExe = trimmedSelf.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            var selfPattern = BuildWindowsPathRegex(trimmedSelf, isDirectory: !isExe);
+            AddBypass(selfPattern, "防回环", isAuto: true);
         }
 
         return new ComposedProxyRules(handles, bypasses);

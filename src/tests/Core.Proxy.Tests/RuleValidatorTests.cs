@@ -148,4 +148,39 @@ public class ProxyRuleComposerTests
             try { Directory.Delete(tmp, true); } catch { }
         }
     }
+
+    [Fact]
+    public void Compose_SelfExeBypass_ExactMatchAndDoesNotBypassSiblingClients()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = true;
+        cfg.Proxy.Targets.ProxyCli = true;
+
+        var composed = ProxyRuleComposer.Compose(
+            cfg.Proxy, SampleDiscovery, @"D:\SharedTools\AntigravityManager.exe");
+
+        var selfBypass = Assert.Single(composed.Bypass, r => r.Source == "防回环");
+        Assert.True(RuleValidator.ValidatePattern(selfBypass.Pattern).Valid);
+        Assert.Matches(selfBypass.Pattern, @"D:\SharedTools\AntigravityManager.exe");
+        Assert.Matches(selfBypass.Pattern, @"\Device\HarddiskVolume2\SharedTools\AntigravityManager.exe");
+        // 同目录下的其他客户端绝不能被防回环规则误绕过
+        Assert.DoesNotMatch(selfBypass.Pattern, @"D:\SharedTools\Antigravity.exe");
+        Assert.DoesNotMatch(selfBypass.Pattern, @"D:\SharedTools\agy.exe");
+    }
+
+    [Fact]
+    public void Compose_BothTargetsDisabled_NoClientHandlesAreForced()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = false;
+        cfg.Proxy.Targets.ProxyCli = false;
+
+        var composed = ProxyRuleComposer.Compose(
+            cfg.Proxy, SampleDiscovery, @"D:\Apps\AntigravityManager.exe");
+
+        Assert.Empty(composed.Handle);
+        Assert.Contains(composed.Bypass, r => r.Source == "防回环");
+    }
 }

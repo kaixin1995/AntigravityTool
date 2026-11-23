@@ -71,20 +71,23 @@ public class OAuthService
     public const string TokenEndpoint = "https://oauth2.googleapis.com/token";
     public const string UserInfoEndpoint = "https://www.googleapis.com/oauth2/v2/userinfo";
 
-    private readonly string? _proxyHost;
-    private readonly int _proxyPort;
-    private readonly string? _proxyUser;
-    private readonly string? _proxyPass;
+    private readonly OutboundProxyOptions _proxyOptions;
+
+    public OAuthService(OutboundProxyOptions proxyOptions)
+    {
+        _proxyOptions = proxyOptions ?? OutboundProxyOptions.SystemDefault;
+    }
 
     public OAuthService(string? proxyHost = null, int proxyPort = 0, string? proxyUser = null, string? proxyPass = null)
     {
-        _proxyHost = proxyHost;
-        _proxyPort = proxyPort;
-        _proxyUser = proxyUser;
-        _proxyPass = proxyPass;
+        _proxyOptions = !string.IsNullOrWhiteSpace(proxyHost) && proxyPort > 0
+            ? new OutboundProxyOptions(OutboundProxyMode.Upstream, proxyHost, proxyPort, proxyUser, proxyPass)
+            : OutboundProxyOptions.SystemDefault;
     }
 
-    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyHost, _proxyPort, _proxyUser, _proxyPass);
+    public OutboundProxyOptions ProxyOptions => _proxyOptions;
+
+    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyOptions);
 
     private static readonly string[] Scopes =
     {

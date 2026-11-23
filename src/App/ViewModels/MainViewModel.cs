@@ -52,8 +52,9 @@ public partial class MainViewModel : ObservableObject
         Dashboard.ProxyToggleRequested += () => _ = ProxyVm.ToggleAsync();
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
-            await Accounts.RefreshAllSilentlyAsync();
+            var result = await Accounts.RefreshAllSilentlyAsync();
             await Dashboard.RefreshAsync();
+            return result;
         };
 
         if (AppServices.Proxy is not null)

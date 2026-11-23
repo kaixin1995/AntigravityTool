@@ -1,6 +1,7 @@
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Core.Accounts.GoogleApi;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
 using Core.Proxy.Controller;
@@ -39,6 +40,7 @@ public partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private string _proxyStatusText = "已停止";
     [ObservableProperty] private string _proxyActionLabel = "启动代理";
     [ObservableProperty] private string _upstreamSummary = "127.0.0.1:1080";
+    [ObservableProperty] private string _selfRouteSummary = "本程序：自动直连";
     [ObservableProperty] private string _upSpeedText = "0 B/s";
     [ObservableProperty] private string _downSpeedText = "0 B/s";
     [ObservableProperty] private string _trafficText = "↑ 0 B/s   ↓ 0 B/s";
@@ -47,7 +49,7 @@ public partial class DashboardViewModel : ObservableObject
     public event Action<string>? Toast;
     public event Action<string>? NavigateRequested;
     public event Action? ProxyToggleRequested;
-    public event Func<Task>? RemoteQuotaRefreshRequested;
+    public event Func<Task<(int Ok, int Fail)>>? RemoteQuotaRefreshRequested;
 
     public DashboardViewModel()
     {
@@ -133,15 +135,23 @@ public partial class DashboardViewModel : ObservableObject
             AgyAccountText = agy is not null && map.TryGetValue(agy, out var g) ? $"{g.DisplayName}（{g.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
             ClassicAccountText = classic is not null && map.TryGetValue(classic, out var c) ? $"{c.DisplayName}（{c.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
 
-            // 代理摘要
-            var up = AppServices.Config.Proxy.Upstream;
-            UpstreamSummary = $"SOCKS5  {up.Host}:{up.Port}";
+            // 代理摘要与本程序自身出站出口
+            RefreshProxySummary();
             UpdateProxyState(AppServices.Proxy.State);
         }
         catch (Exception ex)
         {
             Toast?.Invoke($"仪表盘刷新失败：{ex.Message}");
         }
+    }
+
+    public void RefreshProxySummary()
+    {
+        if (AppServices.Config is null) return;
+        var up = AppServices.Config.Proxy.Upstream;
+        UpstreamSummary = $"SOCKS5  {up.Host}:{up.Port}";
+        var selfDesc = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute();
+        SelfRouteSummary = $"本程序：{selfDesc.ShortLabel}";
     }
 
     [RelayCommand]
@@ -153,8 +163,10 @@ public partial class DashboardViewModel : ObservableObject
         {
             if (RemoteQuotaRefreshRequested is not null)
             {
-                await RemoteQuotaRefreshRequested.Invoke();
-                Toast?.Invoke($"已完成 {TotalCount} 个账号的远端配额刷新");
+                var (ok, fail) = await RemoteQuotaRefreshRequested.Invoke();
+                Toast?.Invoke(fail == 0
+                    ? $"已完成 {ok} 个账号的远端配额刷新"
+                    : $"全量刷新完成：成功 {ok}，失败 {fail}（如需代理可在「进程代理」切换本程序自身出口）");
             }
             else
             {

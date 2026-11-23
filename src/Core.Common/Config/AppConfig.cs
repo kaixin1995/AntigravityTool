@@ -53,9 +53,49 @@ public class ProxySectionConfig
     public ProxyTargetsConfig Targets { get; set; } = new();
     public string ActiveRuleSetId { get; set; } = "builtin-antigravity";
     public List<RuleSetConfig> RuleSets { get; set; } = new();
+
+    /// <summary>
+    /// 本程序自身（OAuth 登录、Token 刷新、配额拉取）的出站代理模式（完全可选，非强制）：
+    /// "system"（默认，自动跟随系统代理，无系统代理时直连）| "upstream"（经由上方配置的上游 SOCKS5 代理）| "direct"（强制直连，忽略系统与上游代理）。
+    /// </summary>
+    public string? SelfProxyMode { get; set; }
+
+    /// <summary>兼容旧版配置字段；与 SelfProxyMode == "upstream" 保持双向同步。</summary>
     public bool ManageThroughProxy { get; set; }
 
+    [JsonIgnore]
+    public string EffectiveSelfProxyMode => SelfProxyModes.Normalize(SelfProxyMode, ManageThroughProxy);
+
+    public void SetSelfProxyMode(string? mode)
+    {
+        var normalized = SelfProxyModes.Normalize(mode, ManageThroughProxy);
+        SelfProxyMode = normalized;
+        ManageThroughProxy = normalized == SelfProxyModes.Upstream;
+    }
+
     public static RuleSetConfig[] BuildDefaults() => new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters };
+}
+
+/// <summary>本程序自身出站代理模式常量与归一化工具。</summary>
+public static class SelfProxyModes
+{
+    public const string System = "system";
+    public const string Upstream = "upstream";
+    public const string Direct = "direct";
+
+    public static string Normalize(string? mode, bool legacyManageThroughProxy = false)
+    {
+        if (string.IsNullOrWhiteSpace(mode))
+            return legacyManageThroughProxy ? Upstream : System;
+
+        return mode.Trim().ToLowerInvariant() switch
+        {
+            Upstream => Upstream,
+            Direct => Direct,
+            System => System,
+            _ => legacyManageThroughProxy ? Upstream : System,
+        };
+    }
 }
 
 /// <summary>
@@ -146,9 +186,17 @@ public class UserAgentConfig
 
 public static class ProxyDefaults
 {
-    /// <summary>首次加载配置时确保内置规则组存在（不覆盖用户修改）。</summary>
+    /// <summary>首次加载配置时确保内置规则组与子配置节点就绪（不覆盖用户修改）。</summary>
     public static void EnsureBuiltinRuleSets(AppConfig config)
     {
+        config.Proxy ??= new ProxySectionConfig();
+        config.Proxy.Upstream ??= new UpstreamProxyConfig();
+        config.Proxy.Dns ??= new DnsConfig();
+        config.Proxy.Filters ??= new FilterConfig();
+        config.Proxy.Targets ??= new ProxyTargetsConfig();
+        config.Proxy.RuleSets ??= new List<RuleSetConfig>();
+        config.Proxy.SetSelfProxyMode(config.Proxy.EffectiveSelfProxyMode);
+
         foreach (var builtin in new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters })
         {
             if (!config.Proxy.RuleSets.Any(r => r.Id == builtin.Id))

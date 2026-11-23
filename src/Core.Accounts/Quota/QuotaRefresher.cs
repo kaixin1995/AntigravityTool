@@ -128,20 +128,25 @@ public class QuotaRefresher
     };
 
     private readonly OAuthService _oauth;
-    private readonly string? _proxyHost;
-    private readonly int _proxyPort;
-    private readonly string? _proxyUser;
-    private readonly string? _proxyPass;
+    private readonly OutboundProxyOptions _proxyOptions;
+
+    public QuotaRefresher(OutboundProxyOptions proxyOptions)
+    {
+        _proxyOptions = proxyOptions ?? OutboundProxyOptions.SystemDefault;
+        _oauth = new OAuthService(_proxyOptions);
+    }
 
     public QuotaRefresher(string? proxyHost = null, int proxyPort = 0, string? proxyUser = null, string? proxyPass = null)
+        : this(!string.IsNullOrWhiteSpace(proxyHost) && proxyPort > 0
+            ? new OutboundProxyOptions(OutboundProxyMode.Upstream, proxyHost, proxyPort, proxyUser, proxyPass)
+            : OutboundProxyOptions.SystemDefault)
     {
-        _proxyHost = proxyHost; _proxyPort = proxyPort; _proxyUser = proxyUser; _proxyPass = proxyPass;
-        _oauth = new OAuthService(proxyHost, proxyPort, proxyUser, proxyPass);
     }
 
     public OAuthService OAuth => _oauth;
+    public OutboundProxyOptions ProxyOptions => _proxyOptions;
 
-    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyHost, _proxyPort, _proxyUser, _proxyPass);
+    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyOptions);
 
     private HttpRequestMessage NewRequest(HttpMethod method, string url, string? accessToken = null)
     {

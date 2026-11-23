@@ -132,7 +132,14 @@ public partial class MainWindow : Window
         => Dispatcher.BeginInvoke(RefreshTrayAccounts);
 
     private void OnConfigSaved()
-        => Dispatcher.BeginInvoke(SetupAutoRefresh);
+        => Dispatcher.BeginInvoke(() =>
+        {
+            if (_preparedForExit) return;
+            SetupAutoRefresh();
+            _vm.ProxyVm.SyncSelfProxyFromConfig();
+            _vm.Settings.SyncProxyFromConfig();
+            _vm.Dashboard.RefreshProxySummary();
+        });
 
     private void SetupAutoRefresh()
     {

@@ -63,4 +63,40 @@ public class AtomicFileTests : IDisposable
         var reloaded = store.Load();
         Assert.Equal("ja", reloaded.Language);
     }
+
+    [Fact]
+    public void ConfigStore_LegacyManageThroughProxy_MigratesToSelfProxyMode()
+    {
+        Directory.CreateDirectory(_dir);
+        // 旧版配置：manageThroughProxy=true 且无 selfProxyMode
+        File.WriteAllText(Path.Combine(_dir, "config.json"), """
+        {
+          "proxy": {
+            "manageThroughProxy": true,
+            "upstream": { "host": "127.0.0.1", "port": 7890 }
+          }
+        }
+        """);
+
+        var store = new ConfigStore(_dir);
+        var loaded = store.Load();
+        Assert.Equal(SelfProxyModes.Upstream, loaded.Proxy.SelfProxyMode);
+        Assert.True(loaded.Proxy.ManageThroughProxy);
+
+        // 切换为 direct 后落盘，再重载应保留 direct 且同步 ManageThroughProxy=false
+        loaded.Proxy.SetSelfProxyMode(SelfProxyModes.Direct);
+        store.Save(loaded);
+        var reloaded = new ConfigStore(_dir).Load();
+        Assert.Equal(SelfProxyModes.Direct, reloaded.Proxy.EffectiveSelfProxyMode);
+        Assert.False(reloaded.Proxy.ManageThroughProxy);
+
+        // 旧版配置：manageThroughProxy=false 且无 selfProxyMode → 默认 system（自动跟随系统代理/直连）
+        File.WriteAllText(Path.Combine(_dir, "config.json"), """
+        {
+          "proxy": { "manageThroughProxy": false }
+        }
+        """);
+        var defaultMode = new ConfigStore(_dir).Load();
+        Assert.Equal(SelfProxyModes.System, defaultMode.Proxy.EffectiveSelfProxyMode);
+    }
 }

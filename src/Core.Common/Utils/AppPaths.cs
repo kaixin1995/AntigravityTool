@@ -23,6 +23,18 @@ public static class AppPaths
         }
     }
 
+    /// <summary>当前可执行文件完整路径（例如 D:\Tools\AntigravityManager.exe）；非 .exe 宿主时为 null。</summary>
+    public static string? ExecutablePath
+    {
+        get
+        {
+            var exe = Environment.ProcessPath;
+            return !string.IsNullOrWhiteSpace(exe) && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? exe
+                : null;
+        }
+    }
+
     /// <summary>实际可执行文件（.exe）所在目录——单文件发布时始终指向真实 .exe 目录而非 %TEMP% 解压目录。</summary>
     public static string ExecutableDirectory
     {
