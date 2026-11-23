@@ -15,8 +15,15 @@ public sealed class TrafficStatsService : IDisposable
     private ulong _lastUp, _lastDown;
     private double _lastTime;
     private bool _hasBaseline;
+    private bool _running;
+    private bool _paused;
     private int _polling;
     private int _disposed;
+
+    public bool IsPaused
+    {
+        get { lock (_gate) return _paused; }
+    }
 
     public event Action<TrafficSample>? Sampled;
 
@@ -31,14 +38,20 @@ public sealed class TrafficStatsService : IDisposable
     public void Start()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
+        bool shouldStartTimer;
         lock (_gate)
         {
+            _running = true;
             _lastUp = 0;
             _lastDown = 0;
             _lastTime = _clock.Elapsed.TotalSeconds;
             _hasBaseline = false;
+            shouldStartTimer = !_paused;
         }
-        try { _timer.Start(); } catch (ObjectDisposedException) { }
+        if (shouldStartTimer)
+        {
+            try { _timer.Start(); } catch (ObjectDisposedException) { }
+        }
     }
 
     public void Stop()
@@ -47,6 +60,7 @@ public sealed class TrafficStatsService : IDisposable
         ulong totalUp, totalDown;
         lock (_gate)
         {
+            _running = false;
             totalUp = _lastUp;
             totalDown = _lastDown;
             _hasBaseline = false;
@@ -54,6 +68,40 @@ public sealed class TrafficStatsService : IDisposable
         if (Volatile.Read(ref _disposed) == 0)
         {
             try { Sampled?.Invoke(new TrafficSample(0, 0, totalUp, totalDown)); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 暂停或恢复周期采样（主窗口最小化/隐藏到托盘或切换到非监控页时暂停，零后台每秒唤醒；
+    /// 恢复时重置时间基线避免产生虚假峰值并立即刷新累计字节）。
+    /// </summary>
+    public void SetPaused(bool paused)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        bool needResume = false;
+        lock (_gate)
+        {
+            if (_paused == paused) return;
+            _paused = paused;
+            if (paused)
+            {
+                _hasBaseline = false;
+            }
+            else if (_running)
+            {
+                _hasBaseline = false;
+                needResume = true;
+            }
+        }
+
+        if (paused)
+        {
+            try { _timer.Stop(); } catch (ObjectDisposedException) { }
+        }
+        else if (needResume)
+        {
+            try { _timer.Start(); } catch (ObjectDisposedException) { }
+            _ = Task.Run(SampleOnce);
         }
     }
 

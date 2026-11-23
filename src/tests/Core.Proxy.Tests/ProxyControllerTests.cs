@@ -268,4 +268,82 @@ public class ProxyControllerTests
         Assert.False(controller.IsActiveOrReconnecting);
         Assert.True(aio.FreeCalled);
     }
+
+    [Fact]
+    public async Task TrafficStats_SetPaused_StopsBackgroundPollingAndResumesWithoutSpike()
+    {
+        var aio = new MockAio { Up = 1000, Down = 2000 };
+        using var stats = new TrafficStatsService(aio, intervalSeconds: 0.03);
+
+        int sampleCount = 0;
+        TrafficSample? last = null;
+        stats.Sampled += s => { Interlocked.Increment(ref sampleCount); last = s; };
+
+        stats.SetPaused(true);
+        stats.Start();
+        await Task.Delay(110);
+        Assert.Equal(0, Volatile.Read(ref sampleCount)); // 托盘暂停态零后台采样
+
+        // 模拟暂停期间累计跑了大量流量
+        aio.Up = 5_000_000;
+        aio.Down = 8_000_000;
+        stats.SetPaused(false);
+        await Task.Delay(120);
+
+        Assert.True(Volatile.Read(ref sampleCount) >= 1);
+        Assert.NotNull(last);
+        Assert.Equal(5_000_000UL, last!.TotalUp);
+        Assert.Equal(8_000_000UL, last.TotalDown);
+        stats.Stop();
+    }
+
+    [Fact]
+    public async Task Watchdog_HttpUpstream_SkipsActiveProbeWhileDownloadTrafficFlows()
+    {
+        var aio = new MockAio { Down = 100 };
+        var driver = new MockDriverService();
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "10.0.0.2", "OK"));
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromMilliseconds(40),
+            retryQuickInterval: TimeSpan.FromMilliseconds(20),
+            isAdministrator: () => true);
+
+        var httpUpstream = new UpstreamSettings("10.0.0.2", 7890, "", "", "http");
+        controller.Start(httpUpstream, Filters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
+        try
+        {
+            // 持续增长下行流量：HTTP 看门狗应识别为链路活跃并跳过主动外网 CONNECT 探活
+            for (int i = 0; i < 6; i++)
+            {
+                aio.Down += 4096;
+                await Task.Delay(25);
+            }
+            Assert.Equal(0, prober.CallCount);
+
+            // 停止流量增长后进入空闲态：应恢复主动探活
+            await Task.Delay(140);
+            Assert.True(prober.CallCount >= 1);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public void ClientDiscoveryService_CachesWithinTtlAndInvalidatesCleanly()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Discovery.ClientDiscoveryService.InvalidateCache();
+
+        var first = Core.Common.Discovery.ClientDiscoveryService.DiscoverInstalledClients(cfg);
+        var second = Core.Common.Discovery.ClientDiscoveryService.DiscoverInstalledClients(cfg);
+        Assert.Same(first, second); // 命中短时内存缓存（同一实例）
+
+        Core.Common.Discovery.ClientDiscoveryService.InvalidateCache();
+        var third = Core.Common.Discovery.ClientDiscoveryService.DiscoverInstalledClients(cfg);
+        Assert.NotSame(first, third); // 失效后重新扫描
+    }
 }

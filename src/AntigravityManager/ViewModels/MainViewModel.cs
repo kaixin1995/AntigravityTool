@@ -164,10 +164,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ActiveAccountTooltip = $"当前登录账号：{account.DisplayName} ({account.Email})\n套餐：{caps.EffectiveTier}\n已生效客户端：{ActiveAccountClients}";
     }
 
-    public async Task RefreshInstalledClientsAsync()
+    public async Task RefreshInstalledClientsAsync(bool forceRefresh = false)
     {
         if (AppServices.Config is null) return;
-        var installed = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledClients(AppServices.Config));
+        var installed = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledClients(AppServices.Config, forceRefresh));
         ApplyInstalledClients(installed);
         Dashboard.ApplyInstalledClients(installed);
     }

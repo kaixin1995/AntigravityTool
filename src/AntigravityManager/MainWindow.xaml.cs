@@ -14,11 +14,11 @@ namespace AntigravityManager.App;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
-    private readonly DashboardView _dashboardView;
-    private readonly AccountsView _accountsView;
-    private readonly ProxyView _proxyView;
-    private readonly LogsView _logsView;
-    private readonly SettingsView _settingsView;
+    private DashboardView? _dashboardView;
+    private AccountsView? _accountsView;
+    private ProxyView? _proxyView;
+    private LogsView? _logsView;
+    private SettingsView? _settingsView;
     private readonly DispatcherTimer _toastTimer;
 
     private TrayService? _tray;
@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private DateTimeOffset? _nextAutoRefreshAt;
     private bool? _activeAutoRefreshEnabled;
     private int _activeAutoRefreshIntervalMin;
+    private string? _lastClientPathsKey;
     private bool _startupRefreshScheduled;
     private bool _runtimeInitialized;
     private bool _reallyExit;
@@ -45,11 +46,8 @@ public partial class MainWindow : Window
         _vm = new MainViewModel(dashboard, accounts, proxy, logs, settings);
         DataContext = _vm;
 
+        // 按需懒加载各页面 XAML 视觉树，降低冷启动耗时与静默托盘启动初始内存占用
         _dashboardView = new DashboardView { DataContext = dashboard };
-        _accountsView = new AccountsView { DataContext = accounts };
-        _proxyView = new ProxyView { DataContext = proxy };
-        _logsView = new LogsView { DataContext = logs };
-        _settingsView = new SettingsView { DataContext = settings };
 
         _vm.Toast += ShowToast;
         accounts.Toast += ShowToast;
@@ -70,21 +68,46 @@ public partial class MainWindow : Window
 
         Loaded += (_, _) => InitializeRuntime();
         Closing += OnClosing;
+        IsVisibleChanged += (_, _) => SyncTrafficStatsPauseState();
+        StateChanged += (_, _) => SyncTrafficStatsPauseState();
 
         _vm.PropertyChanged += (_, ev) =>
         {
             if (ev.PropertyName != nameof(MainViewModel.CurrentView)) return;
-            ContentHost.Content = _vm.CurrentView switch
-            {
-                AccountsViewModel => _accountsView,
-                ProxyViewModel => _proxyView,
-                LogsViewModel => _logsView,
-                SettingsViewModel => _settingsView,
-                _ => _dashboardView,
-            };
+            ContentHost.Content = GetOrCreateView(_vm.CurrentView);
+            SyncTrafficStatsPauseState();
         };
 
         ContentHost.Content = _dashboardView;
+    }
+
+    private object GetOrCreateView(object viewModel) => viewModel switch
+    {
+        AccountsViewModel => _accountsView ??= new AccountsView { DataContext = _vm.Accounts },
+        ProxyViewModel => _proxyView ??= new ProxyView { DataContext = _vm.ProxyVm },
+        LogsViewModel => _logsView ??= new LogsView { DataContext = _vm.Logs },
+        SettingsViewModel => _settingsView ??= new SettingsView { DataContext = _vm.Settings },
+        _ => _dashboardView ??= new DashboardView { DataContext = _vm.Dashboard },
+    };
+
+    private void SyncTrafficStatsPauseState()
+    {
+        bool needsLiveTraffic = !_preparedForExit
+            && IsVisible
+            && WindowState != WindowState.Minimized
+            && (_vm.CurrentView is DashboardViewModel or ProxyViewModel);
+        AppServices.TrafficStats?.SetPaused(!needsLiveTraffic);
+    }
+
+    private static string ComputeClientPathsKey(Core.Common.Config.AppConfig? cfg)
+    {
+        if (cfg is null) return "";
+        return string.Join('|',
+            cfg.Paths?.ClassicExecutable ?? "",
+            cfg.Paths?.IdeExecutable ?? "",
+            cfg.Paths?.CliExecutable ?? "",
+            cfg.Proxy?.Targets?.DesktopPath ?? "",
+            cfg.Proxy?.Targets?.CliPath ?? "");
     }
 
     /// <summary>初始化托盘、事件监听、自动刷新与自启代理（支持静默启动时在 Show 之前调用）。</summary>
@@ -134,6 +157,8 @@ public partial class MainWindow : Window
 
         RefreshTrayAccounts();
         SetupAutoRefresh();
+        _lastClientPathsKey = ComputeClientPathsKey(AppServices.Config);
+        SyncTrafficStatsPauseState();
 
         _ = _vm.RefreshInstalledClientsAsync();
         _ = _vm.Dashboard.RefreshAsync();
@@ -166,7 +191,15 @@ public partial class MainWindow : Window
             _vm.Dashboard.RefreshProxySummary();
             _vm.Dashboard.SyncAutoRefreshPresetFromConfig();
             _vm.Accounts.SyncAutoRefreshPresetFromConfig();
-            _ = _vm.RefreshInstalledClientsAsync();
+
+            // 仅当客户端可执行路径真正变化时才重扫进程与注册表，切主题/改刷新间隔零冗余扫描
+            var pathsKey = ComputeClientPathsKey(AppServices.Config);
+            if (!string.Equals(pathsKey, _lastClientPathsKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastClientPathsKey = pathsKey;
+                Core.Common.Discovery.ClientDiscoveryService.InvalidateCache();
+                _ = _vm.RefreshInstalledClientsAsync(forceRefresh: true);
+            }
         });
 
     private void SetupAutoRefresh()

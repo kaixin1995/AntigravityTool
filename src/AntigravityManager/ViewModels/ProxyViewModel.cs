@@ -17,6 +17,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 {
     private bool _loading;
     private int _disposed;
+    private int _discoverySeq;
     private ClientDiscoveryResult? _lastDiscovery;
 
     [ObservableProperty] private bool _isRunning;
@@ -202,7 +203,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         HasManualDesktopPath = !string.IsNullOrWhiteSpace(value);
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.Targets.DesktopPath = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        RunDiscoverySync();
+        ClientDiscoveryService.InvalidateCache();
+        _ = RunDiscoveryAsync(forceRefresh: true);
     }
 
     partial void OnCliPathInputChanged(string value)
@@ -210,7 +212,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         HasManualCliPath = !string.IsNullOrWhiteSpace(value);
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.Targets.CliPath = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        RunDiscoverySync();
+        ClientDiscoveryService.InvalidateCache();
+        _ = RunDiscoveryAsync(forceRefresh: true);
     }
 
     partial void OnUpstreamHostChanged(string value)
@@ -433,14 +436,15 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
 
         RefreshSelfRoutePreview();
-        RunDiscoverySync();
+        _ = RunDiscoveryAsync(forceRefresh: false);
     }
 
     [RelayCommand]
     public async Task RescanClientsAsync()
     {
         if (AppServices.Config is null) return;
-        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
+        ClientDiscoveryService.InvalidateCache();
+        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
         ApplyDiscoveryResult(discovery);
 
         var foundParts = new List<string>();
@@ -451,11 +455,19 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             : "扫描完成：未发现标准路径安装，可点击「浏览」手动指定程序路径");
     }
 
-    private void RunDiscoverySync()
+    private async Task RunDiscoveryAsync(bool forceRefresh)
     {
-        if (AppServices.Config is null) return;
-        var discovery = ClientDiscoveryService.Discover(AppServices.Config);
-        ApplyDiscoveryResult(discovery);
+        if (AppServices.Config is null || Volatile.Read(ref _disposed) != 0) return;
+        int seq = Interlocked.Increment(ref _discoverySeq);
+        try
+        {
+            var cfg = AppServices.Config;
+            var discovery = await Task.Run(() => ClientDiscoveryService.Discover(cfg, forceRefresh));
+            if (Volatile.Read(ref _disposed) != 0 || seq != Volatile.Read(ref _discoverySeq))
+                return;
+            ApplyDiscoveryResult(discovery);
+        }
+        catch { /* ignore */ }
     }
 
     private void ApplyDiscoveryResult(ClientDiscoveryResult discovery)
@@ -514,6 +526,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             else
                 AppServices.Config.Paths.ClassicExecutable = dlg.FileName;
         }
+        ClientDiscoveryService.InvalidateCache();
         AppServices.SaveConfig();
         Toast?.Invoke("已手动指定 Antigravity Desktop 路径");
     }
@@ -523,8 +536,9 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         DesktopPathInput = "";
         AppServices.Config.Proxy.Targets.DesktopPath = null;
+        ClientDiscoveryService.InvalidateCache();
         AppServices.SaveConfig();
-        RunDiscoverySync();
+        _ = RunDiscoveryAsync(forceRefresh: true);
         Toast?.Invoke("已恢复 Antigravity Desktop 自动扫描");
     }
 
@@ -540,6 +554,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         CliPathInput = dlg.FileName;
         if (File.Exists(dlg.FileName))
             AppServices.Config.Paths.CliExecutable = dlg.FileName;
+        ClientDiscoveryService.InvalidateCache();
         AppServices.SaveConfig();
         Toast?.Invoke("已手动指定 Google Antigravity CLI 路径");
     }
@@ -549,8 +564,9 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         CliPathInput = "";
         AppServices.Config.Proxy.Targets.CliPath = null;
+        ClientDiscoveryService.InvalidateCache();
         AppServices.SaveConfig();
-        RunDiscoverySync();
+        _ = RunDiscoveryAsync(forceRefresh: true);
         Toast?.Invoke("已恢复 Google Antigravity CLI 自动扫描");
     }
 
@@ -678,7 +694,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private void SaveSettings()
     {
         SaveFromUi();
-        RunDiscoverySync();
+        ClientDiscoveryService.InvalidateCache();
+        _ = RunDiscoveryAsync(forceRefresh: true);
         Toast?.Invoke("代理与客户端路径配置已保存");
     }
 

@@ -12,9 +12,14 @@ namespace Core.Accounts.Storage;
 /// </summary>
 public class AccountStore
 {
+    private sealed record CachedEntry(DateTime LastWriteUtc, long Length, Account Snapshot);
+
     private readonly string _accountsDir;
     private readonly string _indexPath;
     private readonly SemaphoreSlim _indexLock = new(1, 1);
+    private readonly Dictionary<string, CachedEntry> _fileCache = new(StringComparer.OrdinalIgnoreCase);
+
+    internal int DiskReadCount { get; private set; }
 
     public event Action? Changed;
 
@@ -29,7 +34,7 @@ public class AccountStore
 
     // ---------- 读取 ----------
 
-    /// <summary>纯读列出全部账号（不改写 accounts.json，避免每次读盘覆盖当前账号索引）。</summary>
+    /// <summary>纯读列出全部账号（命中写穿缓存时零读盘、零 JSON 反序列化；外部改盘自动失效重载）。</summary>
     public List<Account> ListAll()
     {
         _indexLock.Wait();
@@ -47,7 +52,13 @@ public class AccountStore
             || id.Contains(Path.AltDirectorySeparatorChar)
             || id.Contains(".."))
             return null;
-        return TryLoadAccount(AccountPath(id));
+
+        _indexLock.Wait();
+        try
+        {
+            return LoadOrGetCachedLocked(AccountPath(id));
+        }
+        finally { _indexLock.Release(); }
     }
 
     public Account? FindByEmail(string email)
@@ -56,8 +67,51 @@ public class AccountStore
         return ListAll().FirstOrDefault(a => a.Email.Trim().ToLowerInvariant() == norm);
     }
 
+    private Account? LoadOrGetCachedLocked(string path)
+    {
+        var fi = new FileInfo(path);
+        if (fi.Exists)
+        {
+            var mtime = fi.LastWriteTimeUtc;
+            var len = fi.Length;
+            if (_fileCache.TryGetValue(path, out var hit) && hit.LastWriteUtc == mtime && hit.Length == len)
+                return hit.Snapshot.DeepClone();
+
+            var loaded = TryLoadAccount(path);
+            if (loaded is not null)
+            {
+                _fileCache[path] = new CachedEntry(mtime, len, loaded);
+                return loaded.DeepClone();
+            }
+            _fileCache.Remove(path);
+            return null;
+        }
+
+        _fileCache.Remove(path);
+        // 主文件缺失时仍尝试 .bak 自愈
+        return TryLoadAccount(path);
+    }
+
+    private void UpdateCacheAfterWriteLocked(string path, Account account)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (fi.Exists)
+            {
+                SelfHeal(account);
+                _fileCache[path] = new CachedEntry(fi.LastWriteTimeUtc, fi.Length, account.DeepClone());
+            }
+        }
+        catch
+        {
+            _fileCache.Remove(path);
+        }
+    }
+
     private Account? TryLoadAccount(string path)
     {
+        DiskReadCount++;
         foreach (var candidate in new[] { path, path + ".bak" })
         {
             if (!File.Exists(candidate)) continue;
@@ -124,7 +178,7 @@ public class AccountStore
             var norm = email.Trim().ToLowerInvariant();
             foreach (var file in Directory.EnumerateFiles(_accountsDir, "*.json"))
             {
-                var acc = TryLoadAccount(file);
+                var acc = LoadOrGetCachedLocked(file);
                 if (acc is null) continue;
                 if (acc.Email.Trim().ToLowerInvariant() == norm) { existing = acc; break; }
             }
@@ -177,6 +231,7 @@ public class AccountStore
             var path = AccountPath(account.Id);
             var json = JsonSerializer.Serialize(account, JsonOpts.Default);
             AtomicFile.WriteText(path, json);
+            UpdateCacheAfterWriteLocked(path, account);
         }
         finally { _indexLock.Release(); }
     }
@@ -217,17 +272,28 @@ public class AccountStore
         var path = AccountPath(account.Id);
         var json = JsonSerializer.Serialize(account, JsonOpts.Default);
         AtomicFile.WriteText(path, json);
+        UpdateCacheAfterWriteLocked(path, account);
         RebuildIndexLocked(ListAllNoLock());
     }
 
     private List<Account> ListAllNoLock()
     {
         var accounts = new List<Account>();
+        var presentFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in Directory.EnumerateFiles(_accountsDir, "*.json"))
         {
-            var acc = TryLoadAccount(file);
+            presentFiles.Add(file);
+            var acc = LoadOrGetCachedLocked(file);
             if (acc is not null) accounts.Add(acc);
         }
+
+        // 清理已被外部删除的缓存项
+        if (_fileCache.Count > presentFiles.Count)
+        {
+            foreach (var stale in _fileCache.Keys.Where(k => !presentFiles.Contains(k)).ToList())
+                _fileCache.Remove(stale);
+        }
+
         // last_used 降序（新用过的在前），再按创建时间兜底
         accounts.Sort((a, b) =>
         {
@@ -249,6 +315,7 @@ public class AccountStore
             var remaining = ListAllNoLock().Where(a => !string.Equals(a.Id, id, StringComparison.Ordinal)).ToList();
             RebuildIndexLocked(remaining);
             File.Delete(path);
+            _fileCache.Remove(path);
             try { if (File.Exists(path + ".bak")) File.Delete(path + ".bak"); } catch { }
             deleted = true;
         }

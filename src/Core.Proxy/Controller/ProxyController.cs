@@ -229,6 +229,7 @@ public class ProxyController : IDisposable
     private readonly IUpstreamProber _prober;
     private readonly Func<bool> _isAdministrator;
     private readonly TimeSpan _healthCheckInterval;
+    private readonly bool _hasCustomHealthInterval;
     private readonly TimeSpan _retryQuickInterval;
     private readonly object _gate = new();
     private readonly object _engineGate = new();
@@ -275,6 +276,7 @@ public class ProxyController : IDisposable
         _driver = driver;
         _prober = prober ?? Socks5UpstreamProber.Default;
         _isAdministrator = isAdministrator ?? AdminCheck.IsAdministrator;
+        _hasCustomHealthInterval = healthCheckInterval.HasValue;
         _healthCheckInterval = healthCheckInterval ?? TimeSpan.FromSeconds(8);
         _retryQuickInterval = retryQuickInterval ?? TimeSpan.FromSeconds(2);
     }
@@ -497,16 +499,27 @@ public class ProxyController : IDisposable
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
         => NotifyNetworkOrPowerResume(e.IsAvailable ? "网络连接已恢复" : "本机网络暂时断开");
 
+    private ulong SafeGetDownloadedBytes()
+    {
+        try { return _aio.GetDownloadedBytes(); }
+        catch { return 0; }
+    }
+
     private async Task RunWatchdogLoopAsync(ActiveProfile profile, SemaphoreSlim wake, CancellationToken ct)
     {
         int consecutiveFailures = 0;
         var currentProfile = profile;
+        ulong lastDownloadedBytes = SafeGetDownloadedBytes();
 
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var waitDelay = consecutiveFailures > 0 ? _retryQuickInterval : _healthCheckInterval;
+                // HTTP 上游默认 30s 探活一次（避免高频外网 CONNECT 建连消耗住宅代理配额），SOCKS5 保持 8s 本地节点握手
+                var normalInterval = !_hasCustomHealthInterval && currentProfile.Upstream.IsHttp
+                    ? TimeSpan.FromSeconds(30)
+                    : _healthCheckInterval;
+                var waitDelay = consecutiveFailures > 0 ? _retryQuickInterval : normalInterval;
                 await WaitOrWakeAsync(wake, waitDelay, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) break;
 
@@ -517,6 +530,16 @@ public class ProxyController : IDisposable
 
                 bool driverRunning = false;
                 try { driverRunning = _driver.IsServiceRunning(); } catch { driverRunning = false; }
+
+                // HTTP 上游在驱动正常、无网络切换且本周期有真实下行响应流量回传时，跳过主动外网 CONNECT 探活
+                ulong nowDownloadedBytes = SafeGetDownloadedBytes();
+                bool hasFreshDownload = nowDownloadedBytes > lastDownloadedBytes;
+                lastDownloadedBytes = nowDownloadedBytes;
+                if (driverRunning && !forceRecycle && consecutiveFailures == 0
+                    && currentProfile.Upstream.IsHttp && hasFreshDownload)
+                {
+                    continue;
+                }
 
                 var probe = await _prober.ProbeAsync(currentProfile.Upstream, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) break;

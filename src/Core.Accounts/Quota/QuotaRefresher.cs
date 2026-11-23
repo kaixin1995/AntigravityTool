@@ -127,13 +127,23 @@ public class QuotaRefresher
         "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
     };
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> SummaryForbiddenUntil = new(StringComparer.Ordinal);
+    private static readonly TimeSpan Summary403Cooldown = TimeSpan.FromHours(6);
+
     private readonly OAuthService _oauth;
     private readonly OutboundProxyOptions _proxyOptions;
+    private readonly HttpClient? _clientOverride;
 
     public QuotaRefresher(OutboundProxyOptions proxyOptions)
+        : this(proxyOptions, clientOverride: null)
+    {
+    }
+
+    internal QuotaRefresher(OutboundProxyOptions proxyOptions, HttpClient? clientOverride)
     {
         _proxyOptions = proxyOptions ?? OutboundProxyOptions.SystemDefault;
         _oauth = new OAuthService(_proxyOptions);
+        _clientOverride = clientOverride;
     }
 
     public QuotaRefresher(string? proxyHost = null, int proxyPort = 0, string? proxyUser = null, string? proxyPass = null)
@@ -146,7 +156,9 @@ public class QuotaRefresher
     public OAuthService OAuth => _oauth;
     public OutboundProxyOptions ProxyOptions => _proxyOptions;
 
-    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyOptions);
+    private HttpClient Client => _clientOverride ?? GoogleApiClientFactory.GetClient(_proxyOptions);
+
+    internal static void ClearSummary403Cache() => SummaryForbiddenUntil.Clear();
 
     private HttpRequestMessage NewRequest(HttpMethod method, string url, string? accessToken = null)
     {
@@ -249,8 +261,12 @@ public class QuotaRefresher
         }
         rawTier = freshTier;
 
-        // 2. fetchAvailableModels（只拉取原始响应，若 401/403/429 按策略处理）
-        var (modelsResponse, modelsError) = await FetchAvailableModelsRawAsync(account, projectId);
+        // 2 & 3. fetchAvailableModels 与 retrieveUserQuotaSummary 无先后依赖，并行发起显著降低总 RTT
+        var modelsTask = FetchAvailableModelsRawAsync(account, projectId);
+        var summaryTask = FetchQuotaSummaryAsync(account, projectId, rawTier);
+        await Task.WhenAll(modelsTask, summaryTask);
+
+        var (modelsResponse, modelsError) = modelsTask.Result;
         if (modelsError?.NeedTokenRefresh == true)
             return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: true, null);
         if (modelsError?.RateLimited == true)
@@ -263,8 +279,8 @@ public class QuotaRefresher
                 UsedCachedQuota: hasCached);
         }
 
-        // 3. retrieveUserQuotaSummary（必须在 ApplyModels 之前拉取，使分组配额能参与合并与 3P 隔离）
-        var groups = await FetchQuotaSummaryAsync(account, projectId);
+        // 在 ApplyModels 之前写入分组双桶，保证分组配额参与合并与 3P 隔离
+        var groups = summaryTask.Result;
         if (groups is not null)
             account.QuotaGroups = groups;
 
@@ -552,8 +568,16 @@ public class QuotaRefresher
 
     // ---------- retrieveUserQuotaSummary ----------
 
-    private async Task<List<QuotaGroup>?> FetchQuotaSummaryAsync(Account account, string? projectId)
+    private async Task<List<QuotaGroup>?> FetchQuotaSummaryAsync(Account account, string? projectId, string? rawTier)
     {
+        var summaryCacheKey = $"{account.Id}|{rawTier ?? account.RawTier ?? ""}|{projectId ?? ""}";
+        if (SummaryForbiddenUntil.TryGetValue(summaryCacheKey, out var blockedUntil))
+        {
+            if (DateTimeOffset.UtcNow < blockedUntil)
+                return null;
+            SummaryForbiddenUntil.TryRemove(summaryCacheKey, out _);
+        }
+
         var payload = string.IsNullOrWhiteSpace(projectId)
             ? "{}"
             : JsonSerializer.Serialize(new { project = projectId });
@@ -567,7 +591,18 @@ public class QuotaRefresher
                 using var res = await Client.SendAsync(req);
                 if (!res.IsSuccessStatusCode)
                 {
-                    AppLog.Warn($"配额摘要 {ep} 返回 {(int)res.StatusCode}，尝试下一端点");
+                    int status = (int)res.StatusCode;
+                    // 401：token 过期直接中止，由上层走 401 刷新重试，不白打 sandbox
+                    if (status == 401)
+                        return null;
+                    // 403：该账号/套餐无配额摘要权限，缓存冷却 6 小时且不再盲打 sandbox 浪费 RTT
+                    if (status == 403)
+                    {
+                        SummaryForbiddenUntil[summaryCacheKey] = DateTimeOffset.UtcNow.Add(Summary403Cooldown);
+                        AppLog.Debug($"账号 {account.Email} 配额摘要端点返回 403，已缓存跳过 {Summary403Cooldown.TotalHours:0} 小时（不影响模型列表配额）");
+                        return null;
+                    }
+                    AppLog.Warn($"配额摘要 {ep} 返回 {status}，尝试下一端点");
                     continue;
                 }
                 var summary = JsonUtil.TryDeserialize<QuotaSummaryResponse>(await res.Content.ReadAsStringAsync());

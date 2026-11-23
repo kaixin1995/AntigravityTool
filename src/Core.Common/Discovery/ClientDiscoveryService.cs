@@ -108,7 +108,28 @@ public static partial class ClientDiscoveryService
         "antigravitytool",
     };
 
-    public static ClientDiscoveryResult Discover(AppConfig config)
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
+    private static readonly object CacheGate = new();
+    private static string? _discoverCacheKey;
+    private static DateTimeOffset _discoverCacheAt;
+    private static ClientDiscoveryResult? _discoverCacheValue;
+    private static string? _installedCacheKey;
+    private static DateTimeOffset _installedCacheAt;
+    private static InstalledClientsDiscovery? _installedCacheValue;
+
+    /// <summary>清空客户端探测短时缓存（手动重新扫描或修改客户端路径时调用）。</summary>
+    public static void InvalidateCache()
+    {
+        lock (CacheGate)
+        {
+            _discoverCacheKey = null;
+            _discoverCacheValue = null;
+            _installedCacheKey = null;
+            _installedCacheValue = null;
+        }
+    }
+
+    public static ClientDiscoveryResult Discover(AppConfig config, bool forceRefresh = false)
     {
         var manualDesktop = FirstNonEmpty(
             config.Proxy.Targets.DesktopPath,
@@ -117,17 +138,40 @@ public static partial class ClientDiscoveryService
         var manualCli = FirstNonEmpty(
             config.Proxy.Targets.CliPath,
             config.Paths.CliExecutable);
+        var key = $"{manualDesktop}|{manualCli}|{config.Paths.IdeExecutable}|{config.Paths.ClassicExecutable}";
+
+        if (!forceRefresh)
+        {
+            lock (CacheGate)
+            {
+                if (_discoverCacheValue is not null
+                    && string.Equals(_discoverCacheKey, key, StringComparison.OrdinalIgnoreCase)
+                    && DateTimeOffset.UtcNow - _discoverCacheAt < CacheTtl
+                    && IsCachedDiscoveryStillValid(_discoverCacheValue))
+                {
+                    return _discoverCacheValue;
+                }
+            }
+        }
 
         var desktop = DiscoverDesktop(manualDesktop, config.Paths);
         var cli = DiscoverCli(manualCli);
-        return new ClientDiscoveryResult(desktop, cli);
+        var result = new ClientDiscoveryResult(desktop, cli);
+
+        lock (CacheGate)
+        {
+            _discoverCacheKey = key;
+            _discoverCacheAt = DateTimeOffset.UtcNow;
+            _discoverCacheValue = result;
+        }
+        return result;
     }
 
     /// <summary>
     /// 分别探测 Antigravity Desktop（经典桌面版）、Antigravity IDE 与 Google Antigravity CLI 的实际安装情况。
     /// 仅当可执行文件真实存在（File.Exists）时判定为已安装，供一键全端切号与快速启动栏使用。
     /// </summary>
-    public static InstalledClientsDiscovery DiscoverInstalledClients(AppConfig config)
+    public static InstalledClientsDiscovery DiscoverInstalledClients(AppConfig config, bool forceRefresh = false)
     {
         var proxyDesktop = config.Proxy?.Targets?.DesktopPath;
         var manualClassic = FirstNonEmpty(
@@ -139,11 +183,49 @@ public static partial class ClientDiscoveryService
         var manualCli = FirstNonEmpty(
             config.Proxy?.Targets?.CliPath,
             config.Paths.CliExecutable);
+        var key = $"{manualClassic}|{manualIde}|{manualCli}";
+
+        if (!forceRefresh)
+        {
+            lock (CacheGate)
+            {
+                if (_installedCacheValue is not null
+                    && string.Equals(_installedCacheKey, key, StringComparison.OrdinalIgnoreCase)
+                    && DateTimeOffset.UtcNow - _installedCacheAt < CacheTtl
+                    && IsCachedInstalledStillValid(_installedCacheValue))
+                {
+                    return _installedCacheValue;
+                }
+            }
+        }
 
         var classic = DiscoverDesktopVariant(manualClassic, wantIde: false);
         var ide = DiscoverDesktopVariant(manualIde, wantIde: true);
         var cli = DiscoverCliExecutableOnly(manualCli);
-        return new InstalledClientsDiscovery(classic, ide, cli);
+        var result = new InstalledClientsDiscovery(classic, ide, cli);
+
+        lock (CacheGate)
+        {
+            _installedCacheKey = key;
+            _installedCacheAt = DateTimeOffset.UtcNow;
+            _installedCacheValue = result;
+        }
+        return result;
+    }
+
+    private static bool IsCachedDiscoveryStillValid(ClientDiscoveryResult cached)
+        => IsTargetStillValid(cached.Desktop) && IsTargetStillValid(cached.Cli);
+
+    private static bool IsCachedInstalledStillValid(InstalledClientsDiscovery cached)
+        => IsTargetStillValid(cached.Classic) && IsTargetStillValid(cached.Ide) && IsTargetStillValid(cached.Cli);
+
+    private static bool IsTargetStillValid(ClientTargetDiscovery t)
+    {
+        if (t.Status == ClientDetectionStatus.ManualMissing)
+            return string.IsNullOrWhiteSpace(t.PrimaryPath) || (!File.Exists(t.PrimaryPath) && !Directory.Exists(t.PrimaryPath));
+        if (t.IsFound && !string.IsNullOrWhiteSpace(t.PrimaryPath))
+            return File.Exists(t.PrimaryPath) || Directory.Exists(t.PrimaryPath);
+        return true;
     }
 
     public static bool IsIdePath(string? path)

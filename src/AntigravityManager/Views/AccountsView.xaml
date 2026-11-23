@@ -141,48 +141,71 @@
             </Grid>
         </Grid>
 
-        <!-- 账号卡片列表 -->
-        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
-            <StackPanel>
-                <!-- 空状态 -->
-                <Border Style="{DynamicResource Card}" Padding="40,52"
-                        Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel HorizontalAlignment="Center" MaxWidth="360">
-                        <Border Width="54" Height="54" CornerRadius="15" Background="{DynamicResource Brush.PrimarySoft}"
-                                HorizontalAlignment="Center" Margin="0,0,0,16">
-                            <Path Width="24" Height="24" Stretch="Uniform"
-                                  Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.8"
-                                  Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M19,8 V14 M16,11 H22"/>
-                        </Border>
-                        <TextBlock Text="还没有添加任何账号" FontSize="16" FontWeight="SemiBold"
-                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="点击下方按钮通过 Google OAuth 登录或粘贴 Refresh Token，即可查看可用模型、配额并一键切换客户端。"
-                                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center"
-                                   Margin="0,8,0,20"/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加第一个账号"
-                                    Click="OnAddAccount" Margin="0,0,10,0"/>
-                            <Button Style="{DynamicResource BtnSecondary}" Content="批量导入 Token"
-                                    Click="OnImportTokens"/>
-                        </StackPanel>
+        <!-- 账号卡片列表（虚拟化 ListBox，支持海量账号顺滑滚动） -->
+        <Grid Grid.Row="3">
+            <!-- 空状态 -->
+            <Border Style="{DynamicResource Card}" Padding="40,52" VerticalAlignment="Top"
+                    Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel HorizontalAlignment="Center" MaxWidth="360">
+                    <Border Width="54" Height="54" CornerRadius="15" Background="{DynamicResource Brush.PrimarySoft}"
+                            HorizontalAlignment="Center" Margin="0,0,0,16">
+                        <Path Width="24" Height="24" Stretch="Uniform"
+                              Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.8"
+                              Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M19,8 V14 M16,11 H22"/>
+                    </Border>
+                    <TextBlock Text="还没有添加任何账号" FontSize="16" FontWeight="SemiBold"
+                               Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                    <TextBlock Text="点击下方按钮通过 Google OAuth 登录或粘贴 Refresh Token，即可查看可用模型、配额并一键切换客户端。"
+                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center"
+                               Margin="0,8,0,20"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加第一个账号"
+                                Click="OnAddAccount" Margin="0,0,10,0"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="批量导入 Token"
+                                Click="OnImportTokens"/>
                     </StackPanel>
-                </Border>
+                </StackPanel>
+            </Border>
 
-                <!-- 筛选无匹配 -->
-                <Border Style="{DynamicResource Card}" Padding="30,42"
-                        Visibility="{Binding ShowNoFilterMatch, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel HorizontalAlignment="Center">
-                        <TextBlock Text="没有符合筛选条件的账号" FontSize="15" FontWeight="SemiBold"
-                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="请尝试清空搜索关键词或切换筛选状态。" Style="{DynamicResource TextMuted}"
-                                   HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                    </StackPanel>
-                </Border>
+            <!-- 筛选无匹配 -->
+            <Border Style="{DynamicResource Card}" Padding="30,42" VerticalAlignment="Top"
+                    Visibility="{Binding ShowNoFilterMatch, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="没有符合筛选条件的账号" FontSize="15" FontWeight="SemiBold"
+                               Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                    <TextBlock Text="请尝试清空搜索关键词或切换筛选状态。" Style="{DynamicResource TextMuted}"
+                               HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                </StackPanel>
+            </Border>
 
-                <!-- 账号列表 -->
-                <ItemsControl ItemsSource="{Binding FilteredAccounts}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
+            <!-- 账号列表（虚拟化 + 像素级平滑滚动） -->
+            <ListBox ItemsSource="{Binding FilteredAccounts}"
+                     Visibility="{Binding HasFilteredResults, Converter={StaticResource BoolToVisibility}}"
+                     Background="Transparent" BorderThickness="0" Padding="0"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ScrollViewer.CanContentScroll="True"
+                     VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Recycling"
+                     VirtualizingPanel.ScrollUnit="Pixel">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="0"/>
+                        <Setter Property="Margin" Value="0"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter/>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
                             <Border Margin="0,0,0,11" CornerRadius="14" Padding="0">
                                 <Border.Style>
                                     <Style TargetType="Border" BasedOn="{StaticResource CardInteractive}">
@@ -495,10 +518,9 @@
                                 </Grid>
                             </Border>
                         </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
-        </ScrollViewer>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+        </Grid>
 
         <!-- 忙碌遮罩 -->
         <Border Grid.Row="3" Background="{DynamicResource Brush.Overlay}" CornerRadius="14"

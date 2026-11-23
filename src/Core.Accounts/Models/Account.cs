@@ -104,6 +104,68 @@ public class Account
     /// <summary>指定模型是否被模型级 403 冻结。</summary>
     public bool IsModelForbidden(string modelName) =>
         ForbiddenModels.Any(f => modelName.Contains(f, StringComparison.OrdinalIgnoreCase) || f.Contains(modelName, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>无反射深拷贝（供 AccountStore 写穿内存缓存返回隔离副本，防止调用方未落盘修改污染缓存）。</summary>
+    public Account DeepClone() => new()
+    {
+        Id = Id,
+        Email = Email,
+        Name = Name,
+        Priority = Priority,
+        Token = new TokenData
+        {
+            AccessToken = Token.AccessToken,
+            RefreshToken = Token.RefreshToken,
+            ExpiresIn = Token.ExpiresIn,
+            ExpiryTimestamp = Token.ExpiryTimestamp,
+            TokenType = Token.TokenType,
+            Email = Token.Email,
+            ProjectId = Token.ProjectId,
+            OauthClientKey = Token.OauthClientKey,
+            IsGcpTos = Token.IsGcpTos,
+            IdToken = Token.IdToken,
+        },
+        DeviceProfile = DeviceProfile is null ? null : DeviceProfile with { },
+        QuotaGroups = QuotaGroups.Select(g => new QuotaGroup
+        {
+            DisplayName = g.DisplayName,
+            Description = g.Description,
+            Buckets = g.Buckets.Select(b => new QuotaBucket
+            {
+                BucketId = b.BucketId,
+                Window = b.Window,
+                RemainingFraction = b.RemainingFraction,
+                ResetTime = b.ResetTime,
+                ObservedAt = b.ObservedAt,
+            }).ToList(),
+        }).ToList(),
+        Models = Models.Select(m => new ModelQuota
+        {
+            Name = m.Name,
+            Percentage = m.Percentage,
+            ResetTime = m.ResetTime,
+            DisplayName = m.DisplayName,
+            SupportsImages = m.SupportsImages,
+            SupportsThinking = m.SupportsThinking,
+            ThinkingBudget = m.ThinkingBudget,
+            Recommended = m.Recommended,
+            MaxTokens = m.MaxTokens,
+            MaxOutputTokens = m.MaxOutputTokens,
+        }).ToList(),
+        SubscriptionTier = SubscriptionTier,
+        RawTier = RawTier,
+        Disabled = Disabled,
+        DisabledReason = DisabledReason,
+        DisabledAt = DisabledAt,
+        Forbidden = Forbidden,
+        ForbiddenReason = ForbiddenReason,
+        ForbiddenModels = new HashSet<string>(ForbiddenModels, StringComparer.OrdinalIgnoreCase),
+        ValidationBlockedUntil = ValidationBlockedUntil,
+        ValidationReason = ValidationReason,
+        CustomLabel = CustomLabel,
+        LastUsed = LastUsed,
+        CreatedAt = CreatedAt,
+    };
 }
 
 public class AccountSummary

@@ -12,6 +12,15 @@ namespace AntigravityManager.App.ViewModels;
 public partial class AccountRowVm : ObservableObject
 {
     private readonly AccountCapabilitySummary _caps;
+    private readonly (QuotaBucket? Weekly, QuotaBucket? FiveHour) _geminiBuckets;
+    private readonly (QuotaBucket? Weekly, QuotaBucket? FiveHour) _claudeBuckets;
+    private readonly int _geminiWeeklyPct;
+    private readonly int _gemini5hPct;
+    private readonly int _claudeWeeklyPct;
+    private readonly int _claude5hPct;
+    private readonly string? _geminiFallbackReset;
+    private readonly string? _claudeFallbackReset;
+    private readonly bool _isQuotaExhausted;
 
     public Account Model { get; }
     public bool IsCurrentAccount { get; }
@@ -23,6 +32,27 @@ public partial class AccountRowVm : ObservableObject
         _caps = AccountCapabilityExtractor.Analyze(model);
         ActiveClients = activeClients ?? Array.Empty<string>();
         IsCurrentAccount = isCurrentAccount || ActiveClients.Count > 0;
+
+        // 构造时一次性预计算双桶配额与回退值，避免 XAML 绑定反复遍历 QuotaGroups / Models
+        _geminiBuckets = GetBuckets("gemini");
+        _claudeBuckets = GetBuckets("claude");
+        int geminiFallback = (_geminiBuckets.Weekly is null || _geminiBuckets.FiveHour is null) ? FallbackModelPct(isClaude: false) : -1;
+        int claudeFallback = (_claudeBuckets.Weekly is null || _claudeBuckets.FiveHour is null) ? FallbackModelPct(isClaude: true) : -1;
+        _geminiWeeklyPct = _geminiBuckets.Weekly?.Percentage ?? geminiFallback;
+        _gemini5hPct = _geminiBuckets.FiveHour?.Percentage ?? geminiFallback;
+        _claudeWeeklyPct = _claudeBuckets.Weekly?.Percentage ?? claudeFallback;
+        _claude5hPct = _claudeBuckets.FiveHour?.Percentage ?? claudeFallback;
+        _geminiFallbackReset = _geminiBuckets.Weekly is null ? FallbackModelResetTime(isClaude: false) : null;
+        _claudeFallbackReset = _claudeBuckets.Weekly is null ? FallbackModelResetTime(isClaude: true) : null;
+
+        int observedCount = 0;
+        bool allZero = true;
+        void Check(int pct) { if (pct >= 0) { observedCount++; if (pct > 0) allZero = false; } }
+        Check(_geminiWeeklyPct);
+        Check(_gemini5hPct);
+        Check(_claudeWeeklyPct);
+        Check(_claude5hPct);
+        _isQuotaExhausted = observedCount > 0 && allZero;
     }
 
     public string Id => Model.Id;
@@ -79,18 +109,7 @@ public partial class AccountRowVm : ObservableObject
         : Model.Forbidden || Model.IsValidationBlocked || IsQuotaExhausted ? "warning"
         : Model.Disabled ? "muted" : "success";
 
-    public bool IsQuotaExhausted
-    {
-        get
-        {
-            var observed = new List<int>();
-            if (GeminiWeeklyPct >= 0) observed.Add(GeminiWeeklyPct);
-            if (Gemini5hPct >= 0) observed.Add(Gemini5hPct);
-            if (ClaudeWeeklyPct >= 0) observed.Add(ClaudeWeeklyPct);
-            if (Claude5hPct >= 0) observed.Add(Claude5hPct);
-            return observed.Count > 0 && observed.All(p => p <= 0);
-        }
-    }
+    public bool IsQuotaExhausted => _isQuotaExhausted;
 
     public bool HasDeviceProfile => Model.DeviceProfile is not null;
 
@@ -114,48 +133,48 @@ public partial class AccountRowVm : ObservableObject
         }
     }
 
-    // Gemini / Claude 双桶（优先取 retrieveUserQuotaSummary 分组双桶；若该分组缺桶但模型目录有数据则回退模型级配额）
-    public (QuotaBucket? Weekly, QuotaBucket? FiveHour) GeminiBuckets => GetBuckets("gemini");
-    public (QuotaBucket? Weekly, QuotaBucket? FiveHour) ClaudeBuckets => GetBuckets("claude");
+    // Gemini / Claude 双桶（已在构造函数预计算缓存，零重复遍历）
+    public (QuotaBucket? Weekly, QuotaBucket? FiveHour) GeminiBuckets => _geminiBuckets;
+    public (QuotaBucket? Weekly, QuotaBucket? FiveHour) ClaudeBuckets => _claudeBuckets;
 
-    public bool HasFiveHourBuckets => GeminiBuckets.FiveHour is not null || ClaudeBuckets.FiveHour is not null;
+    public bool HasFiveHourBuckets => _geminiBuckets.FiveHour is not null || _claudeBuckets.FiveHour is not null;
 
     public string Gemini5hLabel => $"{_caps.GeminiVersionTitle} 5H";
     public string Claude5hLabel => $"{_caps.ClaudeVersionTitle} 5H";
     public string GeminiWeeklyLabel => HasFiveHourBuckets ? "Gemini 周配额" : $"{_caps.GeminiVersionTitle} 周配额";
     public string ClaudeWeeklyLabel => HasFiveHourBuckets ? "Claude 周配额" : $"{_caps.ClaudeVersionTitle} 周配额";
 
-    public int GeminiWeeklyPct => GeminiBuckets.Weekly?.Percentage ?? FallbackModelPct(isClaude: false);
-    public int Gemini5hPct => GeminiBuckets.FiveHour?.Percentage ?? FallbackModelPct(isClaude: false);
-    public int ClaudeWeeklyPct => ClaudeBuckets.Weekly?.Percentage ?? FallbackModelPct(isClaude: true);
-    public int Claude5hPct => ClaudeBuckets.FiveHour?.Percentage ?? FallbackModelPct(isClaude: true);
+    public int GeminiWeeklyPct => _geminiWeeklyPct;
+    public int Gemini5hPct => _gemini5hPct;
+    public int ClaudeWeeklyPct => _claudeWeeklyPct;
+    public int Claude5hPct => _claude5hPct;
 
-    public int GeminiWeeklyBar => Math.Max(0, GeminiWeeklyPct);
-    public int Gemini5hBar => Math.Max(0, Gemini5hPct);
-    public int ClaudeWeeklyBar => Math.Max(0, ClaudeWeeklyPct);
-    public int Claude5hBar => Math.Max(0, Claude5hPct);
+    public int GeminiWeeklyBar => Math.Max(0, _geminiWeeklyPct);
+    public int Gemini5hBar => Math.Max(0, _gemini5hPct);
+    public int ClaudeWeeklyBar => Math.Max(0, _claudeWeeklyPct);
+    public int Claude5hBar => Math.Max(0, _claude5hPct);
 
-    public string GeminiWeeklyDisplay => GeminiWeeklyPct < 0 ? "—" : $"{GeminiWeeklyPct}%";
-    public string Gemini5hDisplay => Gemini5hPct < 0 ? "—" : $"{Gemini5hPct}%";
-    public string ClaudeWeeklyDisplay => ClaudeWeeklyPct < 0 ? "—" : $"{ClaudeWeeklyPct}%";
-    public string Claude5hDisplay => Claude5hPct < 0 ? "—" : $"{Claude5hPct}%";
+    public string GeminiWeeklyDisplay => _geminiWeeklyPct < 0 ? "—" : $"{_geminiWeeklyPct}%";
+    public string Gemini5hDisplay => _gemini5hPct < 0 ? "—" : $"{_gemini5hPct}%";
+    public string ClaudeWeeklyDisplay => _claudeWeeklyPct < 0 ? "—" : $"{_claudeWeeklyPct}%";
+    public string Claude5hDisplay => _claude5hPct < 0 ? "—" : $"{_claude5hPct}%";
 
-    public string GeminiWeeklyBarColor => BarColor(GeminiWeeklyPct);
-    public string Gemini5hBarColor => BarColor(Gemini5hPct);
-    public string ClaudeWeeklyBarColor => BarColor(ClaudeWeeklyPct);
-    public string Claude5hBarColor => BarColor(Claude5hPct);
+    public string GeminiWeeklyBarColor => BarColor(_geminiWeeklyPct);
+    public string Gemini5hBarColor => BarColor(_gemini5hPct);
+    public string ClaudeWeeklyBarColor => BarColor(_claudeWeeklyPct);
+    public string Claude5hBarColor => BarColor(_claude5hPct);
 
-    public string Gemini5hCountdown => AccountCapabilityExtractor.FormatShortCountdown(GeminiBuckets.FiveHour?.ResetTime);
-    public string Claude5hCountdown => AccountCapabilityExtractor.FormatShortCountdown(ClaudeBuckets.FiveHour?.ResetTime);
+    public string Gemini5hCountdown => AccountCapabilityExtractor.FormatShortCountdown(_geminiBuckets.FiveHour?.ResetTime);
+    public string Claude5hCountdown => AccountCapabilityExtractor.FormatShortCountdown(_claudeBuckets.FiveHour?.ResetTime);
     public string GeminiWeeklyCountdown => AccountCapabilityExtractor.FormatShortCountdown(
-        GeminiBuckets.Weekly?.ResetTime ?? FallbackModelResetTime(isClaude: false));
+        _geminiBuckets.Weekly?.ResetTime ?? _geminiFallbackReset);
     public string ClaudeWeeklyCountdown => AccountCapabilityExtractor.FormatShortCountdown(
-        ClaudeBuckets.Weekly?.ResetTime ?? FallbackModelResetTime(isClaude: true));
+        _claudeBuckets.Weekly?.ResetTime ?? _claudeFallbackReset);
 
-    public string GeminiWeeklyTip => FormatTooltip(GeminiWeeklyLabel, GeminiBuckets.Weekly, FallbackModelResetTime(isClaude: false), GeminiWeeklyPct);
-    public string Gemini5hTip => FormatTooltip(Gemini5hLabel, GeminiBuckets.FiveHour, null, Gemini5hPct);
-    public string ClaudeWeeklyTip => FormatTooltip(ClaudeWeeklyLabel, ClaudeBuckets.Weekly, FallbackModelResetTime(isClaude: true), ClaudeWeeklyPct);
-    public string Claude5hTip => FormatTooltip(Claude5hLabel, ClaudeBuckets.FiveHour, null, Claude5hPct);
+    public string GeminiWeeklyTip => FormatTooltip(GeminiWeeklyLabel, _geminiBuckets.Weekly, _geminiFallbackReset, _geminiWeeklyPct);
+    public string Gemini5hTip => FormatTooltip(Gemini5hLabel, _geminiBuckets.FiveHour, null, _gemini5hPct);
+    public string ClaudeWeeklyTip => FormatTooltip(ClaudeWeeklyLabel, _claudeBuckets.Weekly, _claudeFallbackReset, _claudeWeeklyPct);
+    public string Claude5hTip => FormatTooltip(Claude5hLabel, _claudeBuckets.FiveHour, null, _claude5hPct);
 
     // 独立 Argon / Neon 周配额行（仅解锁账号显示）
     public bool HasArgonQuota => _caps.HasArgonQuota;
