@@ -30,10 +30,18 @@ dotnet build -c Release
 
 ## 运行
 
-1. **以管理员身份运行** `AntigravityManager.exe`（进程代理需要提权安装 netfilter2 驱动）
+程序**默认要求并以管理员身份运行**，三层保障：
+
+1. exe 内嵌 `requireAdministrator` 清单——双击启动时 Windows 自动弹 UAC 提权；
+2. 若通过命令行 / `dotnet run` / 第三方拉起等方式以普通权限启动，程序检测到后**自动发起 UAC 提权重启**；
+3. UAC 被拒绝时程序明确退出（进程代理需要安装 netfilter2 驱动并拦截系统流量，降级运行无法工作）。
+
+```
+1. 运行 AntigravityManager.exe → UAC 选「是」
 2. 「账号管理」→ 添加账号（OAuth 或 refresh token）
 3. 「进程代理」→ 配置上游 SOCKS5 → 启动
 4. 或直接在仪表盘一键切号
+```
 
 数据目录：`%APPDATA%\AntigravityAccountManager`（exe 旁放置 `portable.flag` 可切便携模式）
 
