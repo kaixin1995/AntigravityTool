@@ -7,7 +7,8 @@ namespace AntigravityManager.App.Views.Dialogs;
 
 public partial class ImportTokenDialog : Window
 {
-    public List<string> Tokens { get; private set; } = new();
+    public List<ImportAccountEntry> Entries { get; private set; } = new();
+    public List<string> Tokens => Entries.Select(e => e.RefreshToken).ToList();
     public string SelectedClientKey =>
         (ClientTypeBox?.SelectedItem as ComboBoxItem)?.Tag as string ?? OAuthClients.PersonalKey;
 
@@ -16,8 +17,13 @@ public partial class ImportTokenDialog : Window
         InitializeComponent();
         TokenBox.TextChanged += (_, _) =>
         {
-            var n = AccountImport.ExtractRefreshTokens(TokenBox.Text).Count;
-            HintText.Text = n == 0 ? "尚未检测到以 1// 开头的 refresh_token" : $"已自动提取 {n} 个唯一 refresh_token";
+            var entries = AccountImport.ExtractEntries(TokenBox.Text);
+            int withEmail = entries.Count(e => !string.IsNullOrWhiteSpace(e.Email));
+            HintText.Text = entries.Count == 0
+                ? "尚未检测到以 1// 开头的 refresh_token"
+                : withEmail > 0
+                    ? $"已自动提取 {entries.Count} 个唯一账号（其中 {withEmail} 个包含预设邮箱）"
+                    : $"已自动提取 {entries.Count} 个唯一 refresh_token";
         };
     }
 
@@ -45,8 +51,8 @@ public partial class ImportTokenDialog : Window
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
-        Tokens = AccountImport.ExtractRefreshTokens(TokenBox.Text);
-        if (Tokens.Count == 0)
+        Entries = AccountImport.ExtractEntries(TokenBox.Text);
+        if (Entries.Count == 0)
         {
             MessageBox.Show("未发现以 1// 开头的 refresh_token", "提示",
                 MessageBoxButton.OK, MessageBoxImage.Warning);

@@ -228,6 +228,33 @@ public class OAuthService
     public async Task<string?> FetchEmailAsync(string accessToken)
         => (await FetchUserInfoAsync(accessToken)).Email;
 
+    /// <summary>从 Google 返回的 id_token (JWT) 中安全解析 email 与 name 声明，作为 userinfo 超时/受限时的零网络开销兜底。</summary>
+    public static (string? Email, string? Name) TryExtractUserInfoFromIdToken(string? idToken)
+    {
+        if (string.IsNullOrWhiteSpace(idToken)) return (null, null);
+        try
+        {
+            var parts = idToken.Split('.');
+            if (parts.Length < 2) return (null, null);
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            int mod = payload.Length % 4;
+            if (mod == 2) payload += "==";
+            else if (mod == 3) payload += "=";
+            else if (mod == 1) return (null, null);
+
+            var bytes = Convert.FromBase64String(payload);
+            using var doc = JsonDocument.Parse(bytes);
+            var root = doc.RootElement;
+            var email = root.TryGetProperty("email", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+            var name = root.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+            return (email, name);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
     // ---------- 内部 ----------
 
     private async Task<TokenResult> PostFormRawAsync(Dictionary<string, string> form)

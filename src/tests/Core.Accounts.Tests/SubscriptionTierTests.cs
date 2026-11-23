@@ -479,4 +479,66 @@ public class OutboundProxyTests
             Core.Accounts.GoogleApi.GoogleApiClientFactory.Shutdown();
         }
     }
+
+    [Fact]
+    public void AccountImportParser_PreservesEmailAndMetadataAcrossJsonFormats()
+    {
+        // 格式 1：数组 [{ email, refresh_token }]（与外部导出完全一致）
+        var arrJson = """
+        [
+          { "email": "alice@gmail.com", "refresh_token": "1//06token_alice_123" },
+          { "email": "bob@gmail.com", "refresh_token": "1//06token_bob_456" }
+        ]
+        """;
+        var arrEntries = Core.Accounts.OAuth.AccountImportParser.ExtractEntries(arrJson);
+        Assert.Equal(2, arrEntries.Count);
+        Assert.Equal("alice@gmail.com", arrEntries[0].Email);
+        Assert.Equal("1//06token_alice_123", arrEntries[0].RefreshToken);
+        Assert.Equal("bob@gmail.com", arrEntries[1].Email);
+
+        // 格式 2：本软件备份 { accounts: [...] }（含 customLabel / priority / oauthClientKey）
+        var backupJson = """
+        {
+          "count": 1,
+          "accounts": [
+            {
+              "email": "pro@corp.com",
+              "name": "Pro User",
+              "customLabel": "主力号",
+              "priority": 12,
+              "oauthClientKey": "antigravity_gcp",
+              "refreshToken": "1//09token_corp_789"
+            }
+          ]
+        }
+        """;
+        var backupEntries = Core.Accounts.OAuth.AccountImportParser.ExtractEntries(backupJson);
+        var single = Assert.Single(backupEntries);
+        Assert.Equal("pro@corp.com", single.Email);
+        Assert.Equal("Pro User", single.Name);
+        Assert.Equal("主力号", single.CustomLabel);
+        Assert.Equal(12, single.Priority);
+        Assert.Equal("antigravity_gcp", single.OauthClientKey);
+
+        // 格式 3：纯文本去重
+        var mixed = "line1 1//01abc-def_123\nline2 1//01abc-def_123\nline3 1//02xyz";
+        var plain = Core.Accounts.OAuth.AccountImportParser.ExtractEntries(mixed);
+        Assert.Equal(2, plain.Count);
+    }
+
+    [Fact]
+    public void OAuthService_TryExtractUserInfoFromIdToken_DecodesBase64UrlJwt()
+    {
+        static string B64Url(string s) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(s))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        var jwt = $"{B64Url("{\"alg\":\"RS256\"}")}.{B64Url("{\"email\":\"jwt@gmail.com\",\"name\":\"JWT User\"}")}.sig";
+        var (email, name) = Core.Accounts.OAuth.OAuthService.TryExtractUserInfoFromIdToken(jwt);
+        Assert.Equal("jwt@gmail.com", email);
+        Assert.Equal("JWT User", name);
+
+        var (badEmail, badName) = Core.Accounts.OAuth.OAuthService.TryExtractUserInfoFromIdToken("not-a-jwt");
+        Assert.Null(badEmail);
+        Assert.Null(badName);
+    }
 }

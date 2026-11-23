@@ -36,20 +36,21 @@ public partial class AccountsView : UserControl
     {
         var dlg = new Dialogs.ImportTokenDialog { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() != true) return;
-        var tokens = dlg.Tokens;
-        if (tokens.Count == 0) return;
+        var entries = dlg.Entries;
+        if (entries.Count == 0) return;
 
         Vm.IsBusy = true;
         int ok = 0, fail = 0;
         string? lastError = null;
         try
         {
-            for (int i = 0; i < tokens.Count; i++)
+            for (int i = 0; i < entries.Count; i++)
             {
-                Vm.BusyText = $"正在导入 Token ({i + 1}/{tokens.Count})…";
+                var label = !string.IsNullOrWhiteSpace(entries[i].Email) ? $"（{entries[i].Email}）" : "";
+                Vm.BusyText = $"正在导入账号 ({i + 1}/{entries.Count}){label}…";
                 try
                 {
-                    await AccountImport.AddByRefreshTokenAsync(tokens[i], dlg.SelectedClientKey);
+                    await AccountImport.AddAccountEntryAsync(entries[i], dlg.SelectedClientKey);
                     ok++;
                 }
                 catch (Exception ex)

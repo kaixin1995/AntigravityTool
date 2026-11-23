@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Core.Common.Config;
@@ -549,9 +550,69 @@ public static class GoogleApiClientFactory
             ConnectTimeout = TimeSpan.FromSeconds(10),
             PooledConnectionLifetime = TimeSpan.FromMinutes(3),
             AutomaticDecompression = DecompressionMethods.All,
+            // 统一使用显式 AddressFamily + IPv4 优先建连：
+            // 1) 直连模式避免 DNS 优先返回不可达 Google IPv6 导致 10s 连接超时；
+            // 2) 代理模式连接本地 127.0.0.1 时使用纯 IPv4 套接字（而非双栈 ::ffff:127.0.0.1），避免 xray/v2rayN 混合端口偶发无应答。
+            ConnectCallback = ConnectPreferIpv4Async,
         };
+
         // 不设置 DefaultRequestHeaders.UserAgent，由每次请求按需写入，避免多值叠加与 UA 热更新失效
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
+    }
+
+    /// <summary>直连建连回调：优先尝试 IPv4，单地址限时 3.5s，失败后平滑回退后续 IPv4 / IPv6。</summary>
+    internal static async ValueTask<Stream> ConnectPreferIpv4Async(
+        SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var host = context.DnsEndPoint.Host;
+        var port = context.DnsEndPoint.Port;
+
+        IPAddress[] addresses;
+        if (IPAddress.TryParse(host, out var literal))
+        {
+            addresses = new[] { literal };
+        }
+        else
+        {
+            var resolved = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+            if (resolved.Length == 0)
+                throw new SocketException((int)SocketError.HostNotFound);
+
+            // IPv4 排前、IPv6 兜底；限制最多探测 6 个地址防止长时间空转
+            var v4 = resolved.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Take(4);
+            var v6 = resolved.Where(a => a.AddressFamily == AddressFamily.InterNetworkV6).Take(2);
+            addresses = v4.Concat(v6).ToArray();
+        }
+
+        Exception? lastEx = null;
+        foreach (var addr in addresses)
+        {
+            var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true,
+            };
+            try
+            {
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (addresses.Length > 1)
+                    attemptCts.CancelAfter(TimeSpan.FromSeconds(3.5));
+
+                await socket.ConnectAsync(addr, port, attemptCts.Token).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                lastEx = ex;
+                socket.Dispose();
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        throw lastEx ?? new SocketException((int)SocketError.HostUnreachable);
     }
 }
 

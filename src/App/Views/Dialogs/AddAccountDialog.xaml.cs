@@ -244,6 +244,12 @@ public partial class AddAccountDialog : Window
 
             SetStatus("正在获取账号信息…");
             var (email, name) = await oauth.FetchUserInfoAsync(token.AccessToken);
+            if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(name))
+            {
+                var (jwtEmail, jwtName) = OAuthService.TryExtractUserInfoFromIdToken(token.IdToken);
+                if (string.IsNullOrWhiteSpace(email)) email = jwtEmail;
+                if (string.IsNullOrWhiteSpace(name)) name = jwtName;
+            }
             if (string.IsNullOrWhiteSpace(email))
                 throw new InvalidOperationException("无法获取账号邮箱");
 
@@ -298,11 +304,34 @@ public partial class AddAccountDialog : Window
         }
     }
 
+    private void OnLoadTokenFile(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "JSON / 文本文件 (*.json;*.txt;*.csv)|*.json;*.txt;*.csv|所有文件 (*.*)|*.*",
+            Title = "选择包含 Refresh Token 的账号文件",
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var text = System.IO.File.ReadAllText(dlg.FileName);
+            TokenBox.Text = string.IsNullOrWhiteSpace(TokenBox.Text)
+                ? text
+                : TokenBox.Text + Environment.NewLine + text;
+            var entries = AccountImport.ExtractEntries(TokenBox.Text);
+            SetStatus($"已加载文件，检测到 {entries.Count} 个唯一账号凭据。");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"读取文件失败：{ex.Message}");
+        }
+    }
+
     private async void OnImportTokens(object sender, RoutedEventArgs e)
     {
         if (_importing) return;
-        var tokens = AccountImport.ExtractRefreshTokens(TokenBox.Text);
-        if (tokens.Count == 0) { SetStatus("未发现以 1// 开头的 refresh_token"); return; }
+        var entries = AccountImport.ExtractEntries(TokenBox.Text);
+        if (entries.Count == 0) { SetStatus("未发现以 1// 开头的 refresh_token"); return; }
 
         var clientKey = SelectedClient.Key;
         _importing = true;
@@ -310,13 +339,14 @@ public partial class AddAccountDialog : Window
         string? lastErr = null;
         try
         {
-            foreach (var rt in tokens)
+            foreach (var entry in entries)
             {
                 if (_closed) return;
-                SetStatus($"正在验证导入 {ok + fail + 1}/{tokens.Count}…");
+                var hint = !string.IsNullOrWhiteSpace(entry.Email) ? $"（{entry.Email}）" : "";
+                SetStatus($"正在验证导入 {ok + fail + 1}/{entries.Count}{hint}…");
                 try
                 {
-                    await AccountImport.AddByRefreshTokenAsync(rt, clientKey);
+                    await AccountImport.AddAccountEntryAsync(entry, clientKey);
                     ok++;
                 }
                 catch (Exception ex)

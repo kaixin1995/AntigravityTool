@@ -124,8 +124,16 @@
                 <!-- Token Tab -->
                 <Border Grid.Row="3" x:Name="TokenPanel" Style="{DynamicResource Card}" Visibility="Collapsed">
                     <StackPanel>
-                        <TextBlock Text="粘贴包含 refresh_token 的任意文本或 JSON（自动提取所有 1// 开头凭据并去重）："
-                                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="粘贴包含 refresh_token 的任意文本或 JSON（自动保留邮箱、备注等字段）："
+                                       Style="{DynamicResource TextMuted}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <Button Grid.Column="1" Style="{DynamicResource BtnCompact}" Content="从 JSON 文件导入…"
+                                    Click="OnLoadTokenFile" VerticalAlignment="Center"/>
+                        </Grid>
                         <TextBox Style="{DynamicResource InputMono}" x:Name="TokenBox" Height="214"
                                  TextWrapping="Wrap" AcceptsReturn="True"
                                  VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
