@@ -1,11 +1,13 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Common.Config;
+using Core.Common.Discovery;
+using Core.Common.Utils;
 using Core.Proxy.Controller;
 using Core.Proxy.Rules;
 using Core.Proxy.Stats;
@@ -14,11 +16,34 @@ namespace AntigravityManager.App.ViewModels;
 
 public partial class ProxyViewModel : ObservableObject
 {
+    private bool _loading;
+    private ClientDiscoveryResult? _lastDiscovery;
+
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private bool _isStarting;
     [ObservableProperty] private string _startButtonText = "启动代理";
     [ObservableProperty] private string _proxyStatusText = "已停止";
 
+    // ----- 目标客户端：Antigravity Desktop & Google Antigravity CLI -----
+    [ObservableProperty] private bool _proxyDesktop = true;
+    [ObservableProperty] private string _desktopPathInput = "";
+    [ObservableProperty] private string _desktopBadgeText = "检测中";
+    [ObservableProperty] private string _desktopBadgeKind = "muted"; // success | info | warning | error | muted
+    [ObservableProperty] private string _desktopSummaryText = "";
+    [ObservableProperty] private string _desktopDetectedDisplay = "";
+    [ObservableProperty] private string _desktopDetectedTooltip = "";
+    [ObservableProperty] private bool _hasManualDesktopPath;
+
+    [ObservableProperty] private bool _proxyCli = true;
+    [ObservableProperty] private string _cliPathInput = "";
+    [ObservableProperty] private string _cliBadgeText = "检测中";
+    [ObservableProperty] private string _cliBadgeKind = "muted";
+    [ObservableProperty] private string _cliSummaryText = "";
+    [ObservableProperty] private string _cliDetectedDisplay = "";
+    [ObservableProperty] private string _cliDetectedTooltip = "";
+    [ObservableProperty] private bool _hasManualCliPath;
+
+    // ----- 上游 SOCKS5 -----
     [ObservableProperty] private string _upstreamHost = "127.0.0.1";
     [ObservableProperty] private string _upstreamPortText = "1080";
     [ObservableProperty] private string _upstreamUser = "";
@@ -27,6 +52,7 @@ public partial class ProxyViewModel : ObservableObject
     [ObservableProperty] private string _testResult = "";
     [ObservableProperty] private bool _testSucceeded;
 
+    // ----- DNS 与过滤 -----
     [ObservableProperty] private bool _dnsProxy = true;
     [ObservableProperty] private string _dnsHost = "1.1.1.1";
     [ObservableProperty] private string _dnsPort = "53";
@@ -35,12 +61,15 @@ public partial class ProxyViewModel : ObservableObject
     [ObservableProperty] private bool _filterIcmp = true;
     [ObservableProperty] private string _icmpDelay = "10";
 
+    // ----- 规则引擎 -----
     [ObservableProperty] private ObservableCollection<RuleSetConfig> _ruleSets = new();
     [ObservableProperty] private RuleSetConfig? _selectedRuleSet;
     [ObservableProperty] private ObservableCollection<RuleRowVm> _rules = new();
     [ObservableProperty] private string _newRulePattern = "";
     [ObservableProperty] private string _newRuleKind = "Handle";
+    [ObservableProperty] private string _effectiveRuleCountText = "";
 
+    // ----- 流量遥测 -----
     [ObservableProperty] private string _upSpeedText = "0 B/s";
     [ObservableProperty] private string _downSpeedText = "0 B/s";
     [ObservableProperty] private string _totalUpText = "0 B";
@@ -59,15 +88,49 @@ public partial class ProxyViewModel : ObservableObject
             AppServices.TrafficStats.Sampled += OnTraffic;
     }
 
+    partial void OnProxyDesktopChanged(bool value)
+    {
+        if (_loading || AppServices.Config is null) return;
+        AppServices.Config.Proxy.Targets.ProxyDesktop = value;
+        AppServices.SaveConfig();
+        RebuildComposedRulesPreview();
+        if (IsRunning) Toast?.Invoke("Desktop 代理开关已更新，重启代理后生效");
+    }
+
+    partial void OnProxyCliChanged(bool value)
+    {
+        if (_loading || AppServices.Config is null) return;
+        AppServices.Config.Proxy.Targets.ProxyCli = value;
+        AppServices.SaveConfig();
+        RebuildComposedRulesPreview();
+        if (IsRunning) Toast?.Invoke("CLI 代理开关已更新，重启代理后生效");
+    }
+
+    partial void OnDesktopPathInputChanged(string value)
+    {
+        HasManualDesktopPath = !string.IsNullOrWhiteSpace(value);
+        if (_loading || AppServices.Config is null) return;
+        AppServices.Config.Proxy.Targets.DesktopPath = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        RunDiscoverySync();
+    }
+
+    partial void OnCliPathInputChanged(string value)
+    {
+        HasManualCliPath = !string.IsNullOrWhiteSpace(value);
+        if (_loading || AppServices.Config is null) return;
+        AppServices.Config.Proxy.Targets.CliPath = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        RunDiscoverySync();
+    }
+
     partial void OnSelectedRuleSetChanged(RuleSetConfig? value)
     {
-        if (value is null || AppServices.Config is null) return;
+        if (_loading || value is null || AppServices.Config is null) return;
         if (AppServices.Config.Proxy.ActiveRuleSetId != value.Id)
         {
             AppServices.Config.Proxy.ActiveRuleSetId = value.Id;
             AppServices.SaveConfig();
         }
-        ReloadRulesFor(value);
+        RebuildComposedRulesPreview();
     }
 
     private void OnStateChanged(ProxyState s)
@@ -109,36 +172,181 @@ public partial class ProxyViewModel : ObservableObject
     public void Refresh()
     {
         if (AppServices.Config is null) return;
-        var c = AppServices.Config.Proxy;
-        UpstreamHost = c.Upstream.Host;
-        UpstreamPortText = c.Upstream.Port.ToString();
-        UpstreamUser = c.Upstream.Username;
-        UpstreamPassword = c.Upstream.Password;
-        DnsProxy = c.Dns.DnsProxy;
-        DnsHost = c.Dns.DnsHost;
-        DnsPort = c.Dns.DnsPort;
-        FilterIntranet = c.Filters.Intranet;
-        FilterParent = c.Filters.Parent;
-        FilterIcmp = c.Filters.Icmp;
-        IcmpDelay = c.Filters.IcmpDelayMs.ToString();
+        _loading = true;
+        try
+        {
+            var c = AppServices.Config.Proxy;
+            c.Targets ??= new ProxyTargetsConfig();
 
-        RuleSets = new ObservableCollection<RuleSetConfig>(c.RuleSets);
-        SelectedRuleSet = c.RuleSets.FirstOrDefault(r => r.Id == c.ActiveRuleSetId) ?? c.RuleSets.FirstOrDefault();
-        ReloadRulesFor(SelectedRuleSet);
+            ProxyDesktop = c.Targets.ProxyDesktop;
+            DesktopPathInput = c.Targets.DesktopPath ?? "";
+            HasManualDesktopPath = !string.IsNullOrWhiteSpace(DesktopPathInput);
 
-        NativeReady = AppServices.NativeBinariesPresent;
-        NativeStatusText = NativeReady
-            ? $"原生组件已就绪（{Core.Common.Utils.AppPaths.NativeBinDirectory}）"
-            : "缺少原生组件：请将 netch 的 Redirector.bin / nfapi.dll / nfdriver.sys 放入程序目录 bin\\";
-        if (AppServices.Proxy is not null)
-            OnStateChanged(AppServices.Proxy.State);
+            ProxyCli = c.Targets.ProxyCli;
+            CliPathInput = c.Targets.CliPath ?? "";
+            HasManualCliPath = !string.IsNullOrWhiteSpace(CliPathInput);
+
+            UpstreamHost = c.Upstream.Host;
+            UpstreamPortText = c.Upstream.Port.ToString();
+            UpstreamUser = c.Upstream.Username;
+            UpstreamPassword = c.Upstream.Password;
+            DnsProxy = c.Dns.DnsProxy;
+            DnsHost = c.Dns.DnsHost;
+            DnsPort = c.Dns.DnsPort;
+            FilterIntranet = c.Filters.Intranet;
+            FilterParent = c.Filters.Parent;
+            FilterIcmp = c.Filters.Icmp;
+            IcmpDelay = c.Filters.IcmpDelayMs.ToString();
+
+            RuleSets = new ObservableCollection<RuleSetConfig>(c.RuleSets);
+            SelectedRuleSet = c.RuleSets.FirstOrDefault(r => r.Id == c.ActiveRuleSetId) ?? c.RuleSets.FirstOrDefault();
+
+            NativeReady = AppServices.NativeBinariesPresent;
+            NativeStatusText = NativeReady
+                ? $"原生组件已就绪（{AppPaths.NativeBinDirectory}）"
+                : "缺少原生组件：请将 netch 的 Redirector.bin / nfapi.dll / nfdriver.sys 放入程序目录 bin\\";
+            if (AppServices.Proxy is not null)
+                OnStateChanged(AppServices.Proxy.State);
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        RunDiscoverySync();
     }
 
-    private void ReloadRulesFor(RuleSetConfig? active)
+    [RelayCommand]
+    public async Task RescanClientsAsync()
     {
-        Rules = new ObservableCollection<RuleRowVm>(
-            (active?.Handle ?? new()).Select(h => new RuleRowVm(h, "Handle"))
-                .Concat((active?.Bypass ?? new()).Select(b => new RuleRowVm(b, "Bypass"))));
+        if (AppServices.Config is null) return;
+        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
+        ApplyDiscoveryResult(discovery);
+
+        var foundParts = new List<string>();
+        if (discovery.Desktop.IsFound) foundParts.Add($"Desktop（{discovery.Desktop.DetectedPaths.Count} 处）");
+        if (discovery.Cli.IsFound) foundParts.Add($"CLI（{discovery.Cli.DetectedPaths.Count} 处）");
+        Toast?.Invoke(foundParts.Count > 0
+            ? $"扫描完成：已定位 {string.Join("、", foundParts)}"
+            : "扫描完成：未发现标准路径安装，可点击「浏览」手动指定程序路径");
+    }
+
+    private void RunDiscoverySync()
+    {
+        if (AppServices.Config is null) return;
+        var discovery = ClientDiscoveryService.Discover(AppServices.Config);
+        ApplyDiscoveryResult(discovery);
+    }
+
+    private void ApplyDiscoveryResult(ClientDiscoveryResult discovery)
+    {
+        _lastDiscovery = discovery;
+
+        // Desktop 展示
+        (DesktopBadgeText, DesktopBadgeKind) = MapDetectionBadge(discovery.Desktop.Status);
+        DesktopSummaryText = discovery.Desktop.SourceHint;
+        DesktopDetectedDisplay = FormatDetectedDisplay(discovery.Desktop);
+        DesktopDetectedTooltip = discovery.Desktop.DetectedPaths.Count > 0
+            ? string.Join("\n", discovery.Desktop.DetectedPaths)
+            : discovery.Desktop.SourceHint;
+
+        // CLI 展示
+        (CliBadgeText, CliBadgeKind) = MapDetectionBadge(discovery.Cli.Status);
+        CliSummaryText = discovery.Cli.SourceHint;
+        CliDetectedDisplay = FormatDetectedDisplay(discovery.Cli);
+        CliDetectedTooltip = discovery.Cli.DetectedPaths.Count > 0
+            ? string.Join("\n", discovery.Cli.DetectedPaths)
+            : discovery.Cli.SourceHint;
+
+        RebuildComposedRulesPreview();
+    }
+
+    private static (string Text, string Kind) MapDetectionBadge(ClientDetectionStatus status) => status switch
+    {
+        ClientDetectionStatus.AutoDetected => ("自动发现", "success"),
+        ClientDetectionStatus.ManualValid => ("手动指定", "info"),
+        ClientDetectionStatus.ManualMissing => ("路径无效", "error"),
+        _ => ("未检测到", "warning"),
+    };
+
+    private static string FormatDetectedDisplay(ClientTargetDiscovery d)
+    {
+        if (d.DetectedPaths.Count == 0) return "";
+        if (d.DetectedPaths.Count == 1) return d.DetectedPaths[0];
+        return $"{d.DetectedPaths[0]}  （另有 {d.DetectedPaths.Count - 1} 处）";
+    }
+
+    [RelayCommand]
+    private void BrowseDesktopPath()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "Antigravity 主程序 (*.exe)|*.exe|所有文件 (*.*)|*.*",
+            Title = "选择 Antigravity Desktop / IDE 可执行文件",
+        };
+        if (dlg.ShowDialog() != true) return;
+        DesktopPathInput = dlg.FileName;
+        // 若选择的是有效 exe，同步回 Paths 以便切号引擎也能复用
+        if (File.Exists(dlg.FileName))
+        {
+            if (dlg.FileName.Contains("IDE", StringComparison.OrdinalIgnoreCase))
+                AppServices.Config.Paths.IdeExecutable = dlg.FileName;
+            else
+                AppServices.Config.Paths.ClassicExecutable = dlg.FileName;
+        }
+        AppServices.SaveConfig();
+        Toast?.Invoke("已手动指定 Antigravity Desktop 路径");
+    }
+
+    [RelayCommand]
+    private void ResetDesktopPath()
+    {
+        DesktopPathInput = "";
+        AppServices.Config.Proxy.Targets.DesktopPath = null;
+        AppServices.SaveConfig();
+        RunDiscoverySync();
+        Toast?.Invoke("已恢复 Antigravity Desktop 自动扫描");
+    }
+
+    [RelayCommand]
+    private void BrowseCliPath()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "Google Antigravity CLI (agy.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*",
+            Title = "选择 Google Antigravity CLI（agy.exe）",
+        };
+        if (dlg.ShowDialog() != true) return;
+        CliPathInput = dlg.FileName;
+        if (File.Exists(dlg.FileName))
+            AppServices.Config.Paths.CliExecutable = dlg.FileName;
+        AppServices.SaveConfig();
+        Toast?.Invoke("已手动指定 Google Antigravity CLI 路径");
+    }
+
+    [RelayCommand]
+    private void ResetCliPath()
+    {
+        CliPathInput = "";
+        AppServices.Config.Proxy.Targets.CliPath = null;
+        AppServices.SaveConfig();
+        RunDiscoverySync();
+        Toast?.Invoke("已恢复 Google Antigravity CLI 自动扫描");
+    }
+
+    private void RebuildComposedRulesPreview()
+    {
+        if (AppServices.Config is null) return;
+        var discovery = _lastDiscovery ?? ClientDiscoveryService.Discover(AppServices.Config);
+        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, discovery, AppPaths.AppBaseDirectory);
+
+        var rows = composed.Handle
+            .Select(r => new RuleRowVm(r.Pattern, r.Kind, r.Source, r.IsAutoGenerated))
+            .Concat(composed.Bypass.Select(r => new RuleRowVm(r.Pattern, r.Kind, r.Source, r.IsAutoGenerated)))
+            .ToList();
+
+        Rules = new ObservableCollection<RuleRowVm>(rows);
+        EffectiveRuleCountText = $"生效规则：Handle {composed.Handle.Count} 条 · Bypass {composed.Bypass.Count} 条";
     }
 
     [RelayCommand]
@@ -159,9 +367,9 @@ public partial class ProxyViewModel : ObservableObject
         {
             targetList.Add(pattern);
             AppServices.SaveConfig();
-            ReloadRulesFor(active);
+            RebuildComposedRulesPreview();
             NewRulePattern = "";
-            Toast?.Invoke($"已添加 {NewRuleKind} 规则");
+            Toast?.Invoke($"已添加 {NewRuleKind} 自定义规则");
         }
     }
 
@@ -169,24 +377,31 @@ public partial class ProxyViewModel : ObservableObject
     private void RemoveRule(RuleRowVm? row)
     {
         var active = SelectedRuleSet;
-        if (active is null || row is null) return;
+        if (active is null || row is null || row.IsAutoGenerated) return;
         if (row.Kind == "Bypass") active.Bypass.Remove(row.Pattern);
         else active.Handle.Remove(row.Pattern);
         AppServices.SaveConfig();
-        ReloadRulesFor(active);
-        Toast?.Invoke("已移除规则");
+        RebuildComposedRulesPreview();
+        Toast?.Invoke("已移除自定义规则");
     }
 
     [RelayCommand]
     private void SaveSettings()
     {
         SaveFromUi();
-        Toast?.Invoke("代理配置已保存");
+        RunDiscoverySync();
+        Toast?.Invoke("代理与客户端路径配置已保存");
     }
 
     private void SaveFromUi()
     {
         var c = AppServices.Config.Proxy;
+        c.Targets ??= new ProxyTargetsConfig();
+        c.Targets.ProxyDesktop = ProxyDesktop;
+        c.Targets.DesktopPath = string.IsNullOrWhiteSpace(DesktopPathInput) ? null : DesktopPathInput.Trim();
+        c.Targets.ProxyCli = ProxyCli;
+        c.Targets.CliPath = string.IsNullOrWhiteSpace(CliPathInput) ? null : CliPathInput.Trim();
+
         c.Upstream.Host = UpstreamHost.Trim();
         c.Upstream.Port = int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536 ? p : 1080;
         c.Upstream.Username = UpstreamUser;
@@ -216,16 +431,32 @@ public partial class ProxyViewModel : ObservableObject
         try
         {
             var c = AppServices.Config.Proxy;
-            var active = c.RuleSets.FirstOrDefault(r => r.Id == c.ActiveRuleSetId && r.Enabled)
-                ?? c.RuleSets.FirstOrDefault(r => r.Enabled);
-            var handle = active?.Handle ?? new List<string>();
-            var bypass = active?.Bypass ?? new List<string>();
+            var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
+            ApplyDiscoveryResult(discovery);
 
-            // 自我保护：单次 Regex.Escape + ^ 锚定，绕过本程序自身目录（对齐 netch DialRule）
-            var exeDir = "^" + Regex.Escape(Core.Common.Utils.AppPaths.AppBaseDirectory);
-            bypass = bypass.Append(exeDir).ToList();
+            // 若用户手动填了路径但文件不存在，提前给出友好提示
+            if (c.Targets.ProxyDesktop && discovery.Desktop.Status == ClientDetectionStatus.ManualMissing)
+            {
+                Toast?.Invoke($"Antigravity Desktop 手动路径不存在：{c.Targets.DesktopPath}");
+                return;
+            }
+            if (c.Targets.ProxyCli && discovery.Cli.Status == ClientDetectionStatus.ManualMissing)
+            {
+                Toast?.Invoke($"Google Antigravity CLI 手动路径不存在：{c.Targets.CliPath}");
+                return;
+            }
 
-            var errors = RuleValidator.ValidateRuleSet(active?.Name ?? "?", handle, bypass);
+            var composed = ProxyRuleComposer.Compose(c, discovery, AppPaths.AppBaseDirectory);
+            var handle = composed.Handle.Select(r => r.Pattern).ToList();
+            var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
+
+            if (handle.Count == 0)
+            {
+                Toast?.Invoke("请至少启用一个代理目标（Antigravity Desktop / CLI）或添加至少一条 Handle 规则");
+                return;
+            }
+
+            var errors = RuleValidator.ValidateRuleSet(SelectedRuleSet?.Name ?? "代理规则", handle, bypass);
             if (errors.Count > 0)
             {
                 Toast?.Invoke(string.Join("\n", errors.Select(e => e.Error)));
@@ -238,10 +469,14 @@ public partial class ProxyViewModel : ObservableObject
                 FilterIcmp: c.Filters.Icmp, IcmpDelayMs: c.Filters.IcmpDelayMs,
                 FilterDns: true, DnsProxy: c.Dns.DnsProxy, DnsHost: c.Dns.DnsHost, DnsPort: c.Dns.DnsPort);
 
-            // 先成功启动代理，再开启流量采样（启动失败不泄漏定时器）
             await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass));
             AppServices.TrafficStats.Start();
-            Toast?.Invoke("进程代理已启动");
+
+            var enabledNames = new List<string>();
+            if (c.Targets.ProxyDesktop) enabledNames.Add("Desktop");
+            if (c.Targets.ProxyCli) enabledNames.Add("CLI");
+            var label = enabledNames.Count > 0 ? $"（目标：{string.Join(" + ", enabledNames)}）" : "";
+            Toast?.Invoke($"进程代理已启动{label}");
         }
         catch (Exception ex)
         {
@@ -320,7 +555,6 @@ public partial class ProxyViewModel : ObservableObject
 
                 if (resp[1] == 0x02)
                 {
-                    // RFC 1929 用户名/密码子协商真实校验
                     var uBytes = Encoding.UTF8.GetBytes(c.Username);
                     var pBytes = Encoding.UTF8.GetBytes(c.Password);
                     if (uBytes.Length > 255 || pBytes.Length > 255)
@@ -360,7 +594,8 @@ public partial class ProxyViewModel : ObservableObject
     }
 }
 
-public record RuleRowVm(string Pattern, string Kind)
+public record RuleRowVm(string Pattern, string Kind, string Source = "规则组", bool IsAutoGenerated = false)
 {
     public bool IsBypass => string.Equals(Kind, "Bypass", StringComparison.OrdinalIgnoreCase);
+    public bool CanRemove => !IsAutoGenerated;
 }

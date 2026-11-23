@@ -7,6 +7,10 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
         <conv:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+        <conv:StatusToVisibilityConverter x:Key="KindSuccess" MatchKind="success"/>
+        <conv:StatusToVisibilityConverter x:Key="KindInfo" MatchKind="info"/>
+        <conv:StatusToVisibilityConverter x:Key="KindWarning" MatchKind="warning"/>
+        <conv:StatusToVisibilityConverter x:Key="KindError" MatchKind="error"/>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -42,14 +46,13 @@
             </Grid>
 
             <!-- 实时状态与流量遥测条 -->
-            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,16">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- 状态标识 -->
                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,28,0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Width="10" Height="10" Margin="0,0,9,0" VerticalAlignment="Center">
@@ -81,7 +84,6 @@
                         </TextBlock>
                     </StackPanel>
 
-                    <!-- 4 格遥测数据 -->
                     <UniformGrid Grid.Column="1" Columns="4" VerticalAlignment="Center">
                         <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
                             <StackPanel>
@@ -115,6 +117,197 @@
                 </Grid>
             </Border>
 
+            <!-- ========== 代理目标客户端（Antigravity Desktop + Google Antigravity CLI） ========== -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="代理目标客户端" Style="{DynamicResource TextSection}"/>
+                            <TextBlock Text="支持双装同时代理或仅启用其中一个；自动扫描本机安装路径，便携版或自定义位置可手动浏览指定。"
+                                       Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Command="{Binding RescanClientsCommand}" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"
+                                      Stroke="{DynamicResource Brush.ContentSub}" StrokeThickness="1.7"
+                                      Data="M21,12 A9,9 0 1,1 18.36,5.64 M21,4 V9 H16"/>
+                                <TextBlock Text="重新自动扫描" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <UniformGrid Columns="2">
+                        <!-- 左卡片：Antigravity Desktop -->
+                        <Border Style="{DynamicResource CardInset}" Margin="0,0,12,0" Padding="16,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="34" Height="34" CornerRadius="9"
+                                            Background="{DynamicResource Brush.PrimarySoft}" Margin="0,0,11,0">
+                                        <Path Width="16" Height="16" Stretch="Uniform"
+                                              Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.7"
+                                              Data="M3,4 H21 V16 H3 Z M8,20 H16 M12,16 V20"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Antigravity Desktop" FontSize="14" FontWeight="SemiBold"
+                                                   Style="{DynamicResource TextBase}"/>
+                                        <TextBlock Text="桌面端 / IDE / 经典版与 language_server 子进程" FontSize="11.5"
+                                                   Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox Grid.Column="2" Style="{DynamicResource ToggleSwitch}"
+                                              IsChecked="{Binding ProxyDesktop}" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <!-- 扫描状态条 -->
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,8,0">
+                                        <Border Style="{DynamicResource BadgeSuccess}"
+                                                Visibility="{Binding DesktopBadgeKind, Converter={StaticResource KindSuccess}}">
+                                            <TextBlock Text="{Binding DesktopBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}"/>
+                                        </Border>
+                                        <Border Style="{DynamicResource BadgeInfo}"
+                                                Visibility="{Binding DesktopBadgeKind, Converter={StaticResource KindInfo}}">
+                                            <TextBlock Text="{Binding DesktopBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                                        </Border>
+                                        <Border Style="{DynamicResource BadgeWarning}"
+                                                Visibility="{Binding DesktopBadgeKind, Converter={StaticResource KindWarning}}">
+                                            <TextBlock Text="{Binding DesktopBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}"/>
+                                        </Border>
+                                        <Border Style="{DynamicResource BadgeError}"
+                                                Visibility="{Binding DesktopBadgeKind, Converter={StaticResource KindError}}">
+                                            <TextBlock Text="{Binding DesktopBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Error}"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding DesktopSummaryText}" ToolTip="{Binding DesktopSummaryText}"
+                                               Style="{DynamicResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </Grid>
+
+                                <!-- 手动路径配置栏 -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
+                                             Text="{Binding DesktopPathInput, UpdateSourceTrigger=PropertyChanged}"
+                                             Tag="留空自动扫描；可手动输入或浏览 .exe / 安装目录"/>
+                                    <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Content="浏览…"
+                                            Margin="6,0,0,0" Padding="11,7" Command="{Binding BrowseDesktopPathCommand}"/>
+                                    <Button Grid.Column="2" Style="{DynamicResource BtnGhost}" Content="自动"
+                                            Margin="4,0,0,0" Padding="8,7" ToolTip="清除手动路径，恢复自动扫描"
+                                            Visibility="{Binding HasManualDesktopPath, Converter={StaticResource BoolToVis}}"
+                                            Command="{Binding ResetDesktopPathCommand}"/>
+                                </Grid>
+
+                                <!-- 当前命中路径回显 -->
+                                <TextBlock Margin="0,8,0,0" FontFamily="{StaticResource Font.Mono}" FontSize="11"
+                                           Foreground="{DynamicResource Brush.ContentSub}" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding DesktopDetectedTooltip}"
+                                           Visibility="{Binding DesktopDetectedDisplay, Converter={StaticResource StrToVis}}">
+                                    <Run Text="命中：" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                    <Run Text="{Binding DesktopDetectedDisplay, Mode=OneWay}"/>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 右卡片：Google Antigravity CLI -->
+                        <Border Style="{DynamicResource CardInset}" Padding="16,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="34" Height="34" CornerRadius="9"
+                                            Background="{DynamicResource Brush.InfoSoft}" Margin="0,0,11,0">
+                                        <Path Width="16" Height="16" Stretch="Uniform"
+                                              Stroke="{DynamicResource Brush.Info}" StrokeThickness="1.7"
+                                              Data="M4,17 L10,11 L4,5 M12,19 H20"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="Google Antigravity CLI" FontSize="14" FontWeight="SemiBold"
+                                                   Style="{DynamicResource TextBase}"/>
+                                        <TextBlock Text="命令行工具（agy.exe / antigravity-cli）" FontSize="11.5"
+                                                   Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox Grid.Column="2" Style="{DynamicResource ToggleSwitch}"
+                                              IsChecked="{Binding ProxyCli}" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <!-- 扫描状态条 -->
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,8,0">
+                                        <Border Style="{DynamicResource BadgeSuccess}"
+                                                Visibility="{Binding CliBadgeKind, Converter={StaticResource KindSuccess}}">
+                                            <TextBlock Text="{Binding CliBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}"/>
+                                        </Border>
+                                        <Border Style="{DynamicResource BadgeInfo}"
+                                                Visibility="{Binding CliBadgeKind, Converter={StaticResource KindInfo}}">
+                                            <TextBlock Text="{Binding CliBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                                        </Border>
+                                        <Border Style="{DynamicResource BadgeWarning}"
+                                                Visibility="{Binding CliBadgeKind, Converter={StaticResource KindWarning}}">
+                                            <TextBlock Text="{Binding CliBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}"/>
+                                        </Border>
+                                        <Border Style="{DynamicResource BadgeError}"
+                                                Visibility="{Binding CliBadgeKind, Converter={StaticResource KindError}}">
+                                            <TextBlock Text="{Binding CliBadgeText}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Error}"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding CliSummaryText}" ToolTip="{Binding CliSummaryText}"
+                                               Style="{DynamicResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </Grid>
+
+                                <!-- 手动路径配置栏 -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
+                                             Text="{Binding CliPathInput, UpdateSourceTrigger=PropertyChanged}"
+                                             Tag="留空自动扫描 agy.exe；可手动输入或浏览路径"/>
+                                    <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Content="浏览…"
+                                            Margin="6,0,0,0" Padding="11,7" Command="{Binding BrowseCliPathCommand}"/>
+                                    <Button Grid.Column="2" Style="{DynamicResource BtnGhost}" Content="自动"
+                                            Margin="4,0,0,0" Padding="8,7" ToolTip="清除手动路径，恢复自动扫描"
+                                            Visibility="{Binding HasManualCliPath, Converter={StaticResource BoolToVis}}"
+                                            Command="{Binding ResetCliPathCommand}"/>
+                                </Grid>
+
+                                <!-- 当前命中路径回显 -->
+                                <TextBlock Margin="0,8,0,0" FontFamily="{StaticResource Font.Mono}" FontSize="11"
+                                           Foreground="{DynamicResource Brush.ContentSub}" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding CliDetectedTooltip}"
+                                           Visibility="{Binding CliDetectedDisplay, Converter={StaticResource StrToVis}}">
+                                    <Run Text="命中：" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                    <Run Text="{Binding CliDetectedDisplay, Mode=OneWay}"/>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+
             <!-- 双列核心配置 -->
             <UniformGrid Columns="2" Margin="0,0,0,16">
                 <!-- 左：上游 SOCKS5 -->
@@ -146,7 +339,6 @@
                                      Text="{Binding UpstreamUser, UpdateSourceTrigger=PropertyChanged}" Tag="留空表示免认证"/>
 
                             <TextBlock Grid.Row="3" Grid.Column="0" Text="密码" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <!-- 修复 Grid.Column="1" 并支持显示/隐藏密码切换 -->
                             <Grid Grid.Row="3" Grid.Column="1" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -231,7 +423,7 @@
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="拦截局域网流量（始终放行 127.0.0.1 回环）"
                                   IsChecked="{Binding FilterIntranet}" Margin="0,0,0,12"/>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="跟随父进程（自动代理 IDE 拉起的子进程）"
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="跟随父进程（自动代理 IDE / CLI 拉起的子进程）"
                                   IsChecked="{Binding FilterParent}" Margin="0,0,0,12"/>
 
                         <StackPanel Orientation="Horizontal">
@@ -244,7 +436,7 @@
                 </Border>
             </UniformGrid>
 
-            <!-- 底部：进程规则引擎 -->
+            <!-- 底部：最终生效规则预览 + 自定义规则补充 -->
             <Border Style="{DynamicResource Card}">
                 <StackPanel>
                     <Grid Margin="0,0,0,10">
@@ -253,16 +445,22 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="进程路径规则引擎" Style="{DynamicResource TextSection}"/>
-                            <TextBlock Text="C++ std::wregex 子串匹配进程完整路径：Handle = 走代理，Bypass = 直连绕过（自动保护本程序自身绕过）。"
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="生效规则与自定义扩展" Style="{DynamicResource TextSection}"/>
+                                <Border Style="{DynamicResource BadgeMuted}" Margin="10,0,0,0">
+                                    <TextBlock Text="{Binding EffectiveRuleCountText}" Style="{DynamicResource BadgeText}"
+                                               Foreground="{DynamicResource Brush.ContentSub}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="由上方 Desktop / CLI 开关与路径自动生成精确 C++ 正则，并可在此追加额外的 Handle / Bypass 规则。"
                                        Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
                         </StackPanel>
-                        <ComboBox Grid.Column="1" Style="{DynamicResource Select}" Width="240"
+                        <ComboBox Grid.Column="1" Style="{DynamicResource Select}" Width="230"
                                   ItemsSource="{Binding RuleSets}" SelectedItem="{Binding SelectedRuleSet}"
                                   DisplayMemberPath="Name" VerticalAlignment="Center"/>
                     </Grid>
 
-                    <!-- 内联新增规则 -->
+                    <!-- 内联新增自定义规则 -->
                     <Grid Margin="0,8,0,14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="110"/>
@@ -276,53 +474,67 @@
                         </ComboBox>
                         <TextBox Grid.Column="1" Style="{DynamicResource InputMono}" Margin="0,0,8,0"
                                  Text="{Binding NewRulePattern, UpdateSourceTrigger=PropertyChanged}"
-                                 Tag="输入正则模式，例如 \\Antigravity\\.* 或 language_server(\.exe)?$"/>
+                                 Tag="追加自定义正则，例如 \\node\.exe$ 或 \\updater"/>
                         <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="添加规则"
                                 Command="{Binding AddRuleCommand}"/>
                     </Grid>
 
-                    <!-- 规则列表 -->
+                    <!-- 最终生效规则列表 -->
                     <ItemsControl ItemsSource="{Binding Rules}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border Background="{DynamicResource Brush.InputBg}"
                                         BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                                         CornerRadius="9" Padding="12,8" Margin="0,0,0,7">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Style="{DynamicResource BtnGhost}" Content="移除"
-                                                FontSize="11.5" Padding="8,3" Foreground="{DynamicResource Brush.Error}"
-                                                Command="{Binding DataContext.RemoveRuleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                CommandParameter="{Binding}"/>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Border CornerRadius="6" Width="64" Padding="0,2.5" Margin="0,0,12,0">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <Border Grid.Column="0" CornerRadius="6" Width="62" Padding="0,2.5" Margin="0,0,8,0">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsBypass}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock Text="{Binding Kind}" HorizontalAlignment="Center">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeText}">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsBypass}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="{Binding Kind}" HorizontalAlignment="Center">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeText}">
-                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsBypass}" Value="True">
-                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </Border>
-                                            <TextBlock Text="{Binding Pattern}" Style="{DynamicResource TextBase}"
-                                                       FontFamily="{StaticResource Font.Mono}" FontSize="12.5"
-                                                       VerticalAlignment="Center"/>
-                                        </StackPanel>
-                                    </DockPanel>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Border>
+
+                                        <Border Grid.Column="1" Style="{DynamicResource BadgeInfo}" Margin="0,0,12,0">
+                                            <TextBlock Text="{Binding Source}" Style="{DynamicResource BadgeText}"
+                                                       Foreground="{DynamicResource Brush.Primary}"/>
+                                        </Border>
+
+                                        <TextBlock Grid.Column="2" Text="{Binding Pattern}" Style="{DynamicResource TextBase}"
+                                                   FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Pattern}"/>
+
+                                        <Button Grid.Column="3" Style="{DynamicResource BtnGhost}" Content="移除"
+                                                FontSize="11.5" Padding="8,3" Foreground="{DynamicResource Brush.Error}"
+                                                Visibility="{Binding CanRemove, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding DataContext.RemoveRuleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                CommandParameter="{Binding}"/>
+                                    </Grid>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

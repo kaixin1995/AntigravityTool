@@ -50,11 +50,25 @@ public class ProxySectionConfig
     public UpstreamProxyConfig Upstream { get; set; } = new();
     public DnsConfig Dns { get; set; } = new();
     public FilterConfig Filters { get; set; } = new();
+    public ProxyTargetsConfig Targets { get; set; } = new();
     public string ActiveRuleSetId { get; set; } = "builtin-antigravity";
     public List<RuleSetConfig> RuleSets { get; set; } = new();
     public bool ManageThroughProxy { get; set; }
 
     public static RuleSetConfig[] BuildDefaults() => new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters };
+}
+
+/// <summary>
+/// 进程代理目标客户端配置：支持 Antigravity Desktop 与 Google Antigravity CLI 独立开关及手动路径覆写。
+/// 路径留空时自动扫描本机安装；若便携版/自定义目录未扫到，可手动指定 .exe 或安装目录。
+/// </summary>
+public class ProxyTargetsConfig
+{
+    public bool ProxyDesktop { get; set; } = true;
+    public string? DesktopPath { get; set; }
+
+    public bool ProxyCli { get; set; } = true;
+    public string? CliPath { get; set; }
 }
 
 public class UpstreamProxyConfig

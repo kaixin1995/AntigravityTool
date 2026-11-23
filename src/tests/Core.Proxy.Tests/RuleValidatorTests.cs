@@ -62,3 +62,90 @@ public class BuiltinRulesTests
         Assert.Equal(Core.Common.Config.BuiltinRules.AntigravityId, rules.Id);
     }
 }
+
+public class ProxyRuleComposerTests
+{
+    private static Core.Common.Discovery.ClientDiscoveryResult SampleDiscovery => new(
+        Desktop: new Core.Common.Discovery.ClientTargetDiscovery(
+            Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+            @"C:\Users\me\AppData\Local\Programs\Antigravity\Antigravity.exe",
+            new[] { @"C:\Users\me\AppData\Local\Programs\Antigravity\Antigravity.exe" },
+            "已自动扫描发现"),
+        Cli: new Core.Common.Discovery.ClientTargetDiscovery(
+            Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+            @"C:\Users\me\.local\bin\agy.exe",
+            new[] { @"C:\Users\me\.local\bin\agy.exe" },
+            "已自动扫描发现"));
+
+    [Fact]
+    public void Compose_DesktopOnly_ExcludesCliRules()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = true;
+        cfg.Proxy.Targets.ProxyCli = false;
+
+        var composed = ProxyRuleComposer.Compose(cfg.Proxy, SampleDiscovery, @"D:\Apps\AntigravityManager");
+
+        Assert.Contains(composed.Handle, r => r.Source == "Desktop");
+        Assert.DoesNotContain(composed.Handle, r => r.Source.Contains("CLI"));
+        Assert.All(composed.Handle, r => Assert.True(RuleValidator.ValidatePattern(r.Pattern).Valid, r.Pattern));
+        Assert.All(composed.Bypass, r => Assert.True(RuleValidator.ValidatePattern(r.Pattern).Valid, r.Pattern));
+    }
+
+    [Fact]
+    public void Compose_CliOnly_ExcludesDesktopRulesAndProtectsSharedBinDir()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = false;
+        cfg.Proxy.Targets.ProxyCli = true;
+
+        var composed = ProxyRuleComposer.Compose(cfg.Proxy, SampleDiscovery, @"D:\Apps\AntigravityManager");
+
+        Assert.DoesNotContain(composed.Handle, r => r.Source.Contains("Desktop"));
+        var cliRule = Assert.Single(composed.Handle, r => r.Source == "CLI");
+        // ~/.local/bin 是共享目录：只能精确匹配 agy.exe，绝不能匹配同目录其他工具
+        Assert.Matches(cliRule.Pattern, @"C:\Users\me\.local\bin\agy.exe");
+        Assert.Matches(cliRule.Pattern, @"\Device\HarddiskVolume3\Users\me\.local\bin\agy.exe");
+        Assert.DoesNotMatch(cliRule.Pattern, @"C:\Users\me\.local\bin\other-tool.exe");
+    }
+
+    [Fact]
+    public void BuildRuleForClientPath_DedicatedDesktopDir_MatchesSubprocessAndDevicePath()
+    {
+        var pattern = ProxyRuleComposer.BuildRuleForClientPath(
+            @"D:\Portable\Antigravity Desktop\Antigravity.exe", isCli: false);
+
+        Assert.True(RuleValidator.ValidatePattern(pattern).Valid);
+        Assert.Matches(pattern, @"D:\Portable\Antigravity Desktop\Antigravity.exe");
+        Assert.Matches(pattern, @"d:\Portable\Antigravity Desktop\resources\bin\language_server.exe");
+        Assert.Matches(pattern, @"\Device\HarddiskVolume4\Portable\Antigravity Desktop\Antigravity.exe");
+        Assert.DoesNotMatch(pattern, @"D:\Portable\OtherApp\app.exe");
+    }
+
+    [Fact]
+    public void ClientDiscovery_ManualFileAndFolderResolution()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "agm-disc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var exe = Path.Combine(tmp, "agy.exe");
+            File.WriteAllBytes(exe, Array.Empty<byte>());
+
+            // 填目录也能自动定位里面的 agy.exe
+            var byDir = Core.Common.Discovery.ClientDiscoveryService.DiscoverCli(tmp);
+            Assert.Equal(Core.Common.Discovery.ClientDetectionStatus.ManualValid, byDir.Status);
+            Assert.Equal(exe, byDir.PrimaryPath, ignoreCase: true);
+
+            // 填不存在的路径明确报 ManualMissing
+            var missing = Core.Common.Discovery.ClientDiscoveryService.DiscoverCli(Path.Combine(tmp, "nope.exe"));
+            Assert.Equal(Core.Common.Discovery.ClientDetectionStatus.ManualMissing, missing.Status);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+}

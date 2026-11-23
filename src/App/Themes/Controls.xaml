@@ -332,9 +332,12 @@
                                     Background="{DynamicResource Brush.ContentMuted}"
                                     HorizontalAlignment="Left" Margin="2,0"/>
                         </Border>
-                        <ContentPresenter Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center"/>
+                        <ContentPresenter x:Name="cp" Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center"/>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="Content" Value="{x:Null}">
+                            <Setter TargetName="cp" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="track" Property="Background" Value="{DynamicResource Brush.Primary}"/>
                             <Setter TargetName="track" Property="BorderBrush" Value="{DynamicResource Brush.Primary}"/>
