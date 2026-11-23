@@ -4,127 +4,329 @@
              xmlns:conv="clr-namespace:AntigravityManager.App.Views">
     <UserControl.Resources>
         <conv:InverseBoolConverter x:Key="InverseBool"/>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+        <conv:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
     </UserControl.Resources>
+
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,22" MaxWidth="1120">
+        <StackPanel Margin="30,10,30,30" MaxWidth="1100">
 
-            <!-- 状态条 -->
-            <DockPanel Margin="0,0,0,18">
-                <StackPanel DockPanel.Dock="Left">
+            <!-- 页面头部 -->
+            <Grid Margin="0,0,0,20">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
                     <TextBlock Text="进程代理" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="netfilter2 驱动按进程拦截 Antigravity 流量 → 上游 SOCKS5" Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
+                    <TextBlock Text="基于 netfilter2 内核驱动按进程路径精准分流 → 上游 SOCKS5"
+                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
                 </StackPanel>
-                <Button DockPanel.Dock="Right" Style="{DynamicResource BtnPrimary}"
-                        Content="{Binding StartButtonText}" Command="{Binding ToggleCommand}"
-                        VerticalAlignment="Top" HorizontalAlignment="Right" MinWidth="110"/>
-            </DockPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{DynamicResource BtnSecondary}" Content="保存配置" Margin="0,0,10,0"
+                            Command="{Binding SaveSettingsCommand}"/>
+                    <Button Command="{Binding ToggleCommand}" Content="{Binding StartButtonText}" MinWidth="116"
+                            IsEnabled="{Binding IsStarting, Converter={StaticResource InverseBool}}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource BtnPrimary}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource Brush.Error}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
+            </Grid>
 
-            <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Background="{DynamicResource Brush.Base3}">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Text="{Binding ProxyStatusText}" FontWeight="Bold"
-                               Style="{DynamicResource TextBase}" FontSize="14" VerticalAlignment="Center"/>
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding TrafficText}" HorizontalAlignment="Right"
-                               Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                </DockPanel>
+            <!-- 实时状态与流量遥测条 -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 状态标识 -->
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,28,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="10" Height="10" Margin="0,0,9,0" VerticalAlignment="Center">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock Text="{Binding ProxyStatusText}" FontSize="17" FontWeight="Bold"
+                                       Style="{DynamicResource TextBase}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding NativeStatusText}" FontSize="11.5" Margin="0,6,0,0" MaxWidth="360" TextWrapping="Wrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding NativeReady}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+
+                    <!-- 4 格遥测数据 -->
+                    <UniformGrid Grid.Column="1" Columns="4" VerticalAlignment="Center">
+                        <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
+                            <StackPanel>
+                                <TextBlock Text="↑ 实时上传" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                                <TextBlock Text="{Binding UpSpeedText}" FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
+                            <StackPanel>
+                                <TextBlock Text="↓ 实时下载" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                                <TextBlock Text="{Binding DownSpeedText}" FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
+                            <StackPanel>
+                                <TextBlock Text="累计上传" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                                <TextBlock Text="{Binding TotalUpText}" FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{DynamicResource CardInset}">
+                            <StackPanel>
+                                <TextBlock Text="累计下载" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                                <TextBlock Text="{Binding TotalDownText}" FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+                </Grid>
             </Border>
 
-            <TextBlock Text="{Binding NativeStatusText}" Style="{DynamicResource TextMuted}" Margin="0,0,0,14"
-                       TextWrapping="Wrap"/>
-
-            <UniformGrid Columns="2">
-                <!-- 上游代理 -->
-                <Border Style="{DynamicResource Card}" Margin="0,0,12,14">
+            <!-- 双列核心配置 -->
+            <UniformGrid Columns="2" Margin="0,0,0,16">
+                <!-- 左：上游 SOCKS5 -->
+                <Border Style="{DynamicResource Card}" Margin="0,0,14,0">
                     <StackPanel>
-                        <TextBlock Text="上游代理（SOCKS5）" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,12"/>
+                        <TextBlock Text="上游代理（SOCKS5）" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="74"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="40"/>
-                                <RowDefinition Height="40"/>
-                                <RowDefinition Height="40"/>
+                                <RowDefinition Height="44"/>
+                                <RowDefinition Height="44"/>
+                                <RowDefinition Height="44"/>
+                                <RowDefinition Height="44"/>
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="地址" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource Input}"
-                                     Text="{Binding UpstreamHost, UpdateSourceTrigger=PropertyChanged}"/>
+
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="服务器" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                     Text="{Binding UpstreamHost, UpdateSourceTrigger=PropertyChanged}" Tag="127.0.0.1"/>
+
                             <TextBlock Grid.Row="1" Grid.Column="0" Text="端口" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource Input}"
-                                     Text="{Binding UpstreamPortText, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                     Text="{Binding UpstreamPortText, UpdateSourceTrigger=PropertyChanged}" Tag="1080"/>
+
                             <TextBlock Grid.Row="2" Grid.Column="0" Text="用户名" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource Input}"
-                                     Text="{Binding UpstreamUser, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource Input}" VerticalAlignment="Center"
+                                     Text="{Binding UpstreamUser, UpdateSourceTrigger=PropertyChanged}" Tag="留空表示免认证"/>
+
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="密码" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <!-- 修复 Grid.Column="1" 并支持显示/隐藏密码切换 -->
+                            <Grid Grid.Row="3" Grid.Column="1" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name="UpstreamPwdBox" Grid.Column="0" Style="{DynamicResource InputPassword}"
+                                             PasswordChanged="OnPasswordChanged"
+                                             Visibility="{Binding ShowPassword, Converter={StaticResource InvBoolToVis}}"/>
+                                <TextBox Grid.Column="0" Style="{DynamicResource Input}"
+                                         Text="{Binding UpstreamPassword, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="密码（可选）"
+                                         Visibility="{Binding ShowPassword, Converter={StaticResource BoolToVis}}"/>
+                                <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Margin="4,0,0,0"
+                                        Padding="8,6" FontSize="11.5" Click="OnTogglePasswordVisibility"
+                                        ToolTip="显示或隐藏明文密码">
+                                    <TextBlock FontSize="11.5">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="显示"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding ShowPassword}" Value="True">
+                                                        <Setter Property="Text" Value="隐藏"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Button>
+                            </Grid>
                         </Grid>
-                        <Grid Margin="0,0,0,10">
+
+                        <Grid Margin="0,12,0,0">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="密码" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Style="{DynamicResource Input}" Text="{Binding UpstreamPassword, UpdateSourceTrigger=PropertyChanged}"/>
-                        </Grid>
-                        <DockPanel>
-                            <Button DockPanel.Dock="Left" Style="{DynamicResource BtnSecondary}" Content="测试连接"
+                            <Button Grid.Column="0" Style="{DynamicResource BtnSecondary}" Content="测试 SOCKS5 握手"
                                     Command="{Binding TestUpstreamCommand}"/>
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding TestResult}" Style="{DynamicResource TextMuted}"
-                                       VerticalAlignment="Center" HorizontalAlignment="Right" TextWrapping="Wrap" MaxWidth="220"/>
-                        </DockPanel>
+                            <TextBlock Grid.Column="1" Text="{Binding TestResult}" FontSize="12" FontWeight="Medium"
+                                       VerticalAlignment="Center" HorizontalAlignment="Right"
+                                       TextWrapping="Wrap" Margin="12,0,0,0"
+                                       Visibility="{Binding TestResult, Converter={StaticResource StrToVis}}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding TestSucceeded}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
                     </StackPanel>
                 </Border>
 
-                <!-- DNS 与过滤 -->
-                <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <!-- 右：DNS 与过滤策略 -->
+                <Border Style="{DynamicResource Card}">
                     <StackPanel>
-                        <TextBlock Text="DNS 与过滤" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,12"/>
-                        <CheckBox Style="{DynamicResource Check}" Content="DNS 经代理解析（防泄漏，推荐）"
-                                  IsChecked="{Binding DnsProxy}" Margin="0,0,0,8"/>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8" IsEnabled="{Binding DnsProxy, Converter={StaticResource InverseBool}}">
-                            <TextBlock Text="备用 DNS" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <TextBox Style="{DynamicResource Input}" Width="120" Text="{Binding DnsHost}"/>
-                            <TextBlock Text=":" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Style="{DynamicResource Input}" Width="60" Text="{Binding DnsPort}"/>
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="DNS 与过滤策略" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                            <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="卸载 NF 驱动"
+                                    FontSize="11.5" Foreground="{DynamicResource Brush.Error}"
+                                    Command="{Binding UninstallDriverCommand}"/>
+                        </Grid>
+
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="DNS 经代理远程解析（防 DNS 泄漏，推荐）"
+                                  IsChecked="{Binding DnsProxy}" Margin="0,0,0,12"/>
+
+                        <StackPanel Orientation="Horizontal" Margin="51,0,0,12">
+                            <TextBlock Text="DNS 服务器" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="136" Text="{Binding DnsHost}" Tag="1.1.1.1"/>
+                            <TextBlock Text=":" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="6,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="72" Text="{Binding DnsPort}" Tag="53"/>
                         </StackPanel>
-                        <CheckBox Style="{DynamicResource Check}" Content="过滤内网流量（Intranet 仍放行回路）"
-                                  IsChecked="{Binding FilterIntranet}" Margin="0,0,0,8"/>
-                        <CheckBox Style="{DynamicResource Check}" Content="跟随父进程（启动器拉起的子进程也被代理）"
-                                  IsChecked="{Binding FilterParent}" Margin="0,0,0,8"/>
+
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="拦截局域网流量（始终放行 127.0.0.1 回环）"
+                                  IsChecked="{Binding FilterIntranet}" Margin="0,0,0,12"/>
+
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="跟随父进程（自动代理 IDE 拉起的子进程）"
+                                  IsChecked="{Binding FilterParent}" Margin="0,0,0,12"/>
+
                         <StackPanel Orientation="Horizontal">
-                            <CheckBox Style="{DynamicResource Check}" Content="ICMP 伪装（ping 假通），延迟"
+                            <CheckBox Style="{DynamicResource ToggleSwitch}" Content="ICMP 伪装延迟"
                                       IsChecked="{Binding FilterIcmp}" VerticalAlignment="Center"/>
-                            <TextBox Style="{DynamicResource Input}" Width="56" Margin="8,0,4,0" Text="{Binding IcmpDelay}"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="72" Margin="12,0,6,0" Text="{Binding IcmpDelay}"/>
                             <TextBlock Text="ms" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </StackPanel>
                 </Border>
             </UniformGrid>
 
-            <!-- 进程规则 -->
+            <!-- 底部：进程规则引擎 -->
             <Border Style="{DynamicResource Card}">
                 <StackPanel>
-                    <TextBlock Text="进程规则（当前启用的规则组）" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,6"/>
-                    <TextBlock Text="规则为 C++ std::wregex 正则（子串匹配进程完整路径）。Handle=拦截代理，Bypass=绕过直连。内置 Antigravity 规则组默认拦截 IDE 主程序、language_server 与 agy CLI。"
-                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="进程路径规则引擎" Style="{DynamicResource TextSection}"/>
+                            <TextBlock Text="C++ std::wregex 子串匹配进程完整路径：Handle = 走代理，Bypass = 直连绕过（自动保护本程序自身绕过）。"
+                                       Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                        <ComboBox Grid.Column="1" Style="{DynamicResource Select}" Width="240"
+                                  ItemsSource="{Binding RuleSets}" SelectedItem="{Binding SelectedRuleSet}"
+                                  DisplayMemberPath="Name" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <!-- 内联新增规则 -->
+                    <Grid Margin="0,8,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="110"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox Grid.Column="0" Style="{DynamicResource Select}" Margin="0,0,8,0"
+                                  SelectedValue="{Binding NewRuleKind}" SelectedValuePath="Tag">
+                            <ComboBoxItem Tag="Handle" Content="Handle" IsSelected="True"/>
+                            <ComboBoxItem Tag="Bypass" Content="Bypass"/>
+                        </ComboBox>
+                        <TextBox Grid.Column="1" Style="{DynamicResource InputMono}" Margin="0,0,8,0"
+                                 Text="{Binding NewRulePattern, UpdateSourceTrigger=PropertyChanged}"
+                                 Tag="输入正则模式，例如 \\Antigravity\\.* 或 language_server(\.exe)?$"/>
+                        <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="添加规则"
+                                Command="{Binding AddRuleCommand}"/>
+                    </Grid>
+
+                    <!-- 规则列表 -->
                     <ItemsControl ItemsSource="{Binding Rules}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="{DynamicResource Brush.Base}" CornerRadius="8"
-                                        Padding="10,7" Margin="0,0,0,6">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Border Style="{DynamicResource BadgeInfo}" Width="66" Margin="0,0,10,0">
-                                            <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Kind}"
-                                                       HorizontalAlignment="Center"
-                                                       Foreground="{DynamicResource Brush.Primary}"/>
-                                        </Border>
-                                        <TextBlock Text="{Binding Pattern}" Style="{DynamicResource TextBase}"
-                                                   FontFamily="Consolas"/>
-                                    </StackPanel>
+                                <Border Background="{DynamicResource Brush.InputBg}"
+                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                        CornerRadius="9" Padding="12,8" Margin="0,0,0,7">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{DynamicResource BtnGhost}" Content="移除"
+                                                FontSize="11.5" Padding="8,3" Foreground="{DynamicResource Brush.Error}"
+                                                Command="{Binding DataContext.RemoveRuleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                CommandParameter="{Binding}"/>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border CornerRadius="6" Width="64" Padding="0,2.5" Margin="0,0,12,0">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsBypass}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="{Binding Kind}" HorizontalAlignment="Center">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource BadgeText}">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsBypass}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Border>
+                                            <TextBlock Text="{Binding Pattern}" Style="{DynamicResource TextBase}"
+                                                       FontFamily="{StaticResource Font.Mono}" FontSize="12.5"
+                                                       VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DockPanel>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Text="自定义规则组可在 config.json 的 proxy.ruleSets 中编辑（支持多规则组）。"
-                               Style="{DynamicResource TextMuted}" Margin="0,8,0,0"/>
                 </StackPanel>
             </Border>
 

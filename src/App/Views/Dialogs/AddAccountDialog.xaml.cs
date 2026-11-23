@@ -13,7 +13,9 @@ public partial class AddAccountDialog : Window
     private OAuthCallbackServer? _callbackServer;
     private string _state = Guid.NewGuid().ToString("N");
     private string _authUrl = "";
+    private string? _preparedClientKey;
     private bool _importing;
+    private bool _closed;
 
     public bool AccountAdded { get; private set; }
     public int ImportedCount { get; private set; }
@@ -28,24 +30,37 @@ public partial class AddAccountDialog : Window
 
     private void OnTabChanged(object sender, RoutedEventArgs e)
     {
-        if (OAuthPanel is null || TokenPanel is null) return; // XAML 尚未完全加载
+        if (OAuthPanel is null || TokenPanel is null) return;
         bool oauthTab = TabOauth.IsChecked == true;
         OAuthPanel.Visibility = oauthTab ? Visibility.Visible : Visibility.Collapsed;
         TokenPanel.Visibility = oauthTab ? Visibility.Collapsed : Visibility.Visible;
-        ClientTypePanel.Visibility = oauthTab ? Visibility.Visible : Visibility.Collapsed;
+        // 两种导入方式都支持选择个人/GCP企业客户端
+        ClientTypePanel.Visibility = Visibility.Visible;
     }
 
-    private void SetStatus(string text) => Dispatcher.Invoke(() => StatusText.Text = text);
-
-    /// <summary>确保回调服务器与授权 URL 就绪。</summary>
-    private string EnsureAuthUrl()
+    private void SetStatus(string text)
     {
-        if (_callbackServer is null)
+        if (_closed) return;
+        Dispatcher.BeginInvoke(() => StatusText.Text = text);
+    }
+
+    /// <summary>确保回调服务器与授权 URL 就绪（若已消费/超时或切换了客户端类型，则重建监听）。</summary>
+    private string PrepareFreshAuthUrl(bool forceNew)
+    {
+        var client = SelectedClient;
+        bool needNew = forceNew
+            || _callbackServer is null
+            || _callbackServer.Completion.Task.IsCompleted
+            || _preparedClientKey != client.Key;
+
+        if (needNew)
         {
+            _callbackServer?.Dispose();
             _callbackServer = new OAuthCallbackServer();
             _callbackServer.Start();
             _state = Guid.NewGuid().ToString("N");
-            _authUrl = OAuthService.BuildAuthUrl(_callbackServer.RedirectUri!, _state, SelectedClient);
+            _preparedClientKey = client.Key;
+            _authUrl = OAuthService.BuildAuthUrl(_callbackServer.RedirectUri!, _state, client);
         }
         return _authUrl;
     }
@@ -55,26 +70,39 @@ public partial class AddAccountDialog : Window
         if (_importing) return;
         try
         {
-            SetStatus("正在准备授权…");
-            var url = EnsureAuthUrl();
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            SetStatus("等待浏览器回调…（完成授权后本窗口自动继续）");
+            SetStatus("正在启动本地环回监听…");
+            var url = PrepareFreshAuthUrl(forceNew: true);
+            var server = _callbackServer!;
+            var expectedState = _state;
+            var client = SelectedClient;
 
-            var waitTask = _callbackServer!.Completion.Task;
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            SetStatus("等待浏览器回调…（完成 Google 登录后本窗口自动继续）");
+
+            var waitTask = server.Completion.Task;
             var finished = await Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromMinutes(5)));
+            if (_closed) return;
             if (finished != waitTask)
             {
-                SetStatus("等待超时，可重试或使用手动粘贴。");
+                SetStatus("等待超时，可重新点击「开始授权」或手动粘贴回调链接。");
                 return;
             }
+            if (waitTask.IsCanceled) return;
 
-            var (code, state, error) = waitTask.Result;
+            var (code, state, error) = await waitTask;
             if (code is null)
             {
-                SetStatus($"授权失败：{error}");
+                SetStatus($"授权失败：{error ?? "用户取消"}");
                 return;
             }
-            await CompleteOAuthAsync(code);
+            // CSRF state 校验
+            if (!string.Equals(state, expectedState, StringComparison.Ordinal))
+            {
+                SetStatus("安全校验失败：回调 state 不匹配，请重新发起授权。");
+                AppLog.Warn("OAuth 回调 state 不匹配，已拒绝本次授权");
+                return;
+            }
+            await CompleteOAuthAsync(code, server.RedirectUri!, client);
         }
         catch (Exception ex)
         {
@@ -90,19 +118,33 @@ public partial class AddAccountDialog : Window
         if (input.Length == 0) { SetStatus("请先粘贴回调 URL 或授权码"); return; }
 
         string? code = null;
+        string? pastedRedirectUri = null;
         if (input.StartsWith("http", StringComparison.OrdinalIgnoreCase)
             && Uri.TryCreate(input, UriKind.Absolute, out var uri))
         {
             var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
             code = query["code"];
+            var pastedState = query["state"];
+            if (_callbackServer is not null && !string.IsNullOrEmpty(pastedState)
+                && !string.Equals(pastedState, _state, StringComparison.Ordinal))
+            {
+                SetStatus("回调链接中的 state 与当前会话不匹配，请重新获取授权链接。");
+                return;
+            }
+            pastedRedirectUri = uri.GetLeftPart(UriPartial.Path);
         }
         code ??= input;
         if (string.IsNullOrWhiteSpace(code)) { SetStatus("未能从输入中提取授权码"); return; }
 
         try
         {
-            EnsureAuthUrl();
-            await CompleteOAuthAsync(code);
+            var redirectUri = pastedRedirectUri ?? _callbackServer?.RedirectUri;
+            if (string.IsNullOrWhiteSpace(redirectUri))
+            {
+                PrepareFreshAuthUrl(forceNew: false);
+                redirectUri = _callbackServer!.RedirectUri!;
+            }
+            await CompleteOAuthAsync(code, redirectUri, SelectedClient);
         }
         catch (Exception ex)
         {
@@ -110,14 +152,19 @@ public partial class AddAccountDialog : Window
         }
     }
 
-    private async Task CompleteOAuthAsync(string code)
+    private async Task CompleteOAuthAsync(string code, string redirectUri, OAuthClient client)
     {
         _importing = true;
         try
         {
             SetStatus("正在换取凭据…");
-            var oauth = new OAuthService();
-            var token = await oauth.ExchangeCodeAsync(code, _callbackServer!.RedirectUri!, SelectedClient);
+            var oauth = AppServices.BuildOAuthService();
+            var exchange = await oauth.ExchangeCodeWithClientAsync(code, redirectUri, client);
+            var token = exchange.Token;
+            var usedClient = exchange.UsedClient;
+
+            if (string.IsNullOrWhiteSpace(token.RefreshToken))
+                throw new InvalidOperationException("Google 未返回 refresh_token，请在授权页重新勾选全部权限后重试");
 
             SetStatus("正在获取账号信息…");
             var email = await oauth.FetchEmailAsync(token.AccessToken)
@@ -126,12 +173,12 @@ public partial class AddAccountDialog : Window
             var tokenData = new TokenData
             {
                 AccessToken = token.AccessToken,
-                RefreshToken = token.RefreshToken ?? "",
+                RefreshToken = token.RefreshToken,
                 ExpiresIn = token.ExpiresIn,
                 ExpiryTimestamp = Account.NowSec() + token.ExpiresIn,
                 TokenType = token.TokenType,
-                OauthClientKey = SelectedClient.Key,
-                IsGcpTos = SelectedClient.IsGcpEnterprise,
+                OauthClientKey = usedClient.Key,
+                IsGcpTos = usedClient.IsGcpEnterprise,
                 IdToken = token.IdToken,
                 Email = email,
             };
@@ -143,8 +190,8 @@ public partial class AddAccountDialog : Window
 
             try
             {
-                var outcome = await AppServices.QuotaRefresher.RefreshAsync(account);
-                AppServices.AccountStore.Save(outcome.Account);
+                await AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                    account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
             }
             catch (Exception ex)
             {
@@ -153,10 +200,9 @@ public partial class AddAccountDialog : Window
 
             AccountAdded = true;
             ImportedCount = 1;
-            SetStatus($"✅ 添加成功：{email}");
-            await Task.Delay(600);
-            DialogResult = true;
-            Close();
+            SetStatus($"添加成功：{email}");
+            await Task.Delay(500);
+            CloseWithSuccess();
         }
         finally { _importing = false; }
     }
@@ -165,9 +211,9 @@ public partial class AddAccountDialog : Window
     {
         try
         {
-            var url = EnsureAuthUrl();
+            var url = PrepareFreshAuthUrl(forceNew: false);
             Clipboard.SetText(url);
-            SetStatus("授权链接已复制，可在任意浏览器打开完成授权（回调仍走本机监听端口）。");
+            SetStatus("授权链接已复制，可在任意浏览器打开完成授权（回调仍走本机环回端口）。");
         }
         catch (Exception ex)
         {
@@ -181,32 +227,66 @@ public partial class AddAccountDialog : Window
         var tokens = AccountImport.ExtractRefreshTokens(TokenBox.Text);
         if (tokens.Count == 0) { SetStatus("未发现以 1// 开头的 refresh_token"); return; }
 
+        var clientKey = SelectedClient.Key;
         _importing = true;
         int ok = 0, fail = 0;
-        foreach (var rt in tokens)
+        string? lastErr = null;
+        try
         {
-            SetStatus($"导入 {ok + fail + 1}/{tokens.Count}…");
-            try
+            foreach (var rt in tokens)
             {
-                await AccountImport.AddByRefreshTokenAsync(rt);
-                ok++;
-            }
-            catch (Exception ex)
-            {
-                fail++;
-                AppLog.Warn($"Token 导入失败：{ex.Message}");
+                if (_closed) return;
+                SetStatus($"正在验证导入 {ok + fail + 1}/{tokens.Count}…");
+                try
+                {
+                    await AccountImport.AddByRefreshTokenAsync(rt, clientKey);
+                    ok++;
+                }
+                catch (Exception ex)
+                {
+                    fail++;
+                    lastErr = ex.Message;
+                    AppLog.Warn($"Token 导入失败：{ex.Message}");
+                }
             }
         }
-        _importing = false;
+        finally { _importing = false; }
+
         ImportedCount = ok;
         AccountAdded = ok > 0;
-        SetStatus($"导入完成：成功 {ok}，失败 {fail}");
-        if (ok > 0) { await Task.Delay(800); DialogResult = true; Close(); }
+        SetStatus(fail == 0
+            ? $"导入完成：成功 {ok} 个"
+            : $"导入完成：成功 {ok}，失败 {fail}（{lastErr}）");
+        if (ok > 0)
+        {
+            await Task.Delay(700);
+            CloseWithSuccess();
+        }
+    }
+
+    private void CloseWithSuccess()
+    {
+        if (_closed || !IsLoaded) return;
+        try
+        {
+            DialogResult = true;
+            Close();
+        }
+        catch (InvalidOperationException) { /* 对话框已被用户手动关闭 */ }
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _closed = true;
         _callbackServer?.Dispose();
+        _callbackServer = null;
         base.OnClosed(e);
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnTitleDrag(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        try { DragMove(); } catch { /* ignore */ }
     }
 }

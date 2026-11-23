@@ -1,26 +1,76 @@
 <Window x:Class="AntigravityManager.App.Views.Dialogs.ImportTokenDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="批量导入 Refresh Token" Width="560" Height="420" Icon="app.ico"
+        Title="批量导入 Refresh Token" Width="580" Height="490"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Background="{DynamicResource Brush.Base}">
-    <Grid Margin="24">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <TextBlock Grid.Row="0" Text="粘贴含 refresh_token 的文本 / JSON（自动提取 1// 开头的凭据）："
-                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-        <TextBox Grid.Row="1" x:Name="TokenBox" Style="{DynamicResource Input}"
-                 TextWrapping="Wrap" AcceptsReturn="True"
-                 VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
-        <TextBlock Grid.Row="2" x:Name="HintText" Style="{DynamicResource TextMuted}" Margin="0,8,0,0"
-                   Text="未提取"/>
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-            <Button Style="{DynamicResource BtnSecondary}" Content="取消" Click="OnCancel" Margin="0,0,8,0"/>
-            <Button Style="{DynamicResource BtnPrimary}" Content="确定" Click="OnOk"/>
-        </StackPanel>
-    </Grid>
+        Background="{DynamicResource Brush.Base}"
+        Foreground="{DynamicResource Brush.Content}"
+        FontFamily="{StaticResource Font.Sans}"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="42" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="42"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Background="{DynamicResource Brush.Sidebar}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
+                    MouseLeftButtonDown="OnTitleDrag">
+                <Grid Margin="18,0,6,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="批量导入 Refresh Token" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Style="{DynamicResource WindowCloseBtn}" Click="OnCancel" ToolTip="关闭">
+                        <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <Grid Grid.Row="1" Margin="24,18,24,22">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Text="支持粘贴 JSON、CSV 或纯文本，系统会自动正则提取并去重以 1// 开头的凭据。"
+                           Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                    <TextBlock Text="目标客户端类型" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <ComboBox x:Name="ClientTypeBox" Style="{DynamicResource Select}" Width="240">
+                        <ComboBoxItem Tag="antigravity_personal" Content="Antigravity（标准个人）" IsSelected="True"/>
+                        <ComboBoxItem Tag="antigravity_gcp" Content="GCP / Vertex AI（企业）"/>
+                    </ComboBox>
+                </StackPanel>
+
+                <TextBox Grid.Row="2" x:Name="TokenBox" Style="{DynamicResource InputMono}"
+                         TextWrapping="Wrap" AcceptsReturn="True"
+                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
+                         Tag="在此粘贴一个或多个 1//... refresh_token"/>
+
+                <Border Grid.Row="3" Style="{DynamicResource CardInset}" Margin="0,12,0,0" Padding="12,8">
+                    <TextBlock x:Name="HintText" Style="{DynamicResource TextMuted}"
+                               Text="尚未检测到以 1// 开头的 refresh_token"/>
+                </Border>
+
+                <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+                    <Button Style="{DynamicResource BtnSecondary}" Content="取消" Click="OnCancel" Margin="0,0,10,0" MinWidth="88"/>
+                    <Button Style="{DynamicResource BtnPrimary}" Content="开始导入" Click="OnOk" MinWidth="104"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
 </Window>

@@ -7,163 +7,306 @@
         <conv:StatusToVisibilityConverter x:Key="StatusToSuccessVisibility" MatchKind="success"/>
         <conv:StatusToVisibilityConverter x:Key="StatusToWarningVisibility" MatchKind="warning"/>
         <conv:StatusToVisibilityConverter x:Key="StatusToErrorVisibility" MatchKind="error"/>
+        <conv:StatusToVisibilityConverter x:Key="StatusToMutedVisibility" MatchKind="muted"/>
+        <conv:StringEqualsConverter x:Key="StrEq"/>
     </UserControl.Resources>
-    <Grid Margin="28,22">
+
+    <Grid Margin="30,10,30,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 标题 + 工具栏 -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,14">
-            <StackPanel DockPanel.Dock="Left">
-                <TextBlock Text="账号管理" Style="{DynamicResource TextTitle}"/>
-                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,4,0,0">
-                    <Run Text="{Binding TotalCount, Mode=OneWay}"/>
-                    <Run Text=" 个账号 · 健康 "/>
-                    <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
-                </TextBlock>
+        <!-- 标题 + 操作栏 -->
+        <Grid Grid.Row="0" Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="账号管理" Style="{DynamicResource TextTitle}"/>
+                    <Border Style="{DynamicResource BadgeInfo}" Margin="12,2,0,0">
+                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}">
+                            <Run Text="{Binding TotalCount, Mode=OneWay}"/>
+                            <Run Text=" 个账号"/>
+                        </TextBlock>
+                    </Border>
+                    <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,0">
+                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
+                            <Run Text="健康 "/>
+                            <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
+                        </TextBlock>
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="支持 OAuth 个人/企业授权、Refresh Token 批量导入、双桶配额监控与三端一键切号"
+                           Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
             </StackPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加账号" Margin="0,0,8,0"
                         Click="OnAddAccount"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="导入 Token" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="批量导入" Margin="0,0,8,0"
                         Click="OnImportTokens"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="全量刷新" Command="{Binding RefreshAllCommand}"/>
+                <Button Style="{DynamicResource BtnSecondary}" Content="全量刷新"
+                        Command="{Binding RefreshAllCommand}"/>
             </StackPanel>
-        </DockPanel>
+        </Grid>
 
-        <!-- 过滤行 -->
-        <DockPanel Grid.Row="1" Margin="0,0,0,12">
-            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                <TextBlock Text="筛选：" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                <ComboBox Style="{DynamicResource Select}" Width="130" Margin="6,0,12,0"
-                          SelectedValue="{Binding StatusFilter}" SelectedValuePath="Tag">
-                    <ComboBoxItem Tag="all" Content="全部" IsSelected="True"/>
-                    <ComboBoxItem Tag="ok" Content="正常"/>
-                    <ComboBoxItem Tag="abnormal" Content="异常"/>
-                </ComboBox>
-            </StackPanel>
-            <TextBox Style="{DynamicResource Input}" Width="260" HorizontalAlignment="Right"
-                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                     Tag="搜索邮箱或备注…" />
-        </DockPanel>
+        <!-- 分段筛选 + 搜索框 -->
+        <Grid Grid.Row="1" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                    CornerRadius="10" Padding="3">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="全部"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=all, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="all"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="正常"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=ok, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="ok"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="异常"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=abnormal, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="abnormal"/>
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Column="2" Width="280">
+                <TextBox Style="{DynamicResource Input}" Padding="34,8,12,8"
+                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                         Tag="搜索邮箱或备注名称…"/>
+                <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Left" Margin="12,0,0,0"
+                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.7" IsHitTestVisible="False"
+                      Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
+            </Grid>
+        </Grid>
 
         <!-- 账号卡片列表 -->
         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding FilteredAccounts}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Border Style="{DynamicResource Card}" Margin="0,0,0,10" Padding="16,14">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                </Grid.RowDefinitions>
-
-                                <!-- 左侧：身份 + 配额 -->
-                                <StackPanel Grid.Row="0" Grid.Column="0">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Border Style="{DynamicResource BadgeInfo}" Margin="0,0,8,0">
-                                            <TextBlock Style="{DynamicResource BadgeText}" Foreground="{Binding TierColor}">
-                                                <Run Text="{Binding Tier, Mode=OneWay}"/>
-                                            </TextBlock>
-                                        </Border>
-                                        <TextBlock Text="{Binding DisplayName}" Style="{DynamicResource TextBase}"
-                                                   FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <TextBlock Text="{Binding Email}" Style="{DynamicResource TextMuted}"
-                                                   Margin="10,0,0,0" VerticalAlignment="Center"/>
-                                        <Border Style="{DynamicResource BadgeWarning}" Margin="10,0,0,0"
-                                                Visibility="{Binding StatusKind, Converter={StaticResource StatusToWarningVisibility}}">
-                                            <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Status}"
-                                                       Foreground="{DynamicResource Brush.Warning}"/>
-                                        </Border>
-                                        <Border Style="{DynamicResource BadgeError}" Margin="10,0,0,0"
-                                                Visibility="{Binding StatusKind, Converter={StaticResource StatusToErrorVisibility}}">
-                                            <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Status}"
-                                                       Foreground="{DynamicResource Brush.Error}"/>
-                                        </Border>
-                                        <Border Style="{DynamicResource BadgeSuccess}" Margin="10,0,0,0"
-                                                Visibility="{Binding StatusKind, Converter={StaticResource StatusToSuccessVisibility}}">
-                                            <TextBlock Style="{DynamicResource BadgeText}" Text="正常"
-                                                       Foreground="{DynamicResource Brush.Success}"/>
-                                        </Border>
-                                    </StackPanel>
-
-                                    <!-- 双桶配额：Gemini -->
-                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                                        <TextBlock Text="Gemini" Width="52" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="周" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Width="120"
-                                                     Value="{Binding GeminiWeeklyPct, Mode=OneWay}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="{Binding GeminiWeeklyPct, StringFormat={}{0}%}" Width="42" Margin="6,0,14,0"
-                                                   Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="5h" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Width="120"
-                                                     Value="{Binding Gemini5hPct, Mode=OneWay}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="{Binding Gemini5hPct, StringFormat={}{0}%}" Width="42" Margin="6,0,0,0"
-                                                   Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                    </StackPanel>
-                                    <!-- 双桶配额：Claude -->
-                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                                        <TextBlock Text="Claude" Width="52" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="周" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Width="120"
-                                                     Value="{Binding ClaudeWeeklyPct, Mode=OneWay}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="{Binding ClaudeWeeklyPct, StringFormat={}{0}%}" Width="42" Margin="6,0,14,0"
-                                                   Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="5h" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Width="120"
-                                                     Value="{Binding Claude5hPct, Mode=OneWay}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="{Binding Claude5hPct, StringFormat={}{0}%}" Width="42" Margin="6,0,0,0"
-                                                   Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                    </StackPanel>
-                                </StackPanel>
-
-                                <!-- 右侧：操作 -->
-                                <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button Style="{DynamicResource BtnPrimary}" Content="切号 → IDE" Margin="0,0,6,0"
-                                            Command="{Binding DataContext.SwitchIdeCommand,
-                                                      RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                            CommandParameter="{Binding}"/>
-                                    <Button Style="{DynamicResource BtnSecondary}" Content="agy" Margin="0,0,6,0"
-                                            ToolTip="切号到 agy CLI"
-                                            Command="{Binding DataContext.SwitchAgyCommand,
-                                                      RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                            CommandParameter="{Binding}"/>
-                                    <Button Style="{DynamicResource BtnSecondary}" Content="经典款" Margin="0,0,6,0"
-                                            Command="{Binding DataContext.SwitchClassicCommand,
-                                                      RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                            CommandParameter="{Binding}"/>
-                                    <Button Style="{DynamicResource BtnGhost}" Content="刷新" Margin="0,0,2,0"
-                                            Command="{Binding DataContext.RefreshQuotaCommand,
-                                                      RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                            CommandParameter="{Binding}"/>
-                                    <Button Style="{DynamicResource BtnGhost}" Content="删除" Foreground="{DynamicResource Brush.Error}"
-                                            Command="{Binding DataContext.DeleteCommand,
-                                                      RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                            CommandParameter="{Binding}"/>
-                                </StackPanel>
-                            </Grid>
+            <StackPanel>
+                <!-- 空状态（无任何账号） -->
+                <Border Style="{DynamicResource Card}" Padding="40,52"
+                        Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel HorizontalAlignment="Center" MaxWidth="360">
+                        <Border Width="54" Height="54" CornerRadius="15" Background="{DynamicResource Brush.PrimarySoft}"
+                                HorizontalAlignment="Center" Margin="0,0,0,16">
+                            <Path Width="24" Height="24" Stretch="Uniform"
+                                  Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.8"
+                                  Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M19,8 V14 M16,11 H22"/>
                         </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+                        <TextBlock Text="还没有添加任何账号" FontSize="16" FontWeight="SemiBold"
+                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="点击下方按钮通过 Google OAuth 登录或粘贴 Refresh Token，即可查看配额并一键切换客户端。"
+                                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center"
+                                   Margin="0,8,0,20"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加第一个账号"
+                                    Click="OnAddAccount" Margin="0,0,10,0"/>
+                            <Button Style="{DynamicResource BtnSecondary}" Content="批量导入 Token"
+                                    Click="OnImportTokens"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 筛选无匹配 -->
+                <Border Style="{DynamicResource Card}" Padding="30,42"
+                        Visibility="{Binding ShowNoFilterMatch, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="没有符合筛选条件的账号" FontSize="15" FontWeight="SemiBold"
+                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="请尝试清空搜索关键词或切换筛选状态。" Style="{DynamicResource TextMuted}"
+                                   HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 账号列表 -->
+                <ItemsControl ItemsSource="{Binding FilteredAccounts}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{DynamicResource CardInteractive}" Margin="0,0,0,11" Padding="18,16">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*" MinWidth="200"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- 头像圆徽 -->
+                                    <Border Grid.Column="0" Width="42" Height="42" CornerRadius="12"
+                                            Background="{Binding TierBgColor}" Margin="0,0,14,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding InitialLetter}" FontSize="17" FontWeight="Bold"
+                                                   Foreground="{Binding TierColor}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+
+                                    <!-- 身份与状态 -->
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayName}" Style="{DynamicResource TextBase}"
+                                                       FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" MaxWidth="220"/>
+                                            <Border CornerRadius="6" Padding="7,2" Margin="8,0,0,0"
+                                                    Background="{Binding TierBgColor}" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Tier}" Style="{DynamicResource BadgeText}"
+                                                           Foreground="{Binding TierColor}"/>
+                                            </Border>
+
+                                            <!-- 4 种状态徽章完整覆盖（含手动停用 muted） -->
+                                            <Border Style="{DynamicResource BadgeSuccess}" Margin="6,0,0,0"
+                                                    ToolTip="{Binding StatusTooltip}"
+                                                    Visibility="{Binding StatusKind, Converter={StaticResource StatusToSuccessVisibility}}">
+                                                <TextBlock Style="{DynamicResource BadgeText}" Text="正常"
+                                                           Foreground="{DynamicResource Brush.Success}"/>
+                                            </Border>
+                                            <Border Style="{DynamicResource BadgeWarning}" Margin="6,0,0,0"
+                                                    ToolTip="{Binding StatusTooltip}"
+                                                    Visibility="{Binding StatusKind, Converter={StaticResource StatusToWarningVisibility}}">
+                                                <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Status}"
+                                                           Foreground="{DynamicResource Brush.Warning}"/>
+                                            </Border>
+                                            <Border Style="{DynamicResource BadgeError}" Margin="6,0,0,0"
+                                                    ToolTip="{Binding StatusTooltip}"
+                                                    Visibility="{Binding StatusKind, Converter={StaticResource StatusToErrorVisibility}}">
+                                                <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Status}"
+                                                           Foreground="{DynamicResource Brush.Error}"/>
+                                            </Border>
+                                            <Border Style="{DynamicResource BadgeMuted}" Margin="6,0,0,0"
+                                                    ToolTip="{Binding StatusTooltip}"
+                                                    Visibility="{Binding StatusKind, Converter={StaticResource StatusToMutedVisibility}}">
+                                                <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Status}"
+                                                           Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                            </Border>
+                                        </StackPanel>
+
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <TextBlock Text="{Binding Email}" Style="{DynamicResource TextMuted}"
+                                                       TextTrimming="CharacterEllipsis" MaxWidth="260"/>
+                                            <TextBlock Text="  ·  " Style="{DynamicResource TextMuted}" Opacity="0.5"/>
+                                            <TextBlock Text="{Binding LastUsedText}" Style="{DynamicResource TextMuted}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <!-- 中间：双桶配额条（无数据时显示 "—"，绝不显示 -1%） -->
+                                    <Grid Grid.Column="2" VerticalAlignment="Center" Margin="0,0,18,0">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="24"/>
+                                            <RowDefinition Height="24"/>
+                                        </Grid.RowDefinitions>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="52"/>
+                                            <ColumnDefinition Width="18"/>
+                                            <ColumnDefinition Width="74"/>
+                                            <ColumnDefinition Width="42"/>
+                                            <ColumnDefinition Width="22"/>
+                                            <ColumnDefinition Width="74"/>
+                                            <ColumnDefinition Width="38"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- Row 0: Gemini -->
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Gemini" Style="{DynamicResource TextMuted}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="周" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center"/>
+                                        <ProgressBar Grid.Row="0" Grid.Column="2" Style="{DynamicResource QuotaProgressBar}"
+                                                     Value="{Binding GeminiWeeklyBar, Mode=OneWay}"
+                                                     Foreground="{Binding GeminiWeeklyBarColor}"
+                                                     ToolTip="{Binding GeminiWeeklyTip}" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="3" Text="{Binding GeminiWeeklyDisplay}"
+                                                   FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"
+                                                   HorizontalAlignment="Right" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                   ToolTip="{Binding GeminiWeeklyTip}"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="4" Text="5h" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center"/>
+                                        <ProgressBar Grid.Row="0" Grid.Column="5" Style="{DynamicResource QuotaProgressBar}"
+                                                     Value="{Binding Gemini5hBar, Mode=OneWay}"
+                                                     Foreground="{Binding Gemini5hBarColor}"
+                                                     ToolTip="{Binding Gemini5hTip}" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="6" Text="{Binding Gemini5hDisplay}"
+                                                   FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"
+                                                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                   ToolTip="{Binding Gemini5hTip}"/>
+
+                                        <!-- Row 1: Claude -->
+                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Claude" Style="{DynamicResource TextMuted}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="周" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center"/>
+                                        <ProgressBar Grid.Row="1" Grid.Column="2" Style="{DynamicResource QuotaProgressBar}"
+                                                     Value="{Binding ClaudeWeeklyBar, Mode=OneWay}"
+                                                     Foreground="{Binding ClaudeWeeklyBarColor}"
+                                                     ToolTip="{Binding ClaudeWeeklyTip}" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="3" Text="{Binding ClaudeWeeklyDisplay}"
+                                                   FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"
+                                                   HorizontalAlignment="Right" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                   ToolTip="{Binding ClaudeWeeklyTip}"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="4" Text="5h" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center"/>
+                                        <ProgressBar Grid.Row="1" Grid.Column="5" Style="{DynamicResource QuotaProgressBar}"
+                                                     Value="{Binding Claude5hBar, Mode=OneWay}"
+                                                     Foreground="{Binding Claude5hBarColor}"
+                                                     ToolTip="{Binding Claude5hTip}" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="6" Text="{Binding Claude5hDisplay}"
+                                                   FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"
+                                                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                   ToolTip="{Binding Claude5hTip}"/>
+                                    </Grid>
+
+                                    <!-- 右侧：操作按钮分组 -->
+                                    <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切至 IDE" Margin="0,0,5,0"
+                                                    Command="{Binding DataContext.SwitchIdeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnCompact}" Content="agy" Margin="0,0,5,0"
+                                                    ToolTip="切号到 agy CLI"
+                                                    Command="{Binding DataContext.SwitchAgyCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnCompact}" Content="经典款"
+                                                    ToolTip="切号到经典款 Antigravity"
+                                                    Command="{Binding DataContext.SwitchClassicCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                                            <Button Style="{DynamicResource BtnGhost}" Content="刷新" FontSize="11.5" Padding="7,3"
+                                                    Command="{Binding DataContext.RefreshQuotaCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="复制" FontSize="11.5" Padding="7,3"
+                                                    ToolTip="复制邮箱"
+                                                    Command="{Binding DataContext.CopyEmailCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="{Binding ToggleDisableLabel}" FontSize="11.5" Padding="7,3"
+                                                    Command="{Binding DataContext.ToggleDisableCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" FontSize="11.5" Padding="7,3"
+                                                    Foreground="{DynamicResource Brush.Error}"
+                                                    Command="{Binding DataContext.DeleteCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
         </ScrollViewer>
 
         <!-- 忙碌遮罩 -->
-        <Border Grid.Row="2" Background="#88000000" CornerRadius="12"
+        <Border Grid.Row="2" Background="{DynamicResource Brush.Overlay}" CornerRadius="14"
                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                <TextBlock Text="{Binding BusyText}" Style="{DynamicResource TextBase}" FontSize="14"
-                           HorizontalAlignment="Center"/>
-                <TextBlock Text="处理中，请稍候…" Style="{DynamicResource TextMuted}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
-            </StackPanel>
+            <Border Style="{DynamicResource Card}" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28,22">
+                <StackPanel HorizontalAlignment="Center">
+                    <TextBlock Text="{Binding BusyText}" Style="{DynamicResource TextBase}" FontSize="14"
+                               FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock Text="正在处理请求，请稍候…" Style="{DynamicResource TextMuted}"
+                               HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                </StackPanel>
+            </Border>
         </Border>
     </Grid>
 </UserControl>

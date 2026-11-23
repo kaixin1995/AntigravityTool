@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
-using CommunityToolkit.Mvvm.ComponentModel;
 using System.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
@@ -8,7 +8,7 @@ using Core.Common.Logging;
 
 namespace AntigravityManager.App.ViewModels;
 
-/// <summary>账号行视图模型（含双桶配额聚合展示）。</summary>
+/// <summary>账号行视图模型（含双桶配额聚合、健康着色、状态与相对时间展示）。</summary>
 public partial class AccountRowVm : ObservableObject
 {
     public Account Model { get; }
@@ -18,24 +18,59 @@ public partial class AccountRowVm : ObservableObject
     public string Id => Model.Id;
     public string Email => Model.Email;
     public string DisplayName => Model.DisplayName;
-    public string Tier => Model.SubscriptionTier ?? "—";
-    public string TierColor => Model.SubscriptionTier switch
+    public string InitialLetter
+    {
+        get
+        {
+            var s = DisplayName.Trim();
+            return s.Length > 0 ? char.ToUpperInvariant(s[0]).ToString() : "A";
+        }
+    }
+
+    public string Tier => string.IsNullOrWhiteSpace(Model.SubscriptionTier) ? "FREE" : Model.SubscriptionTier;
+    public string TierColor => Tier switch
     {
         "ULTRA" => "#a78bfa",
         "PRO" => "#38bdf8",
         "ENTERPRISE" => "#f59e0b",
-        _ => "#9ca3af",
+        _ => "#94a3b8",
     };
+    public string TierBgColor => Tier switch
+    {
+        "ULTRA" => "#24a78bfa",
+        "PRO" => "#2438bdf8",
+        "ENTERPRISE" => "#24f59e0b",
+        _ => "#2094a3b8",
+    };
+
     public string Status => Model.IsBanned ? "已封禁"
         : Model.IsOauthInvalid ? "OAuth 失效"
         : Model.Forbidden ? "403 冻结"
         : Model.IsValidationBlocked ? "验证锁"
         : Model.Disabled ? "已停用" : "正常";
+
     public string StatusKind => Model.IsBanned || Model.IsOauthInvalid ? "error"
         : Model.Forbidden || Model.IsValidationBlocked ? "warning"
         : Model.Disabled ? "muted" : "success";
 
-    // Gemini 组双桶
+    public string StatusTooltip => Model.DisabledReason ?? Model.ForbiddenReason ?? Model.ValidationReason ?? "账号状态正常";
+    public bool IsDisabled => Model.Disabled;
+    public string ToggleDisableLabel => Model.Disabled ? "启用" : "停用";
+
+    public string LastUsedText
+    {
+        get
+        {
+            if (Model.LastUsed <= 0) return "尚未使用";
+            var diff = Account.NowSec() - Model.LastUsed;
+            if (diff < 60) return "刚刚使用";
+            if (diff < 3600) return $"{diff / 60} 分钟前";
+            if (diff < 86400) return $"{diff / 3600} 小时前";
+            return $"{diff / 86400} 天前";
+        }
+    }
+
+    // Gemini / Claude 双桶
     public (QuotaBucket? Weekly, QuotaBucket? FiveHour) GeminiBuckets => GetBuckets("gemini");
     public (QuotaBucket? Weekly, QuotaBucket? FiveHour) ClaudeBuckets => GetBuckets("claude");
 
@@ -44,13 +79,38 @@ public partial class AccountRowVm : ObservableObject
     public int ClaudeWeeklyPct => ClaudeBuckets.Weekly?.Percentage ?? -1;
     public int Claude5hPct => ClaudeBuckets.FiveHour?.Percentage ?? -1;
 
-    public string GeminiWeeklyText => FormatBucket(GeminiBuckets.Weekly, GeminiWeeklyPct);
-    public string Gemini5hText => FormatBucket(GeminiBuckets.FiveHour, Gemini5hPct);
-    public string ClaudeWeeklyText => FormatBucket(ClaudeBuckets.Weekly, ClaudeWeeklyPct);
-    public string Claude5hText => FormatBucket(ClaudeBuckets.FiveHour, Claude5hPct);
+    public int GeminiWeeklyBar => Math.Max(0, GeminiWeeklyPct);
+    public int Gemini5hBar => Math.Max(0, Gemini5hPct);
+    public int ClaudeWeeklyBar => Math.Max(0, ClaudeWeeklyPct);
+    public int Claude5hBar => Math.Max(0, Claude5hPct);
 
-    private static string FormatBucket(QuotaBucket? b, int pct) =>
-        pct < 0 ? "—" : $"{pct}%{(b is not null && !string.IsNullOrEmpty(b.ResetTime) ? $"\n{b.ResetTime}" : "")}";
+    public string GeminiWeeklyDisplay => GeminiWeeklyPct < 0 ? "—" : $"{GeminiWeeklyPct}%";
+    public string Gemini5hDisplay => Gemini5hPct < 0 ? "—" : $"{Gemini5hPct}%";
+    public string ClaudeWeeklyDisplay => ClaudeWeeklyPct < 0 ? "—" : $"{ClaudeWeeklyPct}%";
+    public string Claude5hDisplay => Claude5hPct < 0 ? "—" : $"{Claude5hPct}%";
+
+    public string GeminiWeeklyBarColor => BarColor(GeminiWeeklyPct);
+    public string Gemini5hBarColor => BarColor(Gemini5hPct);
+    public string ClaudeWeeklyBarColor => BarColor(ClaudeWeeklyPct);
+    public string Claude5hBarColor => BarColor(Claude5hPct);
+
+    public string GeminiWeeklyTip => FormatTooltip("Gemini 周配额", GeminiBuckets.Weekly);
+    public string Gemini5hTip => FormatTooltip("Gemini 5h 配额", GeminiBuckets.FiveHour);
+    public string ClaudeWeeklyTip => FormatTooltip("Claude/GPT 周配额", ClaudeBuckets.Weekly);
+    public string Claude5hTip => FormatTooltip("Claude/GPT 5h 配额", ClaudeBuckets.FiveHour);
+
+    private static string BarColor(int pct) => pct switch
+    {
+        < 0 => "#475569",
+        <= 15 => "#ef4444",
+        <= 45 => "#f59e0b",
+        _ => "#6366f1",
+    };
+
+    private static string FormatTooltip(string label, QuotaBucket? b) =>
+        b is null ? $"{label}：暂无数据"
+        : string.IsNullOrEmpty(b.ResetTime) ? $"{label}：{b.Percentage}%"
+        : $"{label}：{b.Percentage}%（重置：{b.ResetTime}）";
 
     private (QuotaBucket?, QuotaBucket?) GetBuckets(string kind)
     {
@@ -60,8 +120,14 @@ public partial class AccountRowVm : ObservableObject
                                      || g.DisplayName.Contains("gpt", StringComparison.OrdinalIgnoreCase)
                                      || g.DisplayName.Contains("3p", StringComparison.OrdinalIgnoreCase))));
         if (group is null) return (null, null);
-        var weekly = group.Buckets.FirstOrDefault(b => b.Window.Contains("week", StringComparison.OrdinalIgnoreCase) || b.BucketId.Contains("week", StringComparison.OrdinalIgnoreCase));
-        var fiveH = group.Buckets.FirstOrDefault(b => b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase) || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase));
+        var weekly = group.Buckets.FirstOrDefault(b =>
+            b.Window.Contains("week", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("week", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("7d", StringComparison.OrdinalIgnoreCase));
+        var fiveH = group.Buckets.FirstOrDefault(b =>
+            b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase)
+            || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase));
         return (weekly, fiveH);
     }
 }
@@ -88,7 +154,7 @@ public partial class AccountsViewModel : ObservableObject
 
     public event Action<string>? Toast;
 
-    public IEnumerable<AccountRowVm> FilteredAccounts
+    public List<AccountRowVm> FilteredAccounts
     {
         get
         {
@@ -105,23 +171,43 @@ public partial class AccountsViewModel : ObservableObject
                     "abnormal" => a.StatusKind != "success",
                     _ => true,
                 };
-            });
+            }).ToList();
         }
     }
 
-    partial void OnSearchTextChanged(string value) => OnPropertyChanged(nameof(FilteredAccounts));
-    partial void OnStatusFilterChanged(string value) => OnPropertyChanged(nameof(FilteredAccounts));
+    public int TotalCount => Accounts.Count;
+    public int HealthyCount => Accounts.Count(a => a.StatusKind == "success");
+    public int AbnormalCount => TotalCount - HealthyCount;
+    public bool IsEmpty => TotalCount == 0;
+    public bool HasFilteredResults => FilteredAccounts.Count > 0;
+    public bool ShowNoFilterMatch => !IsEmpty && !HasFilteredResults;
+
+    partial void OnSearchTextChanged(string value) => NotifyFilterProperties();
+    partial void OnStatusFilterChanged(string value) => NotifyFilterProperties();
+
+    private void NotifyFilterProperties()
+    {
+        OnPropertyChanged(nameof(FilteredAccounts));
+        OnPropertyChanged(nameof(HasFilteredResults));
+        OnPropertyChanged(nameof(ShowNoFilterMatch));
+    }
+
+    [RelayCommand]
+    private void SetFilter(string filter) => StatusFilter = filter;
 
     [RelayCommand]
     public async Task RefreshAsync()
     {
+        if (AppServices.AccountStore is null) return;
         try
         {
             var accounts = await Task.Run(() => AppServices.AccountStore.ListAll());
             Accounts = new ObservableCollection<AccountRowVm>(accounts.Select(a => new AccountRowVm(a)));
-            OnPropertyChanged(nameof(FilteredAccounts));
             OnPropertyChanged(nameof(TotalCount));
             OnPropertyChanged(nameof(HealthyCount));
+            OnPropertyChanged(nameof(AbnormalCount));
+            OnPropertyChanged(nameof(IsEmpty));
+            NotifyFilterProperties();
         }
         catch (Exception ex)
         {
@@ -129,27 +215,20 @@ public partial class AccountsViewModel : ObservableObject
         }
     }
 
-    public int TotalCount => Accounts.Count;
-    public int HealthyCount => Accounts.Count(a => a.StatusKind == "success");
-
     [RelayCommand]
     public async Task RefreshQuotaAsync(AccountRowVm? row)
     {
-        if (row is null) return;
+        if (row is null || IsBusy) return;
         IsBusy = true;
         BusyText = $"正在刷新 {row.Email} 的配额…";
         try
         {
-            await Task.Run(async () =>
-            {
-                var account = row.Model;
-                await AppServices.QuotaRefresher.EnsureFreshTokenAsync(
-                    account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
-                var outcome = await AppServices.QuotaRefresher.RefreshAsync(account);
-                AppServices.AccountStore.Save(outcome.Account);
-            });
+            var outcome = await Task.Run(() => AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                row.Model, acc => Task.Run(() => AppServices.AccountStore.Save(acc))));
             await RefreshAsync();
-            Toast?.Invoke("配额刷新完成");
+            Toast?.Invoke(string.IsNullOrEmpty(outcome.Error)
+                ? $"配额刷新完成：{row.Email}"
+                : $"刷新失败（{row.Email}）：{outcome.Error}");
         }
         catch (Exception ex)
         {
@@ -161,42 +240,57 @@ public partial class AccountsViewModel : ObservableObject
     [RelayCommand]
     public async Task RefreshAllAsync()
     {
+        if (IsBusy) return;
         IsBusy = true;
+        BusyText = "正在批量刷新所有账号配额…";
         try
         {
-            await RefreshAllSilentlyAsync();
-            Toast?.Invoke($"全量刷新完成（{Accounts.Count} 个账号）");
+            var (ok, fail) = await RefreshAllSilentlyAsync();
+            Toast?.Invoke(fail == 0
+                ? $"全量刷新完成（共 {ok} 个账号）"
+                : $"全量刷新完成：成功 {ok}，失败 {fail}");
         }
         finally { IsBusy = false; }
     }
 
-    /// <summary>静默全量刷新（定时器调用，不弹提示）。</summary>
-    public async Task RefreshAllSilentlyAsync()
+    /// <summary>静默全量刷新（受控并发 + 滑动延迟，含 401 自动重试）。</summary>
+    public async Task<(int Ok, int Fail)> RefreshAllSilentlyAsync()
     {
         var all = await Task.Run(() => AppServices.AccountStore.ListAll());
+        int concurrency = Math.Clamp(AppServices.Config.AutoRefresh.Concurrency, 1, 10);
+        int staggerMs = Math.Clamp(AppServices.Config.AutoRefresh.SlideDelayMs, 0, 5000);
+        using var gate = new SemaphoreSlim(concurrency, concurrency);
+        int ok = 0, fail = 0;
+
+        var tasks = new List<Task>();
         foreach (var account in all)
         {
-            try
+            await gate.WaitAsync();
+            tasks.Add(Task.Run(async () =>
             {
-                await AppServices.QuotaRefresher.EnsureFreshTokenAsync(
-                    account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
-                var outcome = await AppServices.QuotaRefresher.RefreshAsync(account);
-                AppServices.AccountStore.Save(outcome.Account);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Warn($"[{account.Email}] 自动刷新失败：{ex.Message}");
-            }
-            await Task.Delay(AppServices.Config.AutoRefresh.SlideDelayMs);
+                try
+                {
+                    var outcome = await AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                        account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
+                    if (string.IsNullOrEmpty(outcome.Error)) Interlocked.Increment(ref ok);
+                    else Interlocked.Increment(ref fail);
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref fail);
+                    AppLog.Warn($"[{account.Email}] 自动刷新失败：{ex.Message}");
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }));
+            if (staggerMs > 0) await Task.Delay(staggerMs);
         }
-        await RefreshAsync();
-    }
 
-    [RelayCommand]
-    public async Task SwitchAsync(AccountRowVm? row)
-    {
-        if (row is null) return;
-        await SwitchToAsync(row, SwitchTarget.Ide);
+        await Task.WhenAll(tasks);
+        await RefreshAsync();
+        return (ok, fail);
     }
 
     [RelayCommand]
@@ -210,7 +304,7 @@ public partial class AccountsViewModel : ObservableObject
 
     private async Task SwitchToAsync(AccountRowVm? row, SwitchTarget target)
     {
-        if (row is null) return;
+        if (row is null || IsBusy) return;
         IsBusy = true;
         BusyText = $"正在切号 {row.Email} → {SwitchService.TargetName(target)}…";
         try
@@ -220,6 +314,38 @@ public partial class AccountsViewModel : ObservableObject
             await RefreshAsync();
         }
         finally { IsBusy = false; }
+    }
+
+    [RelayCommand]
+    public void CopyEmail(AccountRowVm? row)
+    {
+        if (row is null) return;
+        try
+        {
+            Clipboard.SetText(row.Email);
+            Toast?.Invoke($"已复制邮箱：{row.Email}");
+        }
+        catch { /* ignore */ }
+    }
+
+    [RelayCommand]
+    public async Task ToggleDisableAsync(AccountRowVm? row)
+    {
+        if (row is null) return;
+        row.Model.Disabled = !row.Model.Disabled;
+        if (row.Model.Disabled)
+        {
+            row.Model.DisabledAt = Account.NowSec();
+            row.Model.DisabledReason = "用户手动停用";
+        }
+        else
+        {
+            row.Model.DisabledAt = null;
+            row.Model.DisabledReason = null;
+        }
+        await Task.Run(() => AppServices.AccountStore.Save(row.Model));
+        await RefreshAsync();
+        Toast?.Invoke(row.Model.Disabled ? $"已停用：{row.Email}" : $"已启用：{row.Email}");
     }
 
     [RelayCommand]

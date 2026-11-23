@@ -11,16 +11,13 @@ namespace AntigravityManager.App;
 
 public partial class App : Application
 {
-    private Mutex? _singleInstanceMutex;
+    private SingleInstance? _singleInstance;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
         // ===== 管理员权限保障（第一优先）=====
-        // app.manifest 已声明 requireAdministrator（双击启动由 UAC 自动提权）；
-        // 这里兜底处理其他启动方式（命令行 / dotnet run / 第三方拉起）：
-        // 非管理员时自动以 runas 重启自身触发 UAC，本实例退出。
         if (!AdminCheck.IsAdministrator())
         {
             if (TryRelaunchAsAdmin(e.Args))
@@ -29,7 +26,6 @@ public partial class App : Application
                 return;
             }
 
-            // 用户在 UAC 中点了「否」或提权失败：明确退出，绝不以降级权限继续
             MessageBox.Show(
                 "Antigravity Account Manager 需要以管理员身份运行\n（进程代理需要安装 netfilter2 驱动并拦截系统网络流量）。\n\n未获得管理员授权，程序即将退出。请重新启动并在 UAC 弹窗中选择「是」。",
                 "需要管理员权限", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -37,9 +33,9 @@ public partial class App : Application
             return;
         }
 
-        // ===== 单实例（提权重启后再检查，避免新旧实例竞争互斥体）=====
-        _singleInstanceMutex = new Mutex(true, @"Global\AntigravityAccountManager", out var createdNew);
-        if (!createdNew)
+        // ===== 单实例（使用 Core.Common.Utils.SingleInstance，退出时可靠释放）=====
+        _singleInstance = new SingleInstance();
+        if (!_singleInstance.TryAcquire())
         {
             MessageBox.Show("Antigravity Account Manager 已在运行中。", "提示",
                 MessageBoxButton.OK, MessageBoxImage.Information);
@@ -61,10 +57,32 @@ public partial class App : Application
         }
 
         // 应用保存的主题
-        ApplySavedTheme();
+        ApplyThemeResource(string.Equals(AppServices.Config.Theme, "light", StringComparison.OrdinalIgnoreCase)
+            ? "Light" : "Dark");
 
         var window = new MainWindow();
-        window.Show();
+        MainWindow = window;
+        // 无论是否静默启动，先初始化托盘、定时刷新与代理自启
+        window.InitializeRuntime();
+        if (!AppServices.Config.General.QuietStart)
+        {
+            window.Show();
+        }
+    }
+
+    public static void ApplyThemeResource(string themeName)
+    {
+        var normalized = string.Equals(themeName, "light", StringComparison.OrdinalIgnoreCase) ? "Light" : "Dark";
+        var app = Current;
+        if (app is null) return;
+        var dict = app.Resources.MergedDictionaries;
+        // 只替换 Dark.xaml / Light.xaml，绝不误删 Controls.xaml
+        var old = dict.FirstOrDefault(d =>
+            d.Source?.OriginalString is { } src &&
+            (src.EndsWith("Dark.xaml", StringComparison.OrdinalIgnoreCase)
+             || src.EndsWith("Light.xaml", StringComparison.OrdinalIgnoreCase)));
+        if (old is not null) dict.Remove(old);
+        dict.Insert(0, new ResourceDictionary { Source = new Uri($"Themes/{normalized}.xaml", UriKind.Relative) });
     }
 
     /// <summary>
@@ -78,7 +96,7 @@ public partial class App : Application
             var startInfo = new ProcessStartInfo
             {
                 UseShellExecute = true,
-                Verb = "runas", // 触发 UAC 提权
+                Verb = "runas",
             };
 
             if (!string.IsNullOrEmpty(exe) && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -87,7 +105,6 @@ public partial class App : Application
             }
             else
             {
-                // 兜底：dotnet <dll> 等宿主场景，定位同目录的应用 apphost exe
                 var entry = Assembly.GetEntryAssembly();
                 var exeName = (entry?.GetName().Name ?? "AntigravityManager") + ".exe";
                 var candidate = Path.Combine(AppContext.BaseDirectory, exeName);
@@ -99,12 +116,10 @@ public partial class App : Application
                 startInfo.ArgumentList.Add(a);
 
             Process.Start(startInfo);
-            AppLog.Info("检测到非管理员运行，已发起 UAC 提权重启");
             return true;
         }
         catch (Win32Exception)
         {
-            // ERROR_CANCELLED（1223）：用户在 UAC 弹窗点击「否」
             return false;
         }
         catch (Exception ex)
@@ -114,19 +129,13 @@ public partial class App : Application
         }
     }
 
-    private void ApplySavedTheme()
-    {
-        var theme = string.Equals(AppServices.Config.Theme, "light", StringComparison.OrdinalIgnoreCase)
-            ? "Light" : "Dark";
-        var dict = Resources.MergedDictionaries;
-        var old = dict.FirstOrDefault(d => d.Source?.OriginalString.Contains("Themes/") == true);
-        if (old is not null) dict.Remove(old);
-        dict.Insert(0, new ResourceDictionary { Source = new Uri($"Themes/{theme}.xaml", UriKind.Relative) });
-    }
-
     protected override void OnExit(ExitEventArgs e)
     {
-        _singleInstanceMutex?.Dispose();
+        try { AppServices.Proxy?.Stop(); } catch { }
+        try { AppServices.TrafficStats?.Dispose(); } catch { }
+        AppLog.Shutdown();
+        _singleInstance?.Dispose();
+        _singleInstance = null;
         base.OnExit(e);
     }
 }

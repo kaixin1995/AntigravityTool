@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using AntigravityManager.App.Services;
 using AntigravityManager.App.ViewModels;
+using Core.Common.Logging;
 
 namespace AntigravityManager.App.Views;
 
@@ -27,21 +28,37 @@ public partial class AccountsView : UserControl
         var tokens = dlg.Tokens;
         if (tokens.Count == 0) return;
 
-        var ok = 0; var fail = 0;
-        foreach (var rt in tokens)
+        Vm.IsBusy = true;
+        int ok = 0, fail = 0;
+        string? lastError = null;
+        try
         {
-            try
+            for (int i = 0; i < tokens.Count; i++)
             {
-                await AccountImport.AddByRefreshTokenAsync(rt);
-                ok++;
-            }
-            catch
-            {
-                fail++;
+                Vm.BusyText = $"正在导入 Token ({i + 1}/{tokens.Count})…";
+                try
+                {
+                    await AccountImport.AddByRefreshTokenAsync(tokens[i], dlg.SelectedClientKey);
+                    ok++;
+                }
+                catch (Exception ex)
+                {
+                    fail++;
+                    lastError = ex.Message;
+                    AppLog.Warn($"批量导入 Token 失败：{ex.Message}");
+                }
             }
         }
-        MessageBox.Show($"导入完成：成功 {ok} 个，失败 {fail} 个", "批量导入",
-            MessageBoxButton.OK, MessageBoxImage.Information);
+        finally
+        {
+            Vm.IsBusy = false;
+        }
+
         await Vm.RefreshCommand.ExecuteAsync(null);
+        var summary = fail == 0
+            ? $"批量导入完成：成功 {ok} 个"
+            : $"导入完成：成功 {ok} 个，失败 {fail} 个（{lastError}）";
+        MessageBox.Show(summary, "批量导入", MessageBoxButton.OK,
+            fail == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
     }
 }

@@ -29,11 +29,13 @@ public static class AppServices
     public static TrafficStatsService TrafficStats { get; private set; } = null!;
 
     public static bool NativeBinariesPresent { get; private set; }
+    public static event Action? ConfigSaved;
 
     public static void Initialize()
     {
         AppPaths.EnsureAll();
         AppLog.Initialize(AppPaths.LogsDirectory);
+        AioInterop.EnsureNativeSearchPath();
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
@@ -46,25 +48,37 @@ public static class AppServices
         SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
 
         NativeBinariesPresent =
-            File.Exists(AppPaths.RedirectorDllPath) && File.Exists(AppPaths.NfDriverSysPath);
+            File.Exists(AppPaths.RedirectorDllPath)
+            && File.Exists(AppPaths.NfDriverSysPath)
+            && File.Exists(AppPaths.NfApiDllPath);
         Aio = new AioInterop();
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
         Proxy = new ProxyController(Aio, DriverService);
         TrafficStats = new TrafficStatsService(Aio);
     }
 
-    /// <summary>配置热更新（代理设置变化后重建配额刷新器）。</summary>
+    /// <summary>配置热更新（代理设置变化后重建配额刷新器并通知订阅者）。</summary>
     public static void OnConfigSaved()
     {
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
         QuotaRefresher = BuildRefresher();
         SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
+        try { ConfigSaved?.Invoke(); } catch { /* ignore */ }
     }
 
     public static void SaveConfig()
     {
         ConfigStore.Save(Config);
         OnConfigSaved();
+    }
+
+    /// <summary>构建遵循 ManageThroughProxy 配置的 OAuth 客户端。</summary>
+    public static OAuthService BuildOAuthService()
+    {
+        var up = Config.Proxy.Upstream;
+        return Config.Proxy.ManageThroughProxy
+            ? new OAuthService(up.Host, up.Port, up.Username, up.Password)
+            : new OAuthService();
     }
 
     private static QuotaRefresher BuildRefresher()

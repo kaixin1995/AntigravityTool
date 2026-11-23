@@ -1,8 +1,7 @@
-using System.Collections.ObjectModel;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Core.Common.Config;
+using Core.Proxy.Controller;
 
 namespace AntigravityManager.App.ViewModels;
 
@@ -16,6 +15,27 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private ObservableObject _currentView;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDashboardPage))]
+    [NotifyPropertyChangedFor(nameof(IsAccountsPage))]
+    [NotifyPropertyChangedFor(nameof(IsProxyPage))]
+    [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
+    private string _currentPageKey = "dashboard";
+
+    [ObservableProperty]
+    private bool _isProxyRunning;
+
+    [ObservableProperty]
+    private int _accountCount;
+
+    public bool IsDashboardPage => CurrentPageKey == "dashboard";
+    public bool IsAccountsPage => CurrentPageKey == "accounts";
+    public bool IsProxyPage => CurrentPageKey == "proxy";
+    public bool IsSettingsPage => CurrentPageKey == "settings";
+
+    public bool IsDarkTheme => !string.Equals(AppServices.Config?.Theme, "light", StringComparison.OrdinalIgnoreCase);
+    public string ThemeToggleLabel => IsDarkTheme ? "浅色模式" : "深色模式";
+
     public MainViewModel(
         DashboardViewModel dashboard,
         AccountsViewModel accounts,
@@ -27,49 +47,69 @@ public partial class MainViewModel : ObservableObject
         ProxyVm = proxy;
         Settings = settings;
         _currentView = dashboard;
+
+        Dashboard.NavigateRequested += Navigate;
+        Dashboard.ProxyToggleRequested += () => _ = ProxyVm.ToggleAsync();
+        Dashboard.RemoteQuotaRefreshRequested += async () =>
+        {
+            await Accounts.RefreshAllSilentlyAsync();
+            await Dashboard.RefreshAsync();
+        };
+
+        if (AppServices.Proxy is not null)
+        {
+            IsProxyRunning = AppServices.Proxy.State == ProxyState.Started;
+            AppServices.Proxy.StateChanged += s =>
+                Application.Current?.Dispatcher.BeginInvoke(() => IsProxyRunning = s == ProxyState.Started);
+        }
+
+        Accounts.PropertyChanged += (_, ev) =>
+        {
+            if (ev.PropertyName == nameof(AccountsViewModel.TotalCount))
+                AccountCount = Accounts.TotalCount;
+        };
     }
 
     [RelayCommand]
-    private void Navigate(string page)
+    public void Navigate(string page)
     {
-        CurrentView = page switch
+        var key = page?.ToLowerInvariant() switch
         {
-            "dashboard" => Dashboard,
+            "accounts" => "accounts",
+            "proxy" => "proxy",
+            "settings" => "settings",
+            _ => "dashboard",
+        };
+        CurrentPageKey = key;
+        CurrentView = key switch
+        {
             "accounts" => Accounts,
             "proxy" => ProxyVm,
             "settings" => Settings,
             _ => Dashboard,
         };
 
-        if (CurrentView is DashboardViewModel) Dashboard.RefreshCommand.Execute(null);
-        if (CurrentView is AccountsViewModel) Accounts.RefreshCommand.Execute(null);
-        if (CurrentView is ProxyViewModel) ProxyVm.RefreshCommand.Execute(null);
+        if (CurrentView is DashboardViewModel) _ = Dashboard.RefreshAsync();
+        if (CurrentView is AccountsViewModel) _ = Accounts.RefreshAsync();
+        if (CurrentView is ProxyViewModel) ProxyVm.Refresh();
         if (CurrentView is SettingsViewModel) Settings.ReloadFromConfig();
     }
 
     [RelayCommand]
     private void ToggleTheme()
     {
-        var app = Application.Current;
-        var isDark = app.Resources.MergedDictionaries
-            .Any(d => d.Source?.OriginalString.Contains("Dark.xaml") == true);
-        ApplyTheme(isDark ? "Light" : "Dark");
+        ApplyTheme(IsDarkTheme ? "Light" : "Dark");
     }
 
     public void ApplyTheme(string theme)
     {
-        var app = Application.Current;
-        var dict = app.Resources.MergedDictionaries;
-        var themeDict = dict.FirstOrDefault(d => d.Source?.OriginalString.Contains("Themes/") == true);
-        if (themeDict is not null) dict.Remove(themeDict);
-
-        var uri = new Uri($"Themes/{theme}.xaml", UriKind.Relative);
-        dict.Insert(0, new ResourceDictionary { Source = uri });
-        AppServices.Config.Theme = theme.ToLowerInvariant();
+        var normalized = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase) ? "Light" : "Dark";
+        App.ApplyThemeResource(normalized);
+        AppServices.Config.Theme = normalized.ToLowerInvariant();
         AppServices.SaveConfig();
-    }
 
-    public bool IsDarkTheme =>
-        Application.Current.Resources.MergedDictionaries
-            .Any(d => d.Source?.OriginalString.Contains("Dark.xaml") == true);
+        OnPropertyChanged(nameof(IsDarkTheme));
+        OnPropertyChanged(nameof(ThemeToggleLabel));
+        Settings.SyncThemeFromConfig();
+    }
 }

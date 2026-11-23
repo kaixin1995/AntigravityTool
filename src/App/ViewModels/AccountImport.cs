@@ -28,16 +28,23 @@ public static class AccountImport
             throw new ArgumentException("refresh_token 为空");
 
         var client = OAuthClients.Get(oauthClientKey ?? OAuthClients.PersonalKey);
-        var oauth = new Core.Accounts.OAuth.OAuthService();
+        var oauth = AppServices.BuildOAuthService();
 
-        // 1. 换 access token
-        var form = await oauth.RefreshTokenAsync(refreshToken, client)
-            ?? throw new InvalidOperationException("refresh_token 已失效（invalid_grant 两次确认）");
+        // 1. 换 access token（区分网络故障与 invalid_grant）
+        var refresh = await oauth.RefreshTokenWithStatusAsync(refreshToken, client);
+        if (!refresh.Success || refresh.Token is null)
+        {
+            if (refresh.ConfirmedInvalidGrant)
+                throw new InvalidOperationException("refresh_token 已失效（invalid_grant 两次确认）");
+            throw new InvalidOperationException(
+                $"无法连接 Google OAuth（{refresh.Error ?? "网络错误"}），请检查网络或在「设置」中开启管理面走上游代理");
+        }
+        var form = refresh.Token;
 
         var token = new TokenData
         {
             AccessToken = form.AccessToken,
-            RefreshToken = refreshToken,
+            RefreshToken = string.IsNullOrEmpty(form.RefreshToken) ? refreshToken : form.RefreshToken,
             ExpiresIn = form.ExpiresIn,
             ExpiryTimestamp = Account.NowSec() + form.ExpiresIn,
             TokenType = form.TokenType,
@@ -56,11 +63,11 @@ public static class AccountImport
         account.LastUsed = Account.NowSec();
         AppServices.AccountStore.Save(account);
 
-        // 4. 首次配额刷新（best-effort）
+        // 4. 首次配额刷新（best-effort，含 401 重试与 ProjectId 回写）
         try
         {
-            var outcome = await AppServices.QuotaRefresher.RefreshAsync(account);
-            AppServices.AccountStore.Save(outcome.Account);
+            await AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
         }
         catch (Exception ex)
         {

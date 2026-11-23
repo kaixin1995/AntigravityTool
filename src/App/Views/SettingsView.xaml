@@ -2,106 +2,184 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,22" MaxWidth="860">
+        <StackPanel Margin="30,10,30,34" MaxWidth="920">
 
-            <TextBlock Text="设置" Style="{DynamicResource TextTitle}" Margin="0,0,0,4"/>
-            <TextBlock Text="主题 · 刷新 · 客户端路径 · 数据 · 出站指纹" Style="{DynamicResource TextMuted}" Margin="0,0,0,18"/>
+            <!-- 页面头部 -->
+            <Grid Margin="0,0,0,22">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="系统设置" Style="{DynamicResource TextTitle}"/>
+                    <TextBlock Text="外观主题 · 自动刷新 · 启动行为 · 客户端路径 · 出站指纹"
+                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                </StackPanel>
+                <Button Grid.Column="1" Style="{DynamicResource BtnPrimary}" Content="保存设置"
+                        Command="{Binding SaveCommand}" MinWidth="116" VerticalAlignment="Center"/>
+            </Grid>
 
-            <!-- 主题 -->
+            <!-- 外观主题 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="外观" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,10"/>
-                    <StackPanel Orientation="Horizontal">
-                        <RadioButton Style="{DynamicResource DialogTabs}" GroupName="theme" Content="深色"
+                    <TextBlock Text="外观主题" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                    <TextBlock Text="选择界面的视觉配色方案，切换后立即生效并自动持久化。"
+                               Style="{DynamicResource TextMuted}" Margin="0,0,0,14"/>
+                    <UniformGrid Columns="2" MaxWidth="460" HorizontalAlignment="Left">
+                        <RadioButton GroupName="theme" Margin="0,0,12,0" Cursor="Hand"
                                      IsChecked="{Binding IsDark, Mode=OneWay}"
-                                     Command="{Binding SetThemeCommand}" CommandParameter="dark"/>
-                        <RadioButton Style="{DynamicResource DialogTabs}" GroupName="theme" Content="浅色"
-                                     Command="{Binding SetThemeCommand}" CommandParameter="light"/>
+                                     Command="{Binding SetThemeCommand}" CommandParameter="Dark">
+                            <RadioButton.Template>
+                                <ControlTemplate TargetType="RadioButton">
+                                    <Border x:Name="bd" Background="#0D1017" BorderBrush="{DynamicResource Brush.Border}"
+                                            BorderThickness="1.5" CornerRadius="11" Padding="14,12">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                                <Border Width="28" Height="18" CornerRadius="4" Background="#121620" BorderBrush="#2A3245" BorderThickness="1" Margin="0,0,6,0"/>
+                                                <Border Width="18" Height="18" CornerRadius="4" Background="#7C6CFF"/>
+                                            </StackPanel>
+                                            <TextBlock Text="Obsidian 深色" FontWeight="SemiBold" FontSize="13" Foreground="#F1F5F9"/>
+                                            <TextBlock Text="沉稳护眼 · 默认" FontSize="11" Foreground="#8895AA" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Brush.Primary}"/>
+                                            <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </RadioButton.Template>
+                        </RadioButton>
+
+                        <RadioButton GroupName="theme" Cursor="Hand"
+                                     IsChecked="{Binding IsLight, Mode=OneWay}"
+                                     Command="{Binding SetThemeCommand}" CommandParameter="Light">
+                            <RadioButton.Template>
+                                <ControlTemplate TargetType="RadioButton">
+                                    <Border x:Name="bd" Background="#F8FAFC" BorderBrush="{DynamicResource Brush.Border}"
+                                            BorderThickness="1.5" CornerRadius="11" Padding="14,12">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                                <Border Width="28" Height="18" CornerRadius="4" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" Margin="0,0,6,0"/>
+                                                <Border Width="18" Height="18" CornerRadius="4" Background="#6355E8"/>
+                                            </StackPanel>
+                                            <TextBlock Text="Pearl 浅色" FontWeight="SemiBold" FontSize="13" Foreground="#0F172A"/>
+                                            <TextBlock Text="明亮清爽 · 纸感" FontSize="11" Foreground="#64748B" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Brush.Primary}"/>
+                                            <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </RadioButton.Template>
+                        </RadioButton>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- 双列：配额刷新 + 通用启动 -->
+            <UniformGrid Columns="2" Margin="0,0,0,14">
+                <Border Style="{DynamicResource Card}" Margin="0,0,14,0">
+                    <StackPanel>
+                        <TextBlock Text="配额自动刷新" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="定时在后台刷新所有账号配额"
+                                  IsChecked="{Binding AutoRefreshEnabled}" Margin="0,0,0,14"/>
+                        <StackPanel Orientation="Horizontal" Margin="51,0,0,0">
+                            <TextBlock Text="刷新间隔" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="78" Text="{Binding RefreshIntervalMinutes}"/>
+                            <TextBlock Text="分钟（1 ~ 1440）" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <!-- 自动刷新 -->
-            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
-                <StackPanel>
-                    <TextBlock Text="配额刷新" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,10"/>
-                    <CheckBox Style="{DynamicResource Check}" Content="自动刷新配额"
-                              IsChecked="{Binding AutoRefreshEnabled}" Margin="0,0,0,8"/>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="间隔（分钟）" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBox Style="{DynamicResource Input}" Width="90" Text="{Binding RefreshIntervalMinutes}"/>
+                <Border Style="{DynamicResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="通用与启动" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="开机自启（以管理员计划任务方式启动）"
+                                  IsChecked="{Binding AutoStart}" Margin="0,0,0,11"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="静默启动到系统托盘（不弹出主窗口）"
+                                  IsChecked="{Binding QuietStart}" Margin="0,0,0,11"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="启动时自动开启进程代理"
+                                  IsChecked="{Binding AutoStartProxy}" Margin="0,0,0,11"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="管理面请求（配额与 OAuth）也经由上游 SOCKS5"
+                                  IsChecked="{Binding ManageThroughProxy}"/>
                     </StackPanel>
-                </StackPanel>
-            </Border>
+                </Border>
+            </UniformGrid>
 
-            <!-- 通用 -->
+            <!-- 客户端可执行路径 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="通用" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,10"/>
-                    <CheckBox Style="{DynamicResource Check}" Content="开机自启（写入注册表 Run 键）"
-                              IsChecked="{Binding AutoStart}" Margin="0,0,0,8"/>
-                    <CheckBox Style="{DynamicResource Check}" Content="启动时自动开启进程代理"
-                              IsChecked="{Binding AutoStartProxy}" Margin="0,0,0,8"/>
-                    <CheckBox Style="{DynamicResource Check}" Content="管理面请求（配额/OAuth）也走上游代理"
-                              IsChecked="{Binding ManageThroughProxy}"/>
-                </StackPanel>
-            </Border>
-
-            <!-- 客户端路径 -->
-            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
-                <StackPanel>
-                    <TextBlock Text="客户端路径（切号目标探测增强）" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,10"/>
-                    <TextBlock Text="留空时自动使用 %APPDATA% 标准位置探测。" Style="{DynamicResource TextMuted}" Margin="0,0,0,10"/>
+                    <TextBlock Text="客户端路径（便携版或自定义安装目录增强）" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                    <TextBlock Text="留空时自动探测 %APPDATA% 标准位置；指定可执行文件可优先定位便携版 state.vscdb 与 storage.json。"
+                               Style="{DynamicResource TextMuted}" Margin="0,0,0,14"/>
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="120"/>
+                            <ColumnDefinition Width="128"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="40"/>
-                            <RowDefinition Height="40"/>
+                            <RowDefinition Height="44"/>
+                            <RowDefinition Height="44"/>
+                            <RowDefinition Height="44"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="IDE 主程序" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                        <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource Input}" Margin="0,0,8,0"
-                                 Text="{Binding IdeExecutable}"/>
-                        <Button Grid.Row="0" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…"
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Antigravity IDE" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource InputMono}" Margin="0,0,8,0" VerticalAlignment="Center"
+                                 Text="{Binding IdeExecutable, UpdateSourceTrigger=PropertyChanged}" Tag="可选：选择 Antigravity IDE .exe"/>
+                        <Button Grid.Row="0" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…" VerticalAlignment="Center"
                                 Command="{Binding BrowseIdeCommand}"/>
+
                         <TextBlock Grid.Row="1" Grid.Column="0" Text="agy CLI" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                        <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource Input}" Margin="0,0,8,0"
-                                 Text="{Binding CliExecutable}"/>
-                        <Button Grid.Row="1" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…"
+                        <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource InputMono}" Margin="0,0,8,0" VerticalAlignment="Center"
+                                 Text="{Binding CliExecutable, UpdateSourceTrigger=PropertyChanged}" Tag="可选：选择 agy.exe"/>
+                        <Button Grid.Row="1" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…" VerticalAlignment="Center"
                                 Command="{Binding BrowseCliCommand}"/>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="经典款 Antigravity" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource InputMono}" Margin="0,0,8,0" VerticalAlignment="Center"
+                                 Text="{Binding ClassicExecutable, UpdateSourceTrigger=PropertyChanged}" Tag="可选：选择经典款 .exe"/>
+                        <Button Grid.Row="2" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…" VerticalAlignment="Center"
+                                Command="{Binding BrowseClassicCommand}"/>
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- 出站指纹 -->
+            <!-- 出站 UA 指纹 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="出站 User-Agent 指纹" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,6"/>
-                    <TextBlock Text="红线：版本与 cl= 必须成对同源，错配会被上游风控判为非正版。留空使用内置基线。"
-                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                    <TextBox Style="{DynamicResource Input}"
-                             Text="{Binding UserAgentOverride, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="出站 User-Agent 指纹覆写" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                    <TextBlock Text="版本与 cl= 必须成对同源，留空则使用下方内置基线。"
+                               Style="{DynamicResource TextMuted}" Margin="0,0,0,10"/>
+                    <TextBox Style="{DynamicResource InputMono}"
+                             Text="{Binding UserAgentOverride, UpdateSourceTrigger=PropertyChanged}"
+                             Tag="留空使用内置基线 UA"/>
+                    <Border Style="{DynamicResource CardInset}" Margin="0,10,0,0" Padding="12,8">
+                        <TextBlock Style="{DynamicResource TextMuted}" FontFamily="{StaticResource Font.Mono}" FontSize="11.5" TextWrapping="Wrap">
+                            <Run Text="内置基线："/>
+                            <Run Text="{Binding BaselineUserAgent, Mode=OneWay}" Foreground="{DynamicResource Brush.ContentSub}"/>
+                        </TextBlock>
+                    </Border>
                 </StackPanel>
             </Border>
 
-            <!-- 数据 -->
-            <Border Style="{DynamicResource Card}" Margin="0,0,0,20">
-                <StackPanel>
-                    <TextBlock Text="数据" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,0,0,10"/>
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" Style="{DynamicResource BtnSecondary}" Content="打开目录"
-                                Command="{Binding OpenDataFolderCommand}"/>
-                        <TextBlock Text="{Binding DataDirectory}" Style="{DynamicResource TextMuted}"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                    </DockPanel>
-                </StackPanel>
+            <!-- 数据目录 -->
+            <Border Style="{DynamicResource Card}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{DynamicResource BtnSecondary}" Content="打开数据目录"
+                            Command="{Binding OpenDataFolderCommand}" VerticalAlignment="Center"/>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="本地数据存储目录" Style="{DynamicResource TextSection}"/>
+                        <TextBlock Text="{Binding DataDirectory}" FontFamily="{StaticResource Font.Mono}"
+                                   Style="{DynamicResource TextMuted}" Margin="0,4,16,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </DockPanel>
             </Border>
-
-            <Button Style="{DynamicResource BtnPrimary}" Content="保存设置" Command="{Binding SaveCommand}"
-                    HorizontalAlignment="Left" MinWidth="120"/>
 
         </StackPanel>
     </ScrollViewer>
