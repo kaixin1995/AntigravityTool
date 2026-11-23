@@ -153,7 +153,8 @@ public class QuotaRefresher
         var req = new HttpRequestMessage(method, url);
         if (accessToken is not null)
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
-        req.Headers.UserAgent.ParseAdd(HubFingerprint.Current());
+        // antigravity/hub/2.33.0 包含双斜杠，必须用 TryAddWithoutValidation 绕过 .NET RFC ProductInfo 严格校验
+        req.Headers.TryAddWithoutValidation("User-Agent", HubFingerprint.Current());
         return req;
     }
 
@@ -495,19 +496,32 @@ public class QuotaRefresher
 
     private static QuotaGroup? MatchGroupForModel(List<QuotaGroup> groups, string modelName)
     {
-        bool isClaudeOrGpt = modelName.StartsWith("claude") || modelName.StartsWith("gpt");
-        bool isGemini = modelName.StartsWith("gemini");
+        bool isArgon = modelName.Contains("argon", StringComparison.OrdinalIgnoreCase)
+            || modelName.Contains("neon", StringComparison.OrdinalIgnoreCase);
+        bool isClaudeOrGpt = !isArgon && (modelName.StartsWith("claude") || modelName.StartsWith("gpt"));
+        bool isGemini = !isArgon && modelName.StartsWith("gemini");
 
         foreach (var g in groups)
         {
-            var gname = g.DisplayName;
-            if (string.IsNullOrEmpty(gname)) continue;
+            var gname = g.DisplayName ?? "";
+            bool groupArgon = gname.Contains("argon", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("neon", StringComparison.OrdinalIgnoreCase)
+                || g.Buckets.Any(b => b.BucketId.Contains("argon", StringComparison.OrdinalIgnoreCase));
+            if (isArgon)
+            {
+                if (groupArgon) return g;
+                continue;
+            }
+            if (groupArgon) continue;
+
             bool groupThirdParty = gname.Contains("claude", StringComparison.OrdinalIgnoreCase)
                 || gname.Contains("gpt", StringComparison.OrdinalIgnoreCase)
-                || gname.Contains("3p", StringComparison.OrdinalIgnoreCase);
+                || gname.Contains("3p", StringComparison.OrdinalIgnoreCase)
+                || g.Buckets.Any(b => b.BucketId.Contains("3p", StringComparison.OrdinalIgnoreCase));
 
             if (isClaudeOrGpt && groupThirdParty) return g;
-            if (isGemini && !groupThirdParty && gname.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+            if (isGemini && !groupThirdParty && (gname.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+                || g.Buckets.Any(b => b.BucketId.Contains("gemini", StringComparison.OrdinalIgnoreCase))))
                 return g;
         }
         return null;
@@ -518,10 +532,12 @@ public class QuotaRefresher
         var bucket5h = group.Buckets.FirstOrDefault(b =>
             b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase)
             || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase)
-            || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase));
+            || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("hour", StringComparison.OrdinalIgnoreCase));
         var bucketWeekly = group.Buckets.FirstOrDefault(b =>
             b.Window.Contains("week", StringComparison.OrdinalIgnoreCase)
             || b.BucketId.Contains("week", StringComparison.OrdinalIgnoreCase)
+            || b.Window.Contains("7d", StringComparison.OrdinalIgnoreCase)
             || b.BucketId.Contains("7d", StringComparison.OrdinalIgnoreCase));
 
         return (bucket5h, bucketWeekly) switch

@@ -541,4 +541,16 @@ public class OutboundProxyTests
         Assert.Null(badEmail);
         Assert.Null(badName);
     }
+
+    [Fact]
+    public void HubFingerprint_BaselineUserAgent_AcceptedWithoutValidation()
+    {
+        var ua = Core.Accounts.GoogleApi.HubFingerprint.Baseline();
+        Assert.True(Core.Accounts.GoogleApi.HubFingerprint.IsValidPair(ua));
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist");
+        // ParseAdd 会因双斜杠抛 FormatException；TryAddWithoutValidation 必须能完整写入原始 UA
+        Assert.True(req.Headers.TryAddWithoutValidation("User-Agent", ua));
+        Assert.Equal(ua, string.Join(" ", req.Headers.GetValues("User-Agent")));
+    }
 }

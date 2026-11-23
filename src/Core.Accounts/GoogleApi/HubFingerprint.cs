@@ -467,7 +467,7 @@ public static class GoogleApiClientFactory
             linkedCts.CancelAfter(TimeSpan.FromSeconds(8));
 
             using var req = new HttpRequestMessage(HttpMethod.Head, GoogleOAuthProbeUri);
-            req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
+            req.Headers.TryAddWithoutValidation("User-Agent", HubFingerprint.NativeOauthUserAgent);
             using var res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token);
             sw.Stop();
 

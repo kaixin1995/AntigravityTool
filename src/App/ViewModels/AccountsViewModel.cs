@@ -89,14 +89,14 @@ public partial class AccountRowVm : ObservableObject
         }
     }
 
-    // Gemini / Claude 双桶
+    // Gemini / Claude 双桶（优先取 retrieveUserQuotaSummary 分组双桶；若该分组缺桶但模型目录有数据则回退模型级配额）
     public (QuotaBucket? Weekly, QuotaBucket? FiveHour) GeminiBuckets => GetBuckets("gemini");
     public (QuotaBucket? Weekly, QuotaBucket? FiveHour) ClaudeBuckets => GetBuckets("claude");
 
-    public int GeminiWeeklyPct => GeminiBuckets.Weekly?.Percentage ?? -1;
-    public int Gemini5hPct => GeminiBuckets.FiveHour?.Percentage ?? -1;
-    public int ClaudeWeeklyPct => ClaudeBuckets.Weekly?.Percentage ?? -1;
-    public int Claude5hPct => ClaudeBuckets.FiveHour?.Percentage ?? -1;
+    public int GeminiWeeklyPct => GeminiBuckets.Weekly?.Percentage ?? FallbackModelPct(isClaude: false);
+    public int Gemini5hPct => GeminiBuckets.FiveHour?.Percentage ?? FallbackModelPct(isClaude: false);
+    public int ClaudeWeeklyPct => ClaudeBuckets.Weekly?.Percentage ?? FallbackModelPct(isClaude: true);
+    public int Claude5hPct => ClaudeBuckets.FiveHour?.Percentage ?? FallbackModelPct(isClaude: true);
 
     public int GeminiWeeklyBar => Math.Max(0, GeminiWeeklyPct);
     public int Gemini5hBar => Math.Max(0, Gemini5hPct);
@@ -150,22 +150,50 @@ public partial class AccountRowVm : ObservableObject
         return $"{rel}（{local:MM-dd HH:mm}）";
     }
 
+    private int FallbackModelPct(bool isClaude)
+    {
+        var matched = Model.Models.Where(m =>
+            isClaude
+                ? (m.Name.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
+                   || m.Name.StartsWith("gpt", StringComparison.OrdinalIgnoreCase))
+                : m.Name.StartsWith("gemini", StringComparison.OrdinalIgnoreCase)).ToList();
+        return matched.Count == 0 ? -1 : matched.Min(m => m.Percentage);
+    }
+
     private (QuotaBucket?, QuotaBucket?) GetBuckets(string kind)
     {
+        bool wantThirdParty = kind == "claude";
         var group = Model.QuotaGroups.FirstOrDefault(g =>
-            g.DisplayName.Contains(kind, StringComparison.OrdinalIgnoreCase)
-            || (kind == "claude" && (g.DisplayName.Contains("claude", StringComparison.OrdinalIgnoreCase)
-                                     || g.DisplayName.Contains("gpt", StringComparison.OrdinalIgnoreCase)
-                                     || g.DisplayName.Contains("3p", StringComparison.OrdinalIgnoreCase))));
+        {
+            var gname = g.DisplayName ?? "";
+            bool isArgon = gname.Contains("argon", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("neon", StringComparison.OrdinalIgnoreCase)
+                || g.Buckets.Any(b => b.BucketId.Contains("argon", StringComparison.OrdinalIgnoreCase));
+            if (isArgon) return false;
+
+            bool isThirdParty = gname.Contains("claude", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("gpt", StringComparison.OrdinalIgnoreCase)
+                || gname.Contains("3p", StringComparison.OrdinalIgnoreCase)
+                || g.Buckets.Any(b => b.BucketId.Contains("3p", StringComparison.OrdinalIgnoreCase));
+
+            return wantThirdParty
+                ? isThirdParty
+                : !isThirdParty && (gname.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+                    || g.Buckets.Any(b => b.BucketId.Contains("gemini", StringComparison.OrdinalIgnoreCase)));
+        });
         if (group is null) return (null, null);
         var weekly = group.Buckets.FirstOrDefault(b =>
             b.Window.Contains("week", StringComparison.OrdinalIgnoreCase)
             || b.BucketId.Contains("week", StringComparison.OrdinalIgnoreCase)
+            || b.Window.Contains("7d", StringComparison.OrdinalIgnoreCase)
             || b.BucketId.Contains("7d", StringComparison.OrdinalIgnoreCase));
         var fiveH = group.Buckets.FirstOrDefault(b =>
             b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase)
             || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase)
-            || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase));
+            || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase)
+            || b.BucketId.Contains("hour", StringComparison.OrdinalIgnoreCase));
+        if (weekly is null && fiveH is null && group.Buckets.Count > 0)
+            return (group.Buckets[0], group.Buckets[0]);
         return (weekly, fiveH);
     }
 }

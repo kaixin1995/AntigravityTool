@@ -208,7 +208,7 @@ public class OAuthService
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, UserInfoEndpoint);
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
-            req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
+            req.Headers.TryAddWithoutValidation("User-Agent", HubFingerprint.NativeOauthUserAgent);
             using var res = await Client.SendAsync(req);
             if (!res.IsSuccessStatusCode) return (null, null);
             using var json = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
@@ -263,7 +263,7 @@ public class OAuthService
         {
             using var content = new FormUrlEncodedContent(form);
             using var req = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint) { Content = content };
-            req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
+            req.Headers.TryAddWithoutValidation("User-Agent", HubFingerprint.NativeOauthUserAgent);
             using var res = await Client.SendAsync(req);
             var body = await res.Content.ReadAsStringAsync();
             return ParseResult((int)res.StatusCode, body);

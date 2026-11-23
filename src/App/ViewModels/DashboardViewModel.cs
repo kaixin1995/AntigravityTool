@@ -255,27 +255,15 @@ public partial class DashboardViewModel : ObservableObject
         bool hasData = false;
         foreach (var (a, w) in tiered)
         {
-            var group = a.QuotaGroups.FirstOrDefault(g =>
-                isClaude
-                    ? g.DisplayName.Contains("claude", StringComparison.OrdinalIgnoreCase)
-                      || g.DisplayName.Contains("gpt", StringComparison.OrdinalIgnoreCase)
-                      || g.DisplayName.Contains("3p", StringComparison.OrdinalIgnoreCase)
-                    : g.DisplayName.Contains("gemini", StringComparison.OrdinalIgnoreCase));
-            if (group is null) continue;
-            var weekly = group.Buckets.FirstOrDefault(b =>
-                b.Window.Contains("week", StringComparison.OrdinalIgnoreCase)
-                || b.BucketId.Contains("week", StringComparison.OrdinalIgnoreCase)
-                || b.BucketId.Contains("7d", StringComparison.OrdinalIgnoreCase));
-            var fiveH = group.Buckets.FirstOrDefault(b =>
-                b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase)
-                || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase)
-                || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase));
-            if (weekly is null && fiveH is null) continue;
+            var row = new AccountRowVm(a);
+            int wVal = isClaude ? row.ClaudeWeeklyPct : row.GeminiWeeklyPct;
+            int fVal = isClaude ? row.Claude5hPct : row.Gemini5hPct;
+            if (wVal < 0 && fVal < 0) continue;
             hasData = true;
 
             // 木桶约束
-            double wPct = weekly?.Percentage ?? 100;
-            double fPct = fiveH?.Percentage ?? 100;
+            double wPct = wVal >= 0 ? wVal : fVal;
+            double fPct = fVal >= 0 ? fVal : wVal;
             if (wPct <= 0.5) fPct = 0;          // 周见底 → 熔断
             if (fPct > wPct) fPct = wPct;       // 5H 受周硬顶压制
 
