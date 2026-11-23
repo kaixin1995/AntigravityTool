@@ -25,8 +25,13 @@
                     <TextBlock Text="外观主题" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
                     <TextBlock Text="选择界面的视觉配色方案，切换后立即生效并自动持久化。"
                                Style="{DynamicResource TextMuted}" Margin="0,0,0,14"/>
-                    <UniformGrid Columns="2" MaxWidth="460" HorizontalAlignment="Left">
-                        <RadioButton GroupName="theme" Margin="0,0,12,0" Cursor="Hand"
+                    <Grid Width="448" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <RadioButton Grid.Column="0" GroupName="theme" Cursor="Hand"
                                      IsChecked="{Binding IsDark, Mode=OneWay}"
                                      Command="{Binding SetThemeCommand}" CommandParameter="Dark">
                             <RadioButton.Template>
@@ -52,7 +57,7 @@
                             </RadioButton.Template>
                         </RadioButton>
 
-                        <RadioButton GroupName="theme" Cursor="Hand"
+                        <RadioButton Grid.Column="2" GroupName="theme" Cursor="Hand"
                                      IsChecked="{Binding IsLight, Mode=OneWay}"
                                      Command="{Binding SetThemeCommand}" CommandParameter="Light">
                             <RadioButton.Template>
@@ -77,19 +82,36 @@
                                 </ControlTemplate>
                             </RadioButton.Template>
                         </RadioButton>
-                    </UniformGrid>
+                    </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- 双列：配额刷新 + 通用启动 -->
-            <UniformGrid Columns="2" Margin="0,0,0,14">
-                <Border Style="{DynamicResource Card}" Margin="0,0,14,0">
+            <!-- 双列：配额刷新 + 通用启动（严格等宽 2 列） -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Style="{DynamicResource Card}">
                     <StackPanel>
                         <TextBlock Text="配额自动刷新" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
                         <TextBlock Text="开启后软件启动若配额过期会自动补刷，之后按设定间隔后台静默刷新。"
                                    Style="{DynamicResource TextMuted}" FontSize="11.5" Margin="0,0,0,12" TextWrapping="Wrap"/>
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="定时在后台自动刷新所有账号配额"
-                                  IsChecked="{Binding AutoRefreshEnabled}" Margin="0,0,0,14"/>
+                                  IsChecked="{Binding AutoRefreshEnabled}" Margin="0,0,0,12"/>
+                        <WrapPanel Margin="51,0,0,10">
+                            <Button Style="{DynamicResource BtnCompact}" Content="3 分钟" Padding="8,4" FontSize="11.5" Margin="0,0,6,4"
+                                    Command="{Binding SetRefreshIntervalPresetCommand}" CommandParameter="3"/>
+                            <Button Style="{DynamicResource BtnCompact}" Content="5 分钟" Padding="8,4" FontSize="11.5" Margin="0,0,6,4"
+                                    Command="{Binding SetRefreshIntervalPresetCommand}" CommandParameter="5"/>
+                            <Button Style="{DynamicResource BtnCompact}" Content="10 分钟" Padding="8,4" FontSize="11.5" Margin="0,0,6,4"
+                                    Command="{Binding SetRefreshIntervalPresetCommand}" CommandParameter="10"/>
+                            <Button Style="{DynamicResource BtnCompact}" Content="15 分钟" Padding="8,4" FontSize="11.5" Margin="0,0,6,4"
+                                    Command="{Binding SetRefreshIntervalPresetCommand}" CommandParameter="15"/>
+                            <Button Style="{DynamicResource BtnCompact}" Content="30 分钟" Padding="8,4" FontSize="11.5" Margin="0,0,0,4"
+                                    Command="{Binding SetRefreshIntervalPresetCommand}" CommandParameter="30"/>
+                        </WrapPanel>
                         <Grid Margin="51,0,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="74"/>
@@ -117,7 +139,7 @@
                     </StackPanel>
                 </Border>
 
-                <Border Style="{DynamicResource Card}">
+                <Border Grid.Column="2" Style="{DynamicResource Card}">
                     <StackPanel>
                         <TextBlock Text="通用与启动" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="开机自启（以管理员计划任务方式启动）"
@@ -147,7 +169,7 @@
                                    FontSize="11.5" Margin="0,7,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-            </UniformGrid>
+            </Grid>
 
             <!-- 客户端可执行路径 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">

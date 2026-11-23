@@ -15,36 +15,34 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
         <!-- 标题 + 操作栏 -->
-        <Grid Grid.Row="0" Margin="0,0,0,18">
+        <Grid Grid.Row="0" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" Margin="0,0,14,0">
+            <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="账号管理" Style="{DynamicResource TextTitle}"/>
-                    <Border Style="{DynamicResource BadgeInfo}" Margin="12,2,0,0">
+                    <Border Style="{DynamicResource BadgeInfo}" Margin="12,2,0,0" VerticalAlignment="Center">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}">
                             <Run Text="{Binding TotalCount, Mode=OneWay}"/>
                             <Run Text=" 个账号"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,0">
+                    <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,0" VerticalAlignment="Center">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
                             <Run Text="可用 "/>
                             <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
                         </TextBlock>
                     </Border>
                 </StackPanel>
-                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"
-                           ToolTip="{Binding AutoRefreshStatusText}">
-                    <Run Text="双桶配额监控与一键全端切号（自动闭启已打开客户端，跳过未安装项）  ·  "/>
-                    <Run Text="{Binding AutoRefreshStatusText, Mode=OneWay}" Foreground="{DynamicResource Brush.ContentSub}"/>
-                </TextBlock>
+                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
+                           Text="双桶配额监控与一键全端切号（自动闭启运行中程序，跳过未安装客户端）"/>
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -54,13 +52,54 @@
                         Click="OnImportTokens"/>
                 <Button Style="{DynamicResource BtnSecondary}" Content="导出备份" Margin="0,0,8,0"
                         Command="{Binding ExportAccountsCommand}"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="全量刷新"
+                <Button Style="{DynamicResource BtnSecondary}" Content="刷新全部"
+                        ToolTip="批量刷新所有启用账号的远端额度（单账号刷新请点下方对应卡片的「刷新额度」）"
                         Command="{Binding RefreshAllCommand}"/>
             </StackPanel>
         </Grid>
 
+        <!-- 自动刷新频率快捷控制条 -->
+        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="14,7" Margin="0,0,0,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Primary}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding AutoRefreshStatusText}" Style="{DynamicResource TextMuted}"
+                               Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11.5"
+                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
+                            BorderThickness="1" CornerRadius="8" Padding="2">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="关闭" Padding="9,4" FontSize="11.5"
+                                         IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=0, Mode=OneWay}"
+                                         Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="0"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="3 分钟" Padding="9,4" FontSize="11.5"
+                                         IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=3, Mode=OneWay}"
+                                         Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="3"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="5 分钟" Padding="9,4" FontSize="11.5"
+                                         IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=5, Mode=OneWay}"
+                                         Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="5"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="10 分钟" Padding="9,4" FontSize="11.5"
+                                         IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=10, Mode=OneWay}"
+                                         Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="10"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="30 分钟" Padding="9,4" FontSize="11.5"
+                                         IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=30, Mode=OneWay}"
+                                         Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="30"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <!-- 分段筛选 + 搜索框 -->
-        <Grid Grid.Row="1" Margin="0,0,0,16">
+        <Grid Grid.Row="2" Margin="0,0,0,14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -102,7 +141,7 @@
         </Grid>
 
         <!-- 账号卡片列表 -->
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
             <StackPanel>
                 <!-- 空状态（无任何账号） -->
                 <Border Style="{DynamicResource Card}" Padding="40,52"
@@ -197,6 +236,12 @@
                                                 <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding Status}"
                                                            Foreground="{DynamicResource Brush.ContentMuted}"/>
                                             </Border>
+                                            <Border Style="{DynamicResource BadgeInfo}" Margin="6,0,0,0"
+                                                    ToolTip="本机当前正在使用此账号"
+                                                    Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}">
+                                                <TextBlock Style="{DynamicResource BadgeText}" Text="当前使用"
+                                                           Foreground="{DynamicResource Brush.Primary}"/>
+                                            </Border>
                                         </StackPanel>
 
                                         <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
@@ -270,8 +315,8 @@
                                                    ToolTip="{Binding Claude5hTip}"/>
                                     </Grid>
 
-                                    <!-- 右侧：操作按钮分组 -->
-                                    <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                    <!-- 右侧：固定最小宽度保证所有行配额条垂直严格对齐 -->
+                                    <StackPanel Grid.Column="3" VerticalAlignment="Center" MinWidth="226">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                             <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切换账号" MinWidth="104"
                                                     ToolTip="一键同步所有本机已安装的 Antigravity 客户端；运行中的程序会先关闭再重新打开，未打开的不自动拉起"
@@ -279,20 +324,21 @@
                                                     CommandParameter="{Binding}"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
-                                            <Button Style="{DynamicResource BtnGhost}" Content="刷新" FontSize="11.5" Padding="7,3"
+                                            <Button Style="{DynamicResource BtnGhost}" Content="刷新额度" FontSize="11.5" Padding="6,3"
+                                                    ToolTip="单独刷新此账号的最新配额"
                                                     Command="{Binding DataContext.RefreshQuotaCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnGhost}" Content="详情" FontSize="11.5" Padding="7,3"
+                                            <Button Style="{DynamicResource BtnGhost}" Content="详情" FontSize="11.5" Padding="6,3"
                                                     ToolTip="编辑备注、优先级、模型配额与设备指纹"
                                                     Click="OnEditAccountDetail" Tag="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnGhost}" Content="复制" FontSize="11.5" Padding="7,3"
+                                            <Button Style="{DynamicResource BtnGhost}" Content="复制" FontSize="11.5" Padding="6,3"
                                                     ToolTip="复制邮箱"
                                                     Command="{Binding DataContext.CopyEmailCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnGhost}" Content="{Binding ToggleDisableLabel}" FontSize="11.5" Padding="7,3"
+                                            <Button Style="{DynamicResource BtnGhost}" Content="{Binding ToggleDisableLabel}" FontSize="11.5" Padding="6,3"
                                                     Command="{Binding DataContext.ToggleDisableCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" FontSize="11.5" Padding="7,3"
+                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" FontSize="11.5" Padding="6,3"
                                                     Foreground="{DynamicResource Brush.Error}"
                                                     Command="{Binding DataContext.DeleteCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"/>
@@ -307,7 +353,7 @@
         </ScrollViewer>
 
         <!-- 忙碌遮罩 -->
-        <Border Grid.Row="2" Background="{DynamicResource Brush.Overlay}" CornerRadius="14"
+        <Border Grid.Row="3" Background="{DynamicResource Brush.Overlay}" CornerRadius="14"
                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
             <Border Style="{DynamicResource Card}" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="28,22">
                 <StackPanel HorizontalAlignment="Center">

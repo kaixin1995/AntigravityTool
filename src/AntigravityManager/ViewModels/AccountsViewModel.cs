@@ -12,8 +12,13 @@ namespace AntigravityManager.App.ViewModels;
 public partial class AccountRowVm : ObservableObject
 {
     public Account Model { get; }
+    public bool IsCurrentAccount { get; }
 
-    public AccountRowVm(Account model) => Model = model;
+    public AccountRowVm(Account model, bool isCurrentAccount = false)
+    {
+        Model = model;
+        IsCurrentAccount = isCurrentAccount;
+    }
 
     public string Id => Model.Id;
     public string Email => Model.Email;
@@ -221,6 +226,9 @@ public partial class AccountsViewModel : ObservableObject
     private string _autoRefreshStatusText = "自动刷新：准备中";
 
     [ObservableProperty]
+    private string _autoRefreshPresetKey = "5";
+
+    [ObservableProperty]
     private AccountRowVm? _selectedAccount;
 
     public event Action<string>? Toast;
@@ -271,6 +279,47 @@ public partial class AccountsViewModel : ObservableObject
     [RelayCommand]
     private void SetFilter(string filter) => StatusFilter = filter;
 
+    public void SyncAutoRefreshPresetFromConfig()
+    {
+        if (AppServices.Config is null) return;
+        var cfg = AppServices.Config.AutoRefresh;
+        if (!cfg.Enabled)
+        {
+            AutoRefreshPresetKey = "0";
+            return;
+        }
+        AutoRefreshPresetKey = cfg.IntervalMinutes switch
+        {
+            3 => "3",
+            5 => "5",
+            10 => "10",
+            30 => "30",
+            _ => "custom",
+        };
+    }
+
+    [RelayCommand]
+    public void SetAutoRefreshInterval(string minutesText)
+    {
+        if (AppServices.Config is null) return;
+        if (!int.TryParse(minutesText, out var minutes)) return;
+        if (minutes <= 0)
+        {
+            AppServices.Config.AutoRefresh.Enabled = false;
+            AppServices.SaveConfig();
+            SyncAutoRefreshPresetFromConfig();
+            Toast?.Invoke("已关闭后台自动刷新额度");
+            return;
+        }
+
+        minutes = Math.Clamp(minutes, 1, 1440);
+        AppServices.Config.AutoRefresh.Enabled = true;
+        AppServices.Config.AutoRefresh.IntervalMinutes = minutes;
+        AppServices.SaveConfig();
+        SyncAutoRefreshPresetFromConfig();
+        Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
+    }
+
     [RelayCommand]
     public async Task RefreshAsync()
     {
@@ -278,7 +327,16 @@ public partial class AccountsViewModel : ObservableObject
         try
         {
             var accounts = await Task.Run(() => AppServices.AccountStore.ListAll());
-            Accounts = new ObservableCollection<AccountRowVm>(accounts.Select(a => new AccountRowVm(a)));
+            var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (AppServices.SwitchService is not null)
+            {
+                var (classic, ide, agy) = await AppServices.SwitchService.DetectActiveAccountsAsync();
+                if (!string.IsNullOrEmpty(classic)) activeIds.Add(classic);
+                if (!string.IsNullOrEmpty(ide)) activeIds.Add(ide);
+                if (!string.IsNullOrEmpty(agy)) activeIds.Add(agy);
+            }
+            Accounts = new ObservableCollection<AccountRowVm>(accounts.Select(a => new AccountRowVm(a, activeIds.Contains(a.Id))));
+            SyncAutoRefreshPresetFromConfig();
             OnPropertyChanged(nameof(TotalCount));
             OnPropertyChanged(nameof(HealthyCount));
             OnPropertyChanged(nameof(AbnormalCount));

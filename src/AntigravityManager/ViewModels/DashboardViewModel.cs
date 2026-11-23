@@ -44,6 +44,14 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _ideActive;
     [ObservableProperty] private bool _agyActive;
     [ObservableProperty] private bool _classicActive;
+    [ObservableProperty] private Account? _classicAccount;
+    [ObservableProperty] private Account? _ideAccount;
+    [ObservableProperty] private Account? _agyAccount;
+    [ObservableProperty] private bool _hasCurrentAccount;
+    [ObservableProperty] private string _currentAccountRefreshTooltip = "立即刷新当前登录客户端账号的最新配额";
+
+    // 自动刷新快捷档位（"0"关闭 | "3" | "5" | "10" | "30" | "custom"）
+    [ObservableProperty] private string _autoRefreshPresetKey = "5";
 
     // 三端安装状态（未安装时卡片显示“未安装”，快速启动按钮置灰不可点）
     [ObservableProperty] private bool _isClassicInstalled;
@@ -76,6 +84,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public event Action? ProxyToggleRequested;
     public event Func<Task<(int Ok, int Fail)>>? RemoteQuotaRefreshRequested;
     public event Func<SwitchTarget, string?, Task>? LaunchClientRequested;
+    public event Action? AccountQuotaUpdated;
 
     public DashboardViewModel()
     {
@@ -188,26 +197,37 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
 
             var map = accounts.ToDictionary(a => a.Id, a => a);
 
-            ClassicActive = IsClassicInstalled && classic is not null && map.ContainsKey(classic);
-            IdeActive = IsIdeInstalled && ide is not null && map.ContainsKey(ide);
-            AgyActive = IsAgyInstalled && agy is not null && map.ContainsKey(agy);
+            ClassicAccount = IsClassicInstalled && classic is not null && map.TryGetValue(classic, out var cAcc) ? cAcc : null;
+            IdeAccount = IsIdeInstalled && ide is not null && map.TryGetValue(ide, out var iAcc) ? iAcc : null;
+            AgyAccount = IsAgyInstalled && agy is not null && map.TryGetValue(agy, out var gAcc) ? gAcc : null;
+
+            ClassicActive = ClassicAccount is not null;
+            IdeActive = IdeAccount is not null;
+            AgyActive = AgyAccount is not null;
+
+            var primaryCurrent = ClassicAccount ?? IdeAccount ?? AgyAccount;
+            HasCurrentAccount = primaryCurrent is not null;
+            CurrentAccountRefreshTooltip = primaryCurrent is not null
+                ? $"仅刷新当前登录账号（{primaryCurrent.DisplayName}）的最新配额"
+                : "尚未识别到当前登录客户端账号，请先切换账号或点击「刷新全部账号」";
 
             ClassicAccountText = !IsClassicInstalled
                 ? "未安装"
-                : (classic is not null && map.TryGetValue(classic, out var c) ? $"{c.DisplayName}（{c.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+                : (ClassicAccount is not null ? $"{ClassicAccount.DisplayName}（{ClassicAccount.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
             IdeAccountText = !IsIdeInstalled
                 ? "未安装"
-                : (ide is not null && map.TryGetValue(ide, out var i) ? $"{i.DisplayName}（{i.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+                : (IdeAccount is not null ? $"{IdeAccount.DisplayName}（{IdeAccount.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
             AgyAccountText = !IsAgyInstalled
                 ? "未安装"
-                : (agy is not null && map.TryGetValue(agy, out var g) ? $"{g.DisplayName}（{g.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+                : (AgyAccount is not null ? $"{AgyAccount.DisplayName}（{AgyAccount.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
 
-            ClassicQuotaText = IsClassicInstalled && classic is not null && map.TryGetValue(classic, out var cq) ? FormatAccountQuotaSnapshot(cq) : "";
-            IdeQuotaText = IsIdeInstalled && ide is not null && map.TryGetValue(ide, out var iq) ? FormatAccountQuotaSnapshot(iq) : "";
-            AgyQuotaText = IsAgyInstalled && agy is not null && map.TryGetValue(agy, out var gq) ? FormatAccountQuotaSnapshot(gq) : "";
+            ClassicQuotaText = ClassicAccount is not null ? FormatAccountQuotaSnapshot(ClassicAccount) : "";
+            IdeQuotaText = IdeAccount is not null ? FormatAccountQuotaSnapshot(IdeAccount) : "";
+            AgyQuotaText = AgyAccount is not null ? FormatAccountQuotaSnapshot(AgyAccount) : "";
 
-            // 代理摘要与本程序自身出站出口
+            // 代理摘要、自身出站出口与自动刷新档位
             RefreshProxySummary();
+            SyncAutoRefreshPresetFromConfig();
             UpdateProxyState(AppServices.Proxy.State);
             ProxyHealthText = AppServices.Proxy.HealthMessage;
         }
@@ -224,6 +244,127 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         UpstreamSummary = $"SOCKS5  {up.Host}:{up.Port}";
         var selfDesc = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute();
         SelfRouteSummary = $"本程序：{selfDesc.ShortLabel}";
+    }
+
+    public void SyncAutoRefreshPresetFromConfig()
+    {
+        if (AppServices.Config is null) return;
+        var cfg = AppServices.Config.AutoRefresh;
+        if (!cfg.Enabled)
+        {
+            AutoRefreshPresetKey = "0";
+            return;
+        }
+        AutoRefreshPresetKey = cfg.IntervalMinutes switch
+        {
+            3 => "3",
+            5 => "5",
+            10 => "10",
+            30 => "30",
+            _ => "custom",
+        };
+    }
+
+    [RelayCommand]
+    public void SetAutoRefreshInterval(string minutesText)
+    {
+        if (AppServices.Config is null) return;
+        if (!int.TryParse(minutesText, out var minutes)) return;
+        if (minutes <= 0)
+        {
+            AppServices.Config.AutoRefresh.Enabled = false;
+            AppServices.SaveConfig();
+            SyncAutoRefreshPresetFromConfig();
+            Toast?.Invoke("已关闭后台自动刷新额度");
+            return;
+        }
+
+        minutes = Math.Clamp(minutes, 1, 1440);
+        AppServices.Config.AutoRefresh.Enabled = true;
+        AppServices.Config.AutoRefresh.IntervalMinutes = minutes;
+        AppServices.SaveConfig();
+        SyncAutoRefreshPresetFromConfig();
+        Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
+    }
+
+    [RelayCommand]
+    public async Task RefreshCurrentAccountQuotaAsync()
+    {
+        if (IsBusy) return;
+        // 收集当前各已安装客户端正在使用的去重账号（通常为同一个当前账号）
+        var targets = new[] { ClassicAccount, IdeAccount, AgyAccount }
+            .Where(a => a is not null)
+            .GroupBy(a => a!.Id)
+            .Select(g => g.First()!)
+            .ToList();
+
+        if (targets.Count == 0)
+        {
+            Toast?.Invoke("尚未识别到当前登录账号，请先切换账号或点击「刷新全部账号」");
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            int ok = 0, fail = 0;
+            string? lastErr = null;
+            foreach (var acc in targets)
+            {
+                var outcome = await Task.Run(() => AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                    acc, a => Task.Run(() => AppServices.AccountStore.Save(a))));
+                if (string.IsNullOrEmpty(outcome.Error) || outcome.UsedCachedQuota)
+                    ok++;
+                else
+                {
+                    fail++;
+                    lastErr = outcome.Error;
+                }
+            }
+
+            await RefreshAsync();
+            AccountQuotaUpdated?.Invoke();
+
+            var label = string.Join("、", targets.Select(a => a.DisplayName));
+            Toast?.Invoke(fail == 0
+                ? $"已刷新当前账号额度：{label}"
+                : $"刷新当前账号失败（{label}）：{lastErr}");
+        }
+        catch (Exception ex)
+        {
+            Toast?.Invoke($"刷新当前账号失败：{ex.Message}");
+        }
+        finally { IsBusy = false; }
+    }
+
+    [RelayCommand]
+    public Task RefreshClassicAccountAsync() => RefreshSingleAccountAsync(ClassicAccount);
+
+    [RelayCommand]
+    public Task RefreshIdeAccountAsync() => RefreshSingleAccountAsync(IdeAccount);
+
+    [RelayCommand]
+    public Task RefreshAgyAccountAsync() => RefreshSingleAccountAsync(AgyAccount);
+
+    private async Task RefreshSingleAccountAsync(Account? account)
+    {
+        if (account is null || IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var outcome = await Task.Run(() => AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
+                account, a => Task.Run(() => AppServices.AccountStore.Save(a))));
+            await RefreshAsync();
+            AccountQuotaUpdated?.Invoke();
+            Toast?.Invoke(string.IsNullOrEmpty(outcome.Error) || outcome.UsedCachedQuota
+                ? $"已刷新额度：{account.DisplayName}"
+                : $"刷新失败（{account.DisplayName}）：{outcome.Error}");
+        }
+        catch (Exception ex)
+        {
+            Toast?.Invoke($"刷新失败：{ex.Message}");
+        }
+        finally { IsBusy = false; }
     }
 
     [RelayCommand]

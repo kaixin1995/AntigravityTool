@@ -17,7 +17,7 @@ public class AppConfig
 public class AutoRefreshConfig
 {
     public bool Enabled { get; set; } = true;
-    public int IntervalMinutes { get; set; } = 30;
+    public int IntervalMinutes { get; set; } = 5;
     public int Concurrency { get; set; } = 5;
     public int SlideDelayMs { get; set; } = 200;
 }

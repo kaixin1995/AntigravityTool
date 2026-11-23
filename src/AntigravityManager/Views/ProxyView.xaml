@@ -110,36 +110,45 @@
                         </TextBlock>
                     </StackPanel>
 
-                    <UniformGrid Grid.Column="1" Columns="4" VerticalAlignment="Center">
-                        <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
+                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{DynamicResource CardInset}">
                             <StackPanel>
                                 <TextBlock Text="↑ 实时上传" Style="{DynamicResource TextMuted}" FontSize="11"/>
                                 <TextBlock Text="{Binding UpSpeedText}" FontFamily="{StaticResource Font.Mono}"
                                            FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
+                        <Border Grid.Column="2" Style="{DynamicResource CardInset}">
                             <StackPanel>
                                 <TextBlock Text="↓ 实时下载" Style="{DynamicResource TextMuted}" FontSize="11"/>
                                 <TextBlock Text="{Binding DownSpeedText}" FontFamily="{StaticResource Font.Mono}"
                                            FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Style="{DynamicResource CardInset}" Margin="0,0,10,0">
+                        <Border Grid.Column="4" Style="{DynamicResource CardInset}">
                             <StackPanel>
                                 <TextBlock Text="累计上传" Style="{DynamicResource TextMuted}" FontSize="11"/>
                                 <TextBlock Text="{Binding TotalUpText}" FontFamily="{StaticResource Font.Mono}"
                                            FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Style="{DynamicResource CardInset}">
+                        <Border Grid.Column="6" Style="{DynamicResource CardInset}">
                             <StackPanel>
                                 <TextBlock Text="累计下载" Style="{DynamicResource TextMuted}" FontSize="11"/>
                                 <TextBlock Text="{Binding TotalDownText}" FontFamily="{StaticResource Font.Mono}"
                                            FontSize="15" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Border>
-                    </UniformGrid>
+                    </Grid>
                 </Grid>
             </Border>
 
@@ -166,9 +175,14 @@
                         </Button>
                     </Grid>
 
-                    <UniformGrid Columns="2">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
                         <!-- 左卡片：Antigravity Desktop -->
-                        <Border Style="{DynamicResource CardInset}" Margin="0,0,12,0" Padding="16,14">
+                        <Border Grid.Column="0" Style="{DynamicResource CardInset}" Padding="16,14">
                             <StackPanel>
                                 <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
@@ -250,7 +264,7 @@
                         </Border>
 
                         <!-- 右卡片：Google Antigravity CLI -->
-                        <Border Style="{DynamicResource CardInset}" Padding="16,14">
+                        <Border Grid.Column="2" Style="{DynamicResource CardInset}" Padding="16,14">
                             <StackPanel>
                                 <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
@@ -330,7 +344,7 @@
                                 </TextBlock>
                             </StackPanel>
                         </Border>
-                    </UniformGrid>
+                    </Grid>
 
                     <!-- 第三目标：本程序自身（OAuth 登录与配额刷新，完全可选，无需启动内核驱动即可生效） -->
                     <Border Style="{DynamicResource CardInset}" Margin="0,12,0,0" Padding="16,14">
@@ -426,10 +440,15 @@
                 </StackPanel>
             </Border>
 
-            <!-- 双列核心配置 -->
-            <UniformGrid Columns="2" Margin="0,0,0,16">
+            <!-- 双列核心配置（严格等宽 2 列） -->
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
                 <!-- 左：上游 SOCKS5 -->
-                <Border Style="{DynamicResource Card}" Margin="0,0,14,0">
+                <Border Grid.Column="0" Style="{DynamicResource Card}">
                     <StackPanel>
                         <TextBlock Text="上游代理（SOCKS5）" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
                         <Grid>
@@ -515,7 +534,7 @@
                 </Border>
 
                 <!-- 右：DNS 与过滤策略 -->
-                <Border Style="{DynamicResource Card}">
+                <Border Grid.Column="2" Style="{DynamicResource Card}">
                     <StackPanel>
                         <Grid Margin="0,0,0,14">
                             <Grid.ColumnDefinitions>
@@ -560,7 +579,7 @@
                         </Border>
                     </StackPanel>
                 </Border>
-            </UniformGrid>
+            </Grid>
 
             <!-- 底部：最终生效规则预览 + 自定义规则补充 -->
             <Border Style="{DynamicResource Card}">

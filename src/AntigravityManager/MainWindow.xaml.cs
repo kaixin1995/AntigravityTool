@@ -55,6 +55,7 @@ public partial class MainWindow : Window
         accounts.Toast += ShowToast;
         accounts.AccountSwitched += () => _ = dashboard.RefreshAsync();
         dashboard.Toast += ShowToast;
+        dashboard.AccountQuotaUpdated += () => _ = accounts.RefreshAsync();
         proxy.Toast += ShowToast;
         logs.Toast += ShowToast;
         settings.Toast += ShowToast;
@@ -161,7 +162,10 @@ public partial class MainWindow : Window
             SetupAutoRefresh();
             _vm.ProxyVm.SyncSelfProxyFromConfig();
             _vm.Settings.SyncProxyFromConfig();
+            _vm.Settings.SyncAutoRefreshFromConfig();
             _vm.Dashboard.RefreshProxySummary();
+            _vm.Dashboard.SyncAutoRefreshPresetFromConfig();
+            _vm.Accounts.SyncAutoRefreshPresetFromConfig();
             _ = _vm.RefreshInstalledClientsAsync();
         });
 

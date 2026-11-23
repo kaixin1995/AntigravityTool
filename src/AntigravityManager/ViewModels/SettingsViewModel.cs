@@ -13,7 +13,7 @@ public partial class SettingsViewModel : ObservableObject
     private string _theme = "dark";
 
     [ObservableProperty] private bool _autoRefreshEnabled = true;
-    [ObservableProperty] private string _refreshIntervalMinutes = "30";
+    [ObservableProperty] private string _refreshIntervalMinutes = "5";
     [ObservableProperty] private string _refreshConcurrency = "5";
     [ObservableProperty] private string _refreshSlideDelayMs = "200";
     [ObservableProperty] private bool _autoStart;
@@ -54,6 +54,21 @@ public partial class SettingsViewModel : ObservableObject
         if (AppServices.Config is null) return;
         SelfProxyMode = AppServices.Config.Proxy.EffectiveSelfProxyMode;
         SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
+    }
+
+    public void SyncAutoRefreshFromConfig()
+    {
+        if (AppServices.Config is null) return;
+        AutoRefreshEnabled = AppServices.Config.AutoRefresh.Enabled;
+        RefreshIntervalMinutes = AppServices.Config.AutoRefresh.IntervalMinutes.ToString();
+    }
+
+    [RelayCommand]
+    public void SetRefreshIntervalPreset(string minutesText)
+    {
+        if (!int.TryParse(minutesText, out var minutes)) return;
+        AutoRefreshEnabled = true;
+        RefreshIntervalMinutes = Math.Clamp(minutes, 1, 1440).ToString();
     }
 
     public void ReloadFromConfig()
