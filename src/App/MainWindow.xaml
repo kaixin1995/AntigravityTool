@@ -4,6 +4,7 @@
         Title="Antigravity Account Manager" Height="800" Width="1280"
         MinHeight="680" MinWidth="1024"
         WindowStartupLocation="CenterScreen"
+        Icon="app.ico"
         Background="{DynamicResource Brush.Base}">
     <Grid>
         <Grid.RowDefinitions>

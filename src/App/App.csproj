@@ -20,8 +20,13 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>AntigravityManager</AssemblyName>
     <RootNamespace>AntigravityManager.App</RootNamespace>
-    <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
+    <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <!-- 窗口/托盘图标资源 -->
+  <ItemGroup>
+    <Resource Include="app.ico" />
+  </ItemGroup>
 
   <!-- 禁用 WinForms 全局 using（避免与 WPF 类型冲突；托盘处用显式别名） -->
   <ItemGroup>
