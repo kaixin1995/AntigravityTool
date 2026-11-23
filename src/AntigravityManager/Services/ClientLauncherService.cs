@@ -56,7 +56,7 @@ public static class ClientLauncherService
             {
                 if (isReconnecting)
                 {
-                    try { AppServices.Proxy?.Stop(); } catch { /* ignore */ }
+                    try { await Task.Run(() => AppServices.Proxy?.Stop()); } catch { /* ignore */ }
                 }
 
                 await startProxyAsync();

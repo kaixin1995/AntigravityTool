@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -24,6 +25,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
     private readonly DnsTcpResolver? _dnsResolver;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
+    private readonly ConcurrentDictionary<IDisposable, byte> _activeHandles = new();
     private int _disposed;
 
     public int ListenPort { get; }
@@ -90,8 +92,40 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         }
     }
 
+    private bool TrackHandle(IDisposable handle)
+    {
+        _activeHandles[handle] = 0;
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            _activeHandles.TryRemove(handle, out _);
+            ForceCloseHandle(handle);
+            return false;
+        }
+        return true;
+    }
+
+    private void UntrackHandle(IDisposable handle) => _activeHandles.TryRemove(handle, out _);
+
+    private static void ForceCloseHandle(IDisposable handle)
+    {
+        try
+        {
+            if (handle is Socket sock)
+            {
+                // 发送 RST 立即打断本机 Redirector.bin 回环连接，缩短 aio_free 回收等待
+                try { sock.LingerState = new LingerOption(true, 0); } catch { }
+                try { sock.Shutdown(SocketShutdown.Both); } catch { }
+                sock.Dispose();
+                return;
+            }
+            handle.Dispose();
+        }
+        catch { /* ignore */ }
+    }
+
     private async Task HandleClientAsync(Socket client, CancellationToken ct)
     {
+        if (!TrackHandle(client)) return;
         using (client)
         {
             try
@@ -189,6 +223,10 @@ public sealed class LocalSocks5RelayBridge : IDisposable
             {
                 AppLog.Debug($"[本地中转桥] 会话异常：{ex.Message}");
             }
+            finally
+            {
+                UntrackHandle(client);
+            }
         }
     }
 
@@ -202,6 +240,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         {
             dialCts.CancelAfter(TimeSpan.FromSeconds(10));
             upstreamSocket = await ConnectIpv4FirstAsync(_upstream.Host, _upstream.Port, dialCts.Token).ConfigureAwait(false);
+            if (!TrackHandle(upstreamSocket)) return;
             try
             {
                 using var hsStream = new NetworkStream(upstreamSocket, ownsSocket: false);
@@ -220,6 +259,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
                 if (!connectOk)
                 {
                     await SendSocks5ReplyAsync(clientStream, 0x05, dialCts.Token).ConfigureAwait(false);
+                    UntrackHandle(upstreamSocket);
                     upstreamSocket.Dispose();
                     return;
                 }
@@ -228,39 +268,47 @@ public sealed class LocalSocks5RelayBridge : IDisposable
             }
             catch
             {
+                UntrackHandle(upstreamSocket);
                 upstreamSocket.Dispose();
                 throw;
             }
         }
 
-        using (upstreamSocket)
-        using (var upstreamStream = new NetworkStream(upstreamSocket, ownsSocket: false))
+        try
         {
-            if (leftover.Length > 0)
-                await clientStream.WriteAsync(leftover, lifetimeCt).ConfigureAwait(false);
-
-            // 双向透明转发（正确处理 TCP 半关闭；客户端发完 FIN 后给服务端留 30s 响应窗口）
-            using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
-            var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, pumpCts.Token);
-            var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, pumpCts.Token);
-            var firstDone = await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
-            var other = firstDone == c2u ? u2c : c2u;
-
-            using var graceCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
-            graceCts.CancelAfter(firstDone == c2u ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(5));
-            try
+            using (upstreamSocket)
+            using (var upstreamStream = new NetworkStream(upstreamSocket, ownsSocket: false))
             {
-                await other.WaitAsync(graceCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
+                if (leftover.Length > 0)
+                    await clientStream.WriteAsync(leftover, lifetimeCt).ConfigureAwait(false);
+
+                // 双向透明转发（正确处理 TCP 半关闭；客户端发完 FIN 后给服务端留 30s 响应窗口）
+                using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
+                var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, pumpCts.Token);
+                var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, pumpCts.Token);
+                var firstDone = await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
+                var other = firstDone == c2u ? u2c : c2u;
+
+                using var graceCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
+                graceCts.CancelAfter(firstDone == c2u ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(5));
+                try
+                {
+                    await other.WaitAsync(graceCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    pumpCts.Cancel();
+                }
+
                 pumpCts.Cancel();
+                try { client.Shutdown(SocketShutdown.Both); } catch { }
+                try { upstreamSocket.Shutdown(SocketShutdown.Both); } catch { }
+                try { await Task.WhenAll(c2u, u2c).ConfigureAwait(false); } catch { }
             }
-
-            pumpCts.Cancel();
-            try { client.Shutdown(SocketShutdown.Both); } catch { }
-            try { upstreamSocket.Shutdown(SocketShutdown.Both); } catch { }
-            try { await Task.WhenAll(c2u, u2c).ConfigureAwait(false); } catch { }
+        }
+        finally
+        {
+            UntrackHandle(upstreamSocket);
         }
     }
 
@@ -271,68 +319,76 @@ public sealed class LocalSocks5RelayBridge : IDisposable
     private async Task HandleUdpAssociateAsync(NetworkStream tcpControlStream, CancellationToken lifetimeCt)
     {
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        if (OperatingSystem.IsWindows())
+        if (!TrackHandle(udp)) return;
+        try
         {
-            try { udp.Client.IOControl(SioUdpConnReset, new byte[] { 0, 0, 0, 0 }, null); }
-            catch { /* ignore */ }
-        }
-        int udpPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            if (OperatingSystem.IsWindows())
+            {
+                try { udp.Client.IOControl(SioUdpConnReset, new byte[] { 0, 0, 0, 0 }, null); }
+                catch { /* ignore */ }
+            }
+            int udpPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
 
-        // 回复 BND.ADDR = 127.0.0.1, BND.PORT = udpPort（Redirector.bin 的 SplitAddr 据此向本地发 UDP 包）
-        var reply = new byte[]
-        {
-            0x05, 0x00, 0x00, 0x01,
-            127, 0, 0, 1,
-            (byte)(udpPort >> 8), (byte)(udpPort & 0xFF),
-        };
-        await tcpControlStream.WriteAsync(reply, lifetimeCt).ConfigureAwait(false);
+            // 回复 BND.ADDR = 127.0.0.1, BND.PORT = udpPort（Redirector.bin 的 SplitAddr 据此向本地发 UDP 包）
+            var reply = new byte[]
+            {
+                0x05, 0x00, 0x00, 0x01,
+                127, 0, 0, 1,
+                (byte)(udpPort >> 8), (byte)(udpPort & 0xFF),
+            };
+            await tcpControlStream.WriteAsync(reply, lifetimeCt).ConfigureAwait(false);
 
-        using var assocCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
+            using var assocCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
 
-        // RFC 1928: TCP 控制连接关闭即终止该 UDP 关联
-        var watchTcp = Task.Run(async () =>
-        {
-            var drain = new byte[64];
+            // RFC 1928: TCP 控制连接关闭即终止该 UDP 关联
+            var watchTcp = Task.Run(async () =>
+            {
+                var drain = new byte[64];
+                try
+                {
+                    while (!assocCts.IsCancellationRequested)
+                    {
+                        int n = await tcpControlStream.ReadAsync(drain, assocCts.Token).ConfigureAwait(false);
+                        if (n <= 0) break;
+                    }
+                }
+                catch { /* ignore */ }
+                finally
+                {
+                    try { assocCts.Cancel(); } catch { }
+                    try { udp.Close(); } catch { }
+                }
+            }, CancellationToken.None);
+
             try
             {
                 while (!assocCts.IsCancellationRequested)
                 {
-                    int n = await tcpControlStream.ReadAsync(drain, assocCts.Token).ConfigureAwait(false);
-                    if (n <= 0) break;
+                    UdpReceiveResult pkt;
+                    try
+                    {
+                        pkt = await udp.ReceiveAsync(assocCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch (ObjectDisposedException) { break; }
+                    catch (SocketException) { if (assocCts.IsCancellationRequested) break; continue; }
+
+                    var raw = pkt.Buffer;
+                    var sender = pkt.RemoteEndPoint;
+                    // 上游 DNS 解析使用桥级 lifetimeCt（防止单个 UDP 关联关闭取消其他并发查询共享的 _inFlight 任务）
+                    _ = Task.Run(() => HandleSocks5UdpDatagramAsync(udp, raw, sender, lifetimeCt, assocCts.Token), CancellationToken.None);
                 }
             }
-            catch { /* ignore */ }
             finally
             {
                 try { assocCts.Cancel(); } catch { }
                 try { udp.Close(); } catch { }
-            }
-        }, CancellationToken.None);
-
-        try
-        {
-            while (!assocCts.IsCancellationRequested)
-            {
-                UdpReceiveResult pkt;
-                try
-                {
-                    pkt = await udp.ReceiveAsync(assocCts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { break; }
-                catch (ObjectDisposedException) { break; }
-                catch (SocketException) { if (assocCts.IsCancellationRequested) break; continue; }
-
-                var raw = pkt.Buffer;
-                var sender = pkt.RemoteEndPoint;
-                // 上游 DNS 解析使用桥级 lifetimeCt（防止单个 UDP 关联关闭取消其他并发查询共享的 _inFlight 任务）
-                _ = Task.Run(() => HandleSocks5UdpDatagramAsync(udp, raw, sender, lifetimeCt, assocCts.Token), CancellationToken.None);
+                try { await watchTcp.ConfigureAwait(false); } catch { }
             }
         }
         finally
         {
-            try { assocCts.Cancel(); } catch { }
-            try { udp.Close(); } catch { }
-            try { await watchTcp.ConfigureAwait(false); } catch { }
+            UntrackHandle(udp);
         }
     }
 
@@ -629,6 +685,14 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { _cts.Cancel(); } catch { }
         try { _listener.Stop(); } catch { }
+
+        // 强制中断所有活跃客户端/上游 TCP 与 UDP 句柄，让 Redirector.bin 毫秒级解除阻塞
+        foreach (var handle in _activeHandles.Keys.ToArray())
+        {
+            if (_activeHandles.TryRemove(handle, out _))
+                ForceCloseHandle(handle);
+        }
+
         try { _dnsResolver?.Dispose(); } catch { }
         try { _cts.Dispose(); } catch { }
         AppLog.Info($"[本地中转桥] 已停止 127.0.0.1:{ListenPort}");

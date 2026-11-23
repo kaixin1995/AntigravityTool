@@ -730,9 +730,13 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task ToggleAsync()
     {
-        if (IsStopAction || IsStarting || (AppServices.Proxy?.IsActiveOrReconnecting ?? false))
+        var state = AppServices.Proxy?.State ?? ProxyState.Stopped;
+        if (state is ProxyState.Starting or ProxyState.Stopping)
+            return;
+
+        if (IsStopAction || (AppServices.Proxy?.IsActiveOrReconnecting ?? false))
         {
-            Stop();
+            await StopAsync();
             return;
         }
         await StartAsync();
@@ -812,22 +816,29 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         finally { IsStarting = false; }
     }
 
-    public void Stop()
+    public async Task StopAsync()
     {
+        if (AppServices.Proxy is null) return;
+        IsStarting = true;
         try
         {
-            AppServices.Proxy.Stop();
+            // 立刻归零速率显示并让 UI 保持完全流畅，把耗时的原生 aio_free 放到后台线程执行
             AppServices.TrafficStats.Stop();
+            await Task.Run(() => AppServices.Proxy.Stop());
             Toast?.Invoke("进程代理已停止");
         }
         catch (Exception ex)
         {
             Toast?.Invoke($"停止失败：{ex.Message}");
         }
+        finally
+        {
+            IsStarting = AppServices.Proxy.State is ProxyState.Starting or ProxyState.Stopping;
+        }
     }
 
     [RelayCommand]
-    private void UninstallDriver()
+    private async Task UninstallDriverAsync()
     {
         var confirm = MessageBox.Show(
             "确定要停止并卸载 netfilter2 内核驱动服务吗？\n下次启动进程代理时会自动重新安装。",
@@ -835,8 +846,9 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (confirm != MessageBoxResult.OK) return;
         try
         {
-            if (IsStopAction) Stop();
-            AppServices.DriverService.Uninstall();
+            if (IsStopAction || (AppServices.Proxy?.IsActiveOrReconnecting ?? false))
+                await StopAsync();
+            await Task.Run(() => AppServices.DriverService.Uninstall());
             Toast?.Invoke("netfilter2 驱动已卸载");
         }
         catch (Exception ex)

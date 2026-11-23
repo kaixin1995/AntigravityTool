@@ -67,6 +67,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isProxyRunning;
     [ObservableProperty] private bool _isProxyReconnecting;
     [ObservableProperty] private bool _isProxyStopAction;
+    [ObservableProperty] private bool _isProxyTransitioning;
     [ObservableProperty] private string _proxyStatusText = "已停止";
     [ObservableProperty] private string _proxyHealthText = "";
     [ObservableProperty] private string _proxyActionLabel = "启动代理";
@@ -116,7 +117,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     {
         IsProxyRunning = state == ProxyState.Started;
         IsProxyReconnecting = state == ProxyState.Reconnecting;
-        IsProxyStopAction = state is ProxyState.Started or ProxyState.Starting or ProxyState.Reconnecting;
+        IsProxyStopAction = state is ProxyState.Started or ProxyState.Reconnecting or ProxyState.Stopping;
+        IsProxyTransitioning = state is ProxyState.Starting or ProxyState.Stopping;
         ProxyStatusText = state switch
         {
             ProxyState.Started => "运行中",
@@ -125,7 +127,13 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             ProxyState.Stopping => "停止中…",
             _ => "已停止",
         };
-        ProxyActionLabel = IsProxyStopAction ? "停止代理" : "启动代理";
+        ProxyActionLabel = state switch
+        {
+            ProxyState.Starting => "启动中…",
+            ProxyState.Stopping => "停止中…",
+            ProxyState.Started or ProxyState.Reconnecting => "停止代理",
+            _ => "启动代理",
+        };
         if (state == ProxyState.Stopped)
             ProxyHealthText = "";
     }

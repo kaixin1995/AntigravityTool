@@ -382,8 +382,6 @@ public class ProxyController : IDisposable
 
     public void Stop()
     {
-        StopWatchdog();
-
         lock (_gate)
         {
             if (_state == ProxyState.Stopped || _state == ProxyState.Stopping) return;
@@ -392,14 +390,17 @@ public class ProxyController : IDisposable
         }
         try { StateChanged?.Invoke(ProxyState.Stopping); } catch { }
 
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        StopWatchdog();
+
         lock (_engineGate)
         {
-            // 先断开本地中转桥，避免 Redirector.bin 在 aio_free 时苦等本机回环连接超时
+            // 先强制断开本地中转桥与全部活跃回环套接字，让 Redirector.bin 立刻感知连接结束、加速 aio_free 退出
             DisposeBridgesLocked();
             try
             {
                 _aio.Free();
-                AppLog.Info("进程代理已停止");
+                AppLog.Info($"进程代理已停止（耗时 {sw.ElapsedMilliseconds}ms）");
             }
             catch (Exception ex)
             {
@@ -438,7 +439,6 @@ public class ProxyController : IDisposable
 
     private void StopWatchdog()
     {
-        UnhookNetworkEvents();
         CancellationTokenSource? cts;
         SemaphoreSlim? wake;
         lock (_gate)
@@ -446,9 +446,11 @@ public class ProxyController : IDisposable
             cts = _watchdogCts; _watchdogCts = null;
             wake = _wakeSignal; _wakeSignal = null;
         }
+        // 先立刻唤醒并取消看门狗线程，再卸载系统网络监听，减少锁竞争等待
         try { cts?.Cancel(); } catch { }
         try { wake?.Release(); } catch { }
         try { cts?.Dispose(); } catch { }
+        UnhookNetworkEvents();
     }
 
     private void WakeWatchdog()

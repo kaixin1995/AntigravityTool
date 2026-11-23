@@ -397,7 +397,8 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Command="{Binding ToggleProxyCommand}" Content="{Binding ProxyActionLabel}" Margin="0,0,8,0">
+                                <Button Command="{Binding ToggleProxyCommand}" Content="{Binding ProxyActionLabel}" Margin="0,0,8,0"
+                                        IsEnabled="{Binding IsProxyTransitioning, Converter={StaticResource InverseBoolConverter}}">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource BtnPrimary}">
                                             <Style.Triggers>
