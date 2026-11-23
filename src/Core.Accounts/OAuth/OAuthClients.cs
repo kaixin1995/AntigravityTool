@@ -61,6 +61,8 @@ public record RefreshOutcome(TokenResponse? Token, bool ConfirmedInvalidGrant, s
     public bool Success => Token is not null && !string.IsNullOrEmpty(Token.AccessToken);
 }
 
+public record ManualCallbackParseResult(bool Ok, string? Code, string? State, string? RedirectUri, string? Error);
+
 /// <summary>
 /// Google OAuth 2.0 流程（授权 URL / code 换 token / 刷新 / userinfo）。
 /// 支持随管理面配置走上游 SOCKS5 代理；刷新失败 invalid_grant 需 500ms 二次退避确认。
@@ -117,6 +119,56 @@ public class OAuthService
         var query = string.Join("&", dict.Select(kv =>
             $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
         return $"{AuthEndpoint}?{query}";
+    }
+
+    /// <summary>
+    /// 解析手动粘贴的回调 URL 或纯授权码：自动去除复制时夹带的换行、空格与引号；
+    /// 若粘贴的是残缺链接（不含 code 参数），明确报错而非把垃圾字符串发往 Google。
+    /// </summary>
+    public static ManualCallbackParseResult ParseManualCallbackInput(string? rawInput)
+    {
+        if (string.IsNullOrWhiteSpace(rawInput))
+            return new ManualCallbackParseResult(false, null, null, null, "请先粘贴回调 URL 或授权码");
+
+        // 过滤粘贴中可能夹带的换行、制表符、空格及首尾引号
+        var cleaned = string.Concat(rawInput.Where(c => !char.IsWhiteSpace(c))).Trim('"', '\'');
+        if (cleaned.Length == 0)
+            return new ManualCallbackParseResult(false, null, null, null, "请先粘贴回调 URL 或授权码");
+
+        if (cleaned.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || cleaned.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(cleaned, UriKind.Absolute, out var uri))
+                return new ManualCallbackParseResult(false, null, null, null, "回调 URL 格式无效，请确认已复制完整地址栏链接");
+
+            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+            var err = query["error"];
+            if (!string.IsNullOrWhiteSpace(err))
+                return new ManualCallbackParseResult(false, null, query["state"], uri.GetLeftPart(UriPartial.Path), $"授权被拒绝或取消（{err}）");
+
+            var code = query["code"];
+            if (string.IsNullOrWhiteSpace(code))
+                return new ManualCallbackParseResult(false, null, query["state"], uri.GetLeftPart(UriPartial.Path), "回调 URL 中未找到 code 参数，请确认粘贴的是登录完成后的回调地址");
+
+            return new ManualCallbackParseResult(true, code.Trim(), query["state"]?.Trim(), uri.GetLeftPart(UriPartial.Path), null);
+        }
+
+        // 检测是否只复制了半截查询参数/scope 片段而非授权码
+        if (cleaned.Contains("googleapis.com/auth", StringComparison.OrdinalIgnoreCase)
+            || cleaned.Contains("prompt=consent", StringComparison.OrdinalIgnoreCase))
+        {
+            // 尝试从残缺查询串里抢救 code=...
+            var pseudoQuery = cleaned.StartsWith("?") ? cleaned : "?" + cleaned.TrimStart('&');
+            var q = System.Web.HttpUtility.ParseQueryString(pseudoQuery);
+            var rescued = q["code"];
+            if (!string.IsNullOrWhiteSpace(rescued))
+                return new ManualCallbackParseResult(true, rescued.Trim(), q["state"]?.Trim(), null, null);
+
+            return new ManualCallbackParseResult(false, null, null, null,
+                "粘贴内容似乎是不完整的 URL 片段（缺少 code 参数），请复制浏览器地址栏完整链接（以 http://localhost: 开头）");
+        }
+
+        return new ManualCallbackParseResult(true, cleaned, null, null, null);
     }
 
     /// <summary>
@@ -219,7 +271,8 @@ public class OAuthService
         }
         catch (Exception ex)
         {
-            AppLog.Warn($"userinfo 获取失败：{ex.Message}");
+            var friendly = GoogleApiClientFactory.FormatNetworkError(ex, _proxyOptions);
+            AppLog.Warn($"userinfo 获取失败：{friendly}");
             return (null, null);
         }
     }
@@ -270,8 +323,9 @@ public class OAuthService
         }
         catch (Exception ex)
         {
-            AppLog.Warn($"OAuth token 端点网络错误：{ex.Message}");
-            return new TokenResult(false, null, null, ex.Message);
+            var friendly = GoogleApiClientFactory.FormatNetworkError(ex, _proxyOptions);
+            AppLog.Warn($"OAuth token 端点网络错误：{friendly}");
+            return new TokenResult(false, null, null, friendly);
         }
     }
 

@@ -230,3 +230,48 @@ public class UnifiedSwitchTests
         }
     }
 }
+
+public class OAuthDiagnosticsTests
+{
+    [Fact]
+    public void ParseManualCallbackInput_StripsNewlinesAndWhitespaceFromWrappedUrl()
+    {
+        var wrapped = "  http://localhost:54321/oauth-callback?state=abc123\r\n&code=4%2F0AanRRrvTestCode\n&scope=email%20https://www.googleapis.com/auth/aicode  ";
+        var res = OAuthService.ParseManualCallbackInput(wrapped);
+
+        Assert.True(res.Ok);
+        Assert.Equal("4/0AanRRrvTestCode", res.Code);
+        Assert.Equal("abc123", res.State);
+        Assert.Equal("http://localhost:54321/oauth-callback", res.RedirectUri);
+    }
+
+    [Fact]
+    public void ParseManualCallbackInput_RejectsTruncatedScopeFragmentWithoutCode()
+    {
+        var fragment = "%20https://www.googleapis.com/auth/userinfo.email%20https://www.googleapis.com/auth/aicode&authuser=0&prompt=consent";
+        var res = OAuthService.ParseManualCallbackInput(fragment);
+
+        Assert.False(res.Ok);
+        Assert.Contains("缺少 code", res.Error);
+    }
+
+    [Fact]
+    public void ParseManualCallbackInput_AcceptsRawCodeWithSurroundingSpaces()
+    {
+        var res = OAuthService.ParseManualCallbackInput("  4/0AanRRrvRawCode \r\n");
+        Assert.True(res.Ok);
+        Assert.Equal("4/0AanRRrvRawCode", res.Code);
+        Assert.Null(res.RedirectUri);
+    }
+
+    [Fact]
+    public void FormatNetworkError_TranslatesTaskCanceledExceptionToFriendlyChineseWithRoute()
+    {
+        var opts = new OutboundProxyOptions(OutboundProxyMode.Upstream, "127.0.0.1", 10808);
+        var msg = GoogleApiClientFactory.FormatNetworkError(new TaskCanceledException("The operation was canceled."), opts);
+
+        Assert.Contains("连接 Google 超时", msg);
+        Assert.Contains("127.0.0.1:10808", msg);
+        Assert.DoesNotContain("The operation was canceled", msg);
+    }
+}

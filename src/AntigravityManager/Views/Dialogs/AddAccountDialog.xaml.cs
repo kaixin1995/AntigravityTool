@@ -182,6 +182,7 @@ public partial class AddAccountDialog : Window
         }
         catch (Exception ex)
         {
+            UpdateNetworkRouteHint();
             SetStatus($"OAuth 异常：{ex.Message}");
             AppLog.Error("OAuth 流程异常", ex);
         }
@@ -190,40 +191,34 @@ public partial class AddAccountDialog : Window
     private async void OnSubmitManualCode(object sender, RoutedEventArgs e)
     {
         if (_importing) return;
-        var input = ManualCodeBox.Text.Trim();
-        if (input.Length == 0) { SetStatus("请先粘贴回调 URL 或授权码"); return; }
-
-        string? code = null;
-        string? pastedRedirectUri = null;
-        if (input.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-            && Uri.TryCreate(input, UriKind.Absolute, out var uri))
+        var parsed = OAuthService.ParseManualCallbackInput(ManualCodeBox.Text);
+        if (!parsed.Ok || string.IsNullOrWhiteSpace(parsed.Code))
         {
-            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
-            code = query["code"];
-            var pastedState = query["state"];
-            if (_callbackServer is not null && !string.IsNullOrEmpty(pastedState)
-                && !string.Equals(pastedState, _state, StringComparison.Ordinal))
-            {
-                SetStatus("回调链接中的 state 与当前会话不匹配，请重新获取授权链接。");
-                return;
-            }
-            pastedRedirectUri = uri.GetLeftPart(UriPartial.Path);
+            SetStatus(parsed.Error ?? "未能从输入中提取授权码");
+            return;
         }
-        code ??= input;
-        if (string.IsNullOrWhiteSpace(code)) { SetStatus("未能从输入中提取授权码"); return; }
+
+        if (_callbackServer is not null && !string.IsNullOrEmpty(parsed.State)
+            && !string.Equals(parsed.State, _state, StringComparison.Ordinal))
+        {
+            SetStatus("回调链接中的 state 与当前会话不匹配，请重新获取授权链接。");
+            return;
+        }
 
         try
         {
-            var redirectUri = pastedRedirectUri ?? _callbackServer?.RedirectUri;
+            UpdateNetworkRouteHint();
+            var redirectUri = parsed.RedirectUri ?? _callbackServer?.RedirectUri;
             if (string.IsNullOrWhiteSpace(redirectUri))
             {
                 PrepareFreshAuthUrl(forceNew: false);
                 redirectUri = _callbackServer!.RedirectUri!;
             }
-            await CompleteOAuthAsync(code, redirectUri, SelectedClient);
+            await CompleteOAuthAsync(parsed.Code, redirectUri, SelectedClient);
         }
         catch (Exception ex)
         {
+            UpdateNetworkRouteHint();
             SetStatus($"提交失败：{ex.Message}");
         }
     }

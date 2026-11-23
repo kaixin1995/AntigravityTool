@@ -380,12 +380,12 @@ public static class GoogleApiClientFactory
     private static HttpClient? _proxied;
     private static string? _proxiedKey;
 
-    /// <summary>强制直连客户端（15s 超时，显式禁用代理）。</summary>
+    /// <summary>强制直连客户端（25s 超时，显式禁用代理）。</summary>
     public static HttpClient GetDirect()
     {
         lock (Gate)
         {
-            _direct ??= Build(proxy: null, useProxy: false, timeoutSeconds: 15);
+            _direct ??= Build(proxy: null, useProxy: false, timeoutSeconds: 25);
             return _direct;
         }
     }
@@ -402,11 +402,11 @@ public static class GoogleApiClientFactory
                 if (sysUri is not null)
                 {
                     var webProxy = BuildWebProxy(sysUri, username: null, password: null);
-                    _system = Build(webProxy, useProxy: true, timeoutSeconds: 15);
+                    _system = Build(webProxy, useProxy: true, timeoutSeconds: 25);
                 }
                 else
                 {
-                    _system = Build(proxy: null, useProxy: false, timeoutSeconds: 15);
+                    _system = Build(proxy: null, useProxy: false, timeoutSeconds: 25);
                 }
                 _systemKey = key;
             }
@@ -414,7 +414,7 @@ public static class GoogleApiClientFactory
         }
     }
 
-    /// <summary>走指定上游代理的客户端（默认 SOCKS5，15s 超时）。host/port 无效时自动回退直连。</summary>
+    /// <summary>走指定上游代理的客户端（默认 SOCKS5，25s 超时）。host/port 无效时自动回退直连。</summary>
     public static HttpClient GetProxied(
         string? proxyHost, int proxyPort, string? username, string? password, string scheme = "socks5")
     {
@@ -431,7 +431,7 @@ public static class GoogleApiClientFactory
                 var uri = new UriBuilder(normScheme, cleanHost, proxyPort).Uri;
                 var proxy = BuildWebProxy(uri, username, password);
                 // 不主动 Dispose 旧实例，避免并发中的在途请求触发 ObjectDisposedException
-                _proxied = Build(proxy, useProxy: true, timeoutSeconds: 15);
+                _proxied = Build(proxy, useProxy: true, timeoutSeconds: 25);
                 _proxiedKey = key;
             }
             return _proxied;
@@ -464,7 +464,7 @@ public static class GoogleApiClientFactory
         {
             var client = GetClient(options);
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            linkedCts.CancelAfter(TimeSpan.FromSeconds(8));
+            linkedCts.CancelAfter(TimeSpan.FromSeconds(10));
 
             using var req = new HttpRequestMessage(HttpMethod.Head, GoogleOAuthProbeUri);
             req.Headers.TryAddWithoutValidation("User-Agent", HubFingerprint.NativeOauthUserAgent);
@@ -500,6 +500,26 @@ public static class GoogleApiClientFactory
                 RouteLabel: route.ShortLabel,
                 Message: $"连接 Google 失败（出口：{route.ShortLabel}）：{root}");
         }
+    }
+
+    /// <summary>将晦涩的底层网络/超时异常（如 The operation was canceled.）转译为含当前出站出口的清晰中文诊断。</summary>
+    public static string FormatNetworkError(Exception ex, OutboundProxyOptions? options)
+    {
+        var route = (options ?? OutboundProxyOptions.SystemDefault).DescribeEffectiveRoute();
+        if (ex is TaskCanceledException or OperationCanceledException or TimeoutException
+            || ex.InnerException is TimeoutException)
+        {
+            var hint = route.UsesProxy
+                ? "请检查该代理节点是否畅通、协议（HTTP/SOCKS5）是否匹配，或切换「本程序出站」模式"
+                : "当前网络可能无法直连 Google，请切换为「上游 SOCKS5」或开启系统代理";
+            return $"连接 Google 超时（当前出口：{route.ShortLabel}），{hint}";
+        }
+
+        if (ex.InnerException is SocketException se && se.SocketErrorCode == SocketError.ConnectionRefused)
+            return $"无法连接到代理端口（当前出口：{route.ShortLabel}，连接被拒绝），请确认代理软件已启动";
+
+        var root = ex.InnerException?.Message ?? ex.Message;
+        return $"{root}（当前出口：{route.ShortLabel}）";
     }
 
     /// <summary>应用退出时取消在途 HTTP 请求并释放连接池资源。</summary>
@@ -547,7 +567,7 @@ public static class GoogleApiClientFactory
         {
             Proxy = proxy,
             UseProxy = useProxy,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
+            ConnectTimeout = TimeSpan.FromSeconds(15),
             PooledConnectionLifetime = TimeSpan.FromMinutes(3),
             AutomaticDecompression = DecompressionMethods.All,
             // 统一使用显式 AddressFamily + IPv4 优先建连：
