@@ -22,14 +22,22 @@ public sealed class LocalDnsTcpBridge : IDisposable
 
     private sealed record CacheEntry(byte[] ResponsePayload, DateTimeOffset ExpiresAt);
 
+    private static readonly string[] DefaultDohEndpoints =
+    {
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/dns-query",
+    };
+
     private readonly UpstreamSettings _upstream;
     private readonly IReadOnlyList<(string Host, int Port)> _dnsServers;
+    private readonly IReadOnlyList<string> _dohEndpoints;
     private readonly bool _enableDohFallback;
     private readonly UdpClient _udp;
     private readonly HttpClient? _dohClient;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<byte[]?>> _inFlight = new(StringComparer.OrdinalIgnoreCase);
+    private long _preferDohUntilUtcTicks;
     private int _disposed;
 
     public int ListenPort { get; }
@@ -39,9 +47,21 @@ public sealed class LocalDnsTcpBridge : IDisposable
         string primaryDnsHost = "1.1.1.1",
         int primaryDnsPort = 53,
         bool enableDohFallback = true)
+        : this(upstream, primaryDnsHost, primaryDnsPort, enableDohFallback, dohClientOverride: null, dohEndpointsOverride: null)
+    {
+    }
+
+    internal LocalDnsTcpBridge(
+        UpstreamSettings upstream,
+        string primaryDnsHost,
+        int primaryDnsPort,
+        bool enableDohFallback,
+        HttpClient? dohClientOverride,
+        IReadOnlyList<string>? dohEndpointsOverride)
     {
         _upstream = upstream;
         _enableDohFallback = enableDohFallback;
+        _dohEndpoints = dohEndpointsOverride is { Count: > 0 } ? dohEndpointsOverride : DefaultDohEndpoints;
 
         var servers = new List<(string Host, int Port)>();
         var primaryHost = string.IsNullOrWhiteSpace(primaryDnsHost) ? "1.1.1.1" : primaryDnsHost.Trim();
@@ -62,7 +82,7 @@ public sealed class LocalDnsTcpBridge : IDisposable
         ListenPort = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
         if (_enableDohFallback)
-            _dohClient = BuildDohHttpClient(upstream);
+            _dohClient = dohClientOverride ?? BuildDohHttpClient(upstream);
 
         _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
         AppLog.Info($"[DNS中转桥] 已启动 127.0.0.1:{ListenPort} → 经 {upstream.NormalizedScheme}://{upstream.Host}:{upstream.Port} 走纯 TCP DNS ({primaryHost}:{primaryPort}) / DoH 兜底");
@@ -160,34 +180,69 @@ public sealed class LocalDnsTcpBridge : IDisposable
 
     private async Task<byte[]?> ResolveUpstreamAsync(byte[] query, CancellationToken ct)
     {
-        // 策略 1：走上游代理纯 TCP DNS (RFC 1035: 2字节大端长度 + DNS 报文)
-        foreach (var (dnsHost, dnsPort) in _dnsServers)
+        bool preferDoh = _enableDohFallback && _dohClient is not null
+            && DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _preferDohUntilUtcTicks);
+
+        // 若近期已确认 53 端口受限并成功切到 DoH，则直接优先走 DoH 池化连接，避免每次重复等 53 超时
+        if (preferDoh)
+        {
+            var dohFirst = await TryQueryAllDohAsync(query, ct).ConfigureAwait(false);
+            if (dohFirst is { Length: >= 12 })
+                return dohFirst;
+            Interlocked.Exchange(ref _preferDohUntilUtcTicks, 0);
+        }
+
+        // 策略 1：优先走用户配置的主 TCP DNS 服务器
+        if (_dnsServers.Count > 0 && !ct.IsCancellationRequested)
+        {
+            var (h0, p0) = _dnsServers[0];
+            var primaryResp = await QueryDnsOverTcpViaProxyAsync(query, h0, p0, ct).ConfigureAwait(false);
+            if (primaryResp is { Length: >= 12 })
+                return primaryResp;
+        }
+
+        // 策略 2：主 TCP DNS 失败时立即尝试 DoH (TCP 443)，防止上游封禁 53 端口时连等多次超时
+        if (_enableDohFallback && _dohClient is not null && !preferDoh && !ct.IsCancellationRequested)
+        {
+            var dohResp = await TryQueryAllDohAsync(query, ct).ConfigureAwait(false);
+            if (dohResp is { Length: >= 12 })
+            {
+                Interlocked.Exchange(ref _preferDohUntilUtcTicks, DateTimeOffset.UtcNow.AddMinutes(5).UtcTicks);
+                AppLog.Info("[DNS中转桥] 上游 TCP:53 不可用，已自动切换并优先使用 DoH (TCP 443) 解析");
+                return dohResp;
+            }
+        }
+
+        // 策略 3：回退备用 TCP DNS 服务器（如 8.8.8.8:53 / 1.1.1.1:53）
+        for (int i = 1; i < _dnsServers.Count; i++)
         {
             if (ct.IsCancellationRequested) return null;
+            var (dnsHost, dnsPort) = _dnsServers[i];
             var tcpResp = await QueryDnsOverTcpViaProxyAsync(query, dnsHost, dnsPort, ct).ConfigureAwait(false);
             if (tcpResp is { Length: >= 12 })
                 return tcpResp;
         }
 
-        // 策略 2：若上游代理禁用 53 端口，自动回退 DoH (TCP 443, RFC 8484)
-        if (_enableDohFallback && _dohClient is not null)
-        {
-            foreach (var dohUrl in new[] { "https://1.1.1.1/dns-query", "https://dns.google/dns-query" })
-            {
-                if (ct.IsCancellationRequested) return null;
-                var dohResp = await QueryDohViaProxyAsync(query, dohUrl, ct).ConfigureAwait(false);
-                if (dohResp is { Length: >= 12 })
-                    return dohResp;
-            }
-        }
+        return null;
+    }
 
+    private async Task<byte[]?> TryQueryAllDohAsync(byte[] query, CancellationToken ct)
+    {
+        if (_dohClient is null) return null;
+        foreach (var dohUrl in _dohEndpoints)
+        {
+            if (ct.IsCancellationRequested) return null;
+            var dohResp = await QueryDohViaProxyAsync(query, dohUrl, ct).ConfigureAwait(false);
+            if (dohResp is { Length: >= 12 })
+                return dohResp;
+        }
         return null;
     }
 
     private async Task<byte[]?> QueryDnsOverTcpViaProxyAsync(byte[] query, string dnsHost, int dnsPort, CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(2200));
 
         try
         {

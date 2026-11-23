@@ -172,7 +172,7 @@ public sealed class Socks5UpstreamProber : IUpstreamProber
         Stream stream, string resolvedIp, UpstreamSettings upstream, CancellationToken ct)
     {
         var sb = new StringBuilder(192);
-        sb.Append("CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n");
+        sb.Append("CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\nHost: oauth2.googleapis.com:443\r\n");
         if (!string.IsNullOrEmpty(upstream.Username))
         {
             var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{upstream.Username}:{upstream.Password}"));
@@ -181,12 +181,21 @@ public sealed class Socks5UpstreamProber : IUpstreamProber
         sb.Append("\r\n");
         await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
 
-        var buf = new byte[1024];
-        int n = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
-        if (n <= 0)
+        var buf = new byte[4096];
+        int filled = 0;
+        int lineEnd = -1;
+        while (filled < buf.Length)
+        {
+            int n = await stream.ReadAsync(buf.AsMemory(filled, buf.Length - filled), ct).ConfigureAwait(false);
+            if (n <= 0) break;
+            filled += n;
+            lineEnd = Array.IndexOf(buf, (byte)'\n', 0, filled);
+            if (lineEnd >= 0) break;
+        }
+        if (filled <= 0)
             return new UpstreamProbeResult(false, resolvedIp, "上游 HTTP 代理提前关闭连接");
 
-        var firstLine = Encoding.ASCII.GetString(buf, 0, n).Split("\r\n")[0].Trim();
+        var firstLine = Encoding.ASCII.GetString(buf, 0, lineEnd >= 0 ? lineEnd : filled).Trim();
         var parts = firstLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2 || !parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase) || !int.TryParse(parts[1], out int status))
             return new UpstreamProbeResult(false, resolvedIp, "非标准 HTTP 代理应答（若该端口是 SOCKS5，请切回 SOCKS5）");

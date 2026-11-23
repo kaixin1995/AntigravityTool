@@ -157,17 +157,32 @@ public sealed class LocalHttpToSocks5Bridge : IDisposable
                 if (leftover.Length > 0)
                     await clientStream.WriteAsync(leftover, ct).ConfigureAwait(false);
 
-                // 5. 双向透明转发
+                // 5. 双向透明转发（正确处理 TCP 半关闭，避免客户端发完 FIN 后截断服务端响应）
                 using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var c2u = PumpAsync(clientStream, upstreamStream, pumpCts.Token);
-                var u2c = PumpAsync(upstreamStream, clientStream, pumpCts.Token);
-                await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
+                var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, pumpCts.Token);
+                var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, pumpCts.Token);
+                var firstDone = await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
+                var other = firstDone == c2u ? u2c : c2u;
+
+                // 一侧正常 EOF 后给另一侧最多 5 秒刷完在途响应，避免半开连接长期残留
+                using var graceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                graceCts.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await other.WaitAsync(graceCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    pumpCts.Cancel();
+                }
+
                 pumpCts.Cancel();
                 try { client.Shutdown(SocketShutdown.Both); } catch { }
                 try { upstreamSocket.Shutdown(SocketShutdown.Both); } catch { }
                 try { await Task.WhenAll(c2u, u2c).ConfigureAwait(false); } catch { }
             }
             catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (EndOfStreamException) { }
             catch (IOException) { }
             catch (SocketException) { }
@@ -186,7 +201,10 @@ public sealed class LocalHttpToSocks5Bridge : IDisposable
         string password,
         CancellationToken ct)
     {
-        var authority = $"{targetHost}:{targetPort}";
+        var formattedHost = targetHost.Contains(':') && !targetHost.StartsWith('[')
+            ? $"[{targetHost}]"
+            : targetHost;
+        var authority = $"{formattedHost}:{targetPort}";
         var sb = new StringBuilder(192);
         sb.Append("CONNECT ").Append(authority).Append(" HTTP/1.1\r\n");
         sb.Append("Host: ").Append(authority).Append("\r\n");
@@ -281,7 +299,7 @@ public sealed class LocalHttpToSocks5Bridge : IDisposable
     private static ValueTask SendSocks5ReplyAsync(Stream stream, byte rep, CancellationToken ct)
         => stream.WriteAsync(new byte[] { 0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, ct);
 
-    private static async Task PumpAsync(Stream src, Stream dst, CancellationToken ct)
+    private static async Task PumpWithHalfCloseAsync(Stream src, Stream dst, Socket dstSocket, CancellationToken ct)
     {
         var buf = ArrayPool<byte>.Shared.Rent(16384);
         try
@@ -289,11 +307,16 @@ public sealed class LocalHttpToSocks5Bridge : IDisposable
             while (!ct.IsCancellationRequested)
             {
                 int n = await src.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
-                if (n <= 0) break;
+                if (n <= 0)
+                {
+                    try { dstSocket.Shutdown(SocketShutdown.Send); } catch { }
+                    break;
+                }
                 await dst.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (IOException) { }
         catch (SocketException) { }
         finally

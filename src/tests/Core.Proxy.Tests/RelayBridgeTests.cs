@@ -340,6 +340,139 @@ public class RelayBridgeTests
     }
 
     [Fact]
+    public async Task LocalHttpToSocks5Bridge_PreservesHalfCloseResponse()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // 模拟半关闭后端：等客户端发完 FIN 后延迟 60ms 再回传完整响应体
+        using var backendListener = new TcpListener(IPAddress.Loopback, 0);
+        backendListener.Start();
+        int backendPort = ((IPEndPoint)backendListener.LocalEndpoint).Port;
+        var backendTask = Task.Run(async () =>
+        {
+            using var s = await backendListener.AcceptTcpClientAsync(cts.Token);
+            await using var ns = s.GetStream();
+            var buf = new byte[256];
+            while (await ns.ReadAsync(buf, cts.Token) > 0) { }
+            await Task.Delay(60, cts.Token);
+            await ns.WriteAsync(Encoding.UTF8.GetBytes("delayed-half-close-response"), cts.Token);
+            s.Client.Shutdown(SocketShutdown.Send);
+        }, cts.Token);
+
+        using var httpProxyListener = new TcpListener(IPAddress.Loopback, 0);
+        httpProxyListener.Start();
+        int httpPort = ((IPEndPoint)httpProxyListener.LocalEndpoint).Port;
+        var httpTask = RunMockHttpConnectProxyAsync(httpProxyListener, expectedAuth: null, onRequest: null, cts.Token);
+
+        using var bridge = new LocalHttpToSocks5Bridge("127.0.0.1", httpPort, "", "");
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, bridge.ListenPort, cts.Token);
+        await using var stream = client.GetStream();
+
+        await stream.WriteAsync(new byte[] { 0x05, 0x01, 0x00 }, cts.Token);
+        await ReadExactAsync(stream, new byte[2], cts.Token);
+        await stream.WriteAsync(new byte[]
+        {
+            0x05, 0x01, 0x00, 0x01,
+            127, 0, 0, 1,
+            (byte)(backendPort >> 8), (byte)(backendPort & 0xFF),
+        }, cts.Token);
+        var rep = new byte[10];
+        await ReadExactAsync(stream, rep, cts.Token);
+        Assert.Equal(0x00, rep[1]);
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes("req"), cts.Token);
+        client.Client.Shutdown(SocketShutdown.Send); // 主动半关闭写端
+
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms, cts.Token);
+        Assert.Equal("delayed-half-close-response", Encoding.UTF8.GetString(ms.ToArray()));
+
+        cts.Cancel();
+        backendListener.Stop();
+        httpProxyListener.Stop();
+        await Task.WhenAll(IgnoreCancel(backendTask), IgnoreCancel(httpTask));
+    }
+
+    [Fact]
+    public async Task LocalDnsTcpBridge_FallsBackToDohWhenPort53BlockedAndSticksToDoh()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // 模拟拒绝 TCP:53 的 SOCKS5 代理（立即返回 0x02 Connection not allowed）
+        using var socksListener = new TcpListener(IPAddress.Loopback, 0);
+        socksListener.Start();
+        int socksPort = ((IPEndPoint)socksListener.LocalEndpoint).Port;
+        int tcp53Hits = 0;
+        var socksTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                var c = await socksListener.AcceptTcpClientAsync(cts.Token);
+                _ = Task.Run(async () =>
+                {
+                    using (c)
+                    await using (var s = c.GetStream())
+                    {
+                        var head = new byte[2];
+                        await ReadExactAsync(s, head, cts.Token);
+                        await ReadExactAsync(s, new byte[head[1]], cts.Token);
+                        await s.WriteAsync(new byte[] { 0x05, 0x00 }, cts.Token);
+
+                        var req = new byte[4];
+                        await ReadExactAsync(s, req, cts.Token);
+                        int addrLen = req[3] == 0x01 ? 4 : req[3] == 0x04 ? 16 : 0;
+                        await ReadExactAsync(s, new byte[addrLen + 2], cts.Token);
+                        Interlocked.Increment(ref tcp53Hits);
+                        await s.WriteAsync(new byte[] { 0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, cts.Token);
+                    }
+                }, cts.Token);
+            }
+        }, cts.Token);
+
+        // Mock DoH 处理器：校验 application/dns-message 并返回 198.51.100.7
+        var expectedIp = new byte[] { 198, 51, 100, 7 };
+        int dohHits = 0;
+        using var dohClient = new HttpClient(new StubDohHandler(expectedIp, () => Interlocked.Increment(ref dohHits)));
+
+        var upstream = new UpstreamSettings("127.0.0.1", socksPort, "", "", "socks5");
+        using var bridge = new LocalDnsTcpBridge(
+            upstream,
+            primaryDnsHost: "1.1.1.1",
+            primaryDnsPort: 53,
+            enableDohFallback: true,
+            dohClientOverride: dohClient,
+            dohEndpointsOverride: new[] { "https://mock-doh.local/dns-query" });
+
+        using var udp = new UdpClient();
+        var ep = new IPEndPoint(IPAddress.Loopback, bridge.ListenPort);
+
+        // 第 1 个域名：主 TCP:53 被拒 → 自动切 DoH 成功
+        var q1 = BuildDnsAQuery(0x2222, "a.googleapis.com");
+        await udp.SendAsync(q1, q1.Length, ep);
+        var r1 = (await udp.ReceiveAsync(cts.Token)).Buffer;
+        Assert.Equal(0x22, r1[0]);
+        Assert.Equal(0x22, r1[1]);
+        Assert.Equal(expectedIp, r1[^4..]);
+        Assert.Equal(1, Volatile.Read(ref tcp53Hits));
+        Assert.Equal(1, Volatile.Read(ref dohHits));
+
+        // 第 2 个全新域名：因已记住 DoH 优先，应跳过 TCP:53 直接走 DoH
+        var q2 = BuildDnsAQuery(0x3333, "b.googleapis.com");
+        await udp.SendAsync(q2, q2.Length, ep);
+        var r2 = (await udp.ReceiveAsync(cts.Token)).Buffer;
+        Assert.Equal(0x33, r2[0]);
+        Assert.Equal(0x33, r2[1]);
+        Assert.Equal(expectedIp, r2[^4..]);
+        Assert.Equal(1, Volatile.Read(ref tcp53Hits)); // 未再尝试被封的 53 端口
+        Assert.Equal(2, Volatile.Read(ref dohHits));
+
+        cts.Cancel();
+        socksListener.Stop();
+        await IgnoreCancel(socksTask);
+    }
+
+    [Fact]
     public void ProxyRuleComposer_DesktopFallbackExePattern_MatchesCustomInstallDirectory()
     {
         var cfg = new ProxySectionConfig();
@@ -357,6 +490,8 @@ public class RelayBridgeTests
         var rx = new Regex(ProxyRuleComposer.DesktopFallbackExePattern, RegexOptions.IgnoreCase);
         Assert.Matches(rx, @"D:\Soft\CustomDir\Antigravity.exe");
         Assert.Matches(rx, @"E:\Apps\AG\AntigravityDesktop.exe");
+        Assert.Matches(rx, @"E:\Apps\AG\Antigravity-IDE.exe");
+        Assert.DoesNotMatch(rx, @"D:\Tools\AntigravityManager.exe");
         Assert.DoesNotMatch(rx, @"C:\Windows\System32\notepad.exe");
         Assert.DoesNotMatch(rx, @"D:\Code\AntigravityTool\readme.txt");
     }
@@ -438,9 +573,15 @@ public class RelayBridgeTests
                     await using var tStream = target.GetStream();
 
                     await cStream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n"), ct);
-                    var t1 = cStream.CopyToAsync(tStream, ct);
-                    var t2 = tStream.CopyToAsync(cStream, ct);
-                    await Task.WhenAny(t1, t2);
+                    var t1 = Task.Run(async () =>
+                    {
+                        try { await cStream.CopyToAsync(tStream, ct); target.Client.Shutdown(SocketShutdown.Send); } catch { }
+                    }, ct);
+                    var t2 = Task.Run(async () =>
+                    {
+                        try { await tStream.CopyToAsync(cStream, ct); client.Client.Shutdown(SocketShutdown.Send); } catch { }
+                    }, ct);
+                    await Task.WhenAll(t1, t2);
                 }
             }, ct);
         }
@@ -616,5 +757,28 @@ public class RelayBridgeTests
         catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }
         catch (SocketException) { }
+    }
+
+    private sealed class StubDohHandler(byte[] answerIpv4, Action onHit) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            onHit();
+            Assert.Equal("application/dns-message", request.Content?.Headers.ContentType?.MediaType);
+            var q = await request.Content!.ReadAsByteArrayAsync(ct);
+
+            var resp = new MemoryStream();
+            resp.WriteByte(q[0]);
+            resp.WriteByte(q[1]);
+            resp.Write(new byte[] { 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 });
+            resp.Write(q, 12, q.Length - 12);
+            resp.Write(new byte[] { 0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 120, 0x00, 0x04 });
+            resp.Write(answerIpv4);
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(resp.ToArray()),
+            };
+        }
     }
 }

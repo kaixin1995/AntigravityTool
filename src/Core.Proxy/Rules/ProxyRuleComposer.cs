@@ -35,7 +35,7 @@ public static class ProxyRuleComposer
     };
 
     public const string DesktopFallbackDirPattern = @"\\[Aa]ntigravity([\s._-]*([Ii][Dd][Ee]|[Dd]esktop))?\\";
-    public const string DesktopFallbackExePattern = @"(^|\\)[Aa]ntigravity([^\\]*(\.[Ee][Xx][Ee]))?$";
+    public const string DesktopFallbackExePattern = @"(^|\\)[Aa]ntigravity([\s._-]*([Ii][Dd][Ee]|[Dd]esktop|[Cc]lassic))?(\.[Ee][Xx][Ee])?$";
     public const string DesktopFallbackLsPattern = @"[Ll]anguage_server[^\\]*(\.[Ee][Xx][Ee])?$";
     public const string CliFallbackPattern = @"(^|\\)([Aa][Gg][Yy]|[Aa]ntigravity[-_]?[Cc][Ll][Ii])(\.[Ee][Xx][Ee])?$";
 
