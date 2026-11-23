@@ -1,0 +1,162 @@
+<Window x:Class="AntigravityManager.App.Views.Dialogs.ProxyLaunchGuardDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="启动前代理检查"
+        Icon="pack://application:,,,/AntigravityManager;component/app.ico"
+        Width="500" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="{DynamicResource Brush.Base}"
+        Foreground="{DynamicResource Brush.Content}"
+        FontFamily="{StaticResource Font.Sans}"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="42" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="42"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- 顶部标题栏 -->
+            <Border Grid.Row="0" Background="{DynamicResource Brush.Sidebar}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
+                    MouseLeftButtonDown="OnTitleDrag">
+                <Grid Margin="18,0,6,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="8" Height="8" Fill="{DynamicResource Brush.Warning}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="WindowTitleText" Text="启动前代理检查" FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Button x:Name="CloseBtn" Grid.Column="1" Style="{DynamicResource WindowCloseBtn}" Click="OnCancel" ToolTip="关闭">
+                        <Path Data="M1,1 L9,9 M9,1 L1,9"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.4"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- 主体内容 -->
+            <StackPanel Grid.Row="1" Margin="24,20,24,22">
+
+                <!-- 顶部警告主卡片 -->
+                <Grid Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Width="46" Height="46" CornerRadius="12"
+                            Background="{DynamicResource Brush.WarningSoft}"
+                            BorderBrush="{DynamicResource Brush.Warning}" BorderThickness="1"
+                            VerticalAlignment="Top" Margin="0,0,15,0">
+                        <Path Width="22" Height="22" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Stroke="{DynamicResource Brush.Warning}" StrokeThickness="1.9"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Data="M12,3 L2,20 H22 Z M12,9 V13.5 M12,16.8 L12.01,16.8"/>
+                    </Border>
+
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="HeadlineText" Text="检测到进程代理尚未启动"
+                                   FontSize="15.5" FontWeight="Bold" Style="{DynamicResource TextBase}"/>
+                        <TextBlock x:Name="SubtitleText"
+                                   Text="直接打开 Antigravity Desktop 可能导致无法连接 Google 服务，出现模型列表加载失败（no such host / 连接超时）。"
+                                   Style="{DynamicResource TextMuted}" FontSize="12.5" LineHeight="19"
+                                   TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 代理节点与流程说明卡片 -->
+                <Border Style="{DynamicResource CardInset}" Padding="14,12" Margin="0,0,0,14">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="当前配置上游" Style="{DynamicResource TextMuted}" FontSize="11.5" VerticalAlignment="Center"/>
+                            <Border Grid.Column="2" Style="{DynamicResource BadgeInfo}" Padding="8,2">
+                                <TextBlock x:Name="UpstreamEndpointText" Text="SOCKS5  127.0.0.1:1080"
+                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Primary}"/>
+                            </Border>
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,2,0,9"/>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Path Grid.Column="0" Width="14" Height="14" Stretch="Uniform"
+                                  Stroke="{DynamicResource Brush.Success}" StrokeThickness="2"
+                                  Margin="0,2,8,0" VerticalAlignment="Top"
+                                  Data="M20,6 L9,17 L4,12"/>
+                            <TextBlock Grid.Column="1" Style="{DynamicResource TextMuted}" FontSize="12" LineHeight="18" TextWrapping="Wrap">
+                                <Run Text="点击「开启代理并启动」将先拉起内核驱动与中转桥，并" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                <Run Text="自动等待约 2 秒让分流通道完全就绪" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Content}"/>
+                                <Run Text="后再打开程序，确保首包即走代理。" Foreground="{DynamicResource Brush.ContentSub}"/>
+                            </TextBlock>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 启动与通道预热实时进度区（默认折叠，点击开启代理后展开） -->
+                <Border x:Name="ProgressCard" Style="{DynamicResource CardInset}" Padding="14,11" Margin="0,0,0,14"
+                        Visibility="Collapsed">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,7">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ProgressStepText" Grid.Column="0"
+                                       Text="正在启动进程代理与内核规则…"
+                                       FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Primary}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="ProgressCountdownText" Grid.Column="1"
+                                       Text="" FontFamily="{StaticResource Font.Mono}" FontSize="11.5" FontWeight="Bold"
+                                       Foreground="{DynamicResource Brush.Success}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        </Grid>
+                        <ProgressBar x:Name="WarmupProgressBar" Style="{DynamicResource QuotaProgressBar}"
+                                     Height="5" Minimum="0" Maximum="100" Value="25"
+                                     Foreground="{DynamicResource Brush.Primary}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 底部按钮栏 -->
+                <Grid Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Button x:Name="CancelBtn" Grid.Column="0" Style="{DynamicResource BtnGhost}"
+                            Content="取消" Padding="14,8" Click="OnCancel"/>
+
+                    <Button x:Name="DirectLaunchBtn" Grid.Column="2" Style="{DynamicResource BtnSecondary}"
+                            Content="不开代理直接启动" Padding="14,8" Margin="0,0,10,0"
+                            Click="OnLaunchWithoutProxy"/>
+
+                    <Button x:Name="StartProxyAndLaunchBtn" Grid.Column="3" Style="{DynamicResource BtnPrimary}"
+                            Content="开启代理并启动（推荐）" Padding="16,8" IsDefault="True"
+                            Click="OnStartProxyAndLaunchAsync"/>
+                </Grid>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

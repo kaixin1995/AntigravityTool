@@ -242,11 +242,13 @@ public class ProxyController : IDisposable
     private volatile bool _networkChangedFlag;
     private bool _networkEventsHooked;
     private int _reconnectCount;
+    private DateTimeOffset? _lastStartedAt;
     private LocalSocks5RelayBridge? _relayBridge;
 
     public int? ActiveRelayPort { get { lock (_engineGate) return _relayBridge?.ListenPort; } }
     public bool IsHttpRelayActive { get { lock (_engineGate) return _relayBridge?.IsHttpRelay == true; } }
     public bool IsDnsTcpRelayActive { get { lock (_engineGate) return _relayBridge?.IsDnsTcpRelay == true; } }
+    public DateTimeOffset? LastStartedAt { get { lock (_gate) return _lastStartedAt; } }
 
     public ProxyState State
     {
@@ -351,6 +353,7 @@ public class ProxyController : IDisposable
                 _activeProfile = profile;
                 _reconnectCount = 0;
                 _networkChangedFlag = false;
+                _lastStartedAt = DateTimeOffset.UtcNow;
             }
 
             var modeTags = new List<string>();

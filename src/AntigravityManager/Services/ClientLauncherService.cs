@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using AntigravityManager.App.Views.Dialogs;
 using Core.Accounts.Switching;
 using Core.Common.Logging;
 using Core.Proxy.Controller;
@@ -9,10 +10,14 @@ namespace AntigravityManager.App.Services;
 
 /// <summary>
 /// 一键快速启动本机已安装的 Antigravity 客户端（Desktop / IDE / agy CLI）。
-/// 启动前检测进程代理状态：若未启动或正在重连，弹窗提醒用户优先开启进程代理再打开客户端。
+/// 1. 启动前检测进程代理状态：若未启动或正在重连，弹出主题化 ProxyLaunchGuardDialog；
+/// 2. 代理刚启动（无论是弹窗内一键开启还是用户刚手动点启动）均强制等待至少 2.0 秒驱动分流通道稳定期，
+///    确保客户端首包（DNS 与 loadCodeAssist）100% 走代理，杜绝“刚开代理就启动软件导致拉不到模型”。
 /// </summary>
 public static class ClientLauncherService
 {
+    public const int MinimumPostStartSettleMs = 2000;
+
     public static async Task<bool> LaunchAsync(
         SwitchTarget target,
         string? exePath,
@@ -26,45 +31,35 @@ public static class ClientLauncherService
             return false;
         }
 
-        // 启动前强制校验进程代理状态（未开启或重连中时弹窗提醒）
         var proxyState = AppServices.Proxy?.State ?? ProxyState.Stopped;
         if (proxyState != ProxyState.Started)
         {
             bool isReconnecting = proxyState == ProxyState.Reconnecting;
-            var title = isReconnecting ? "进程代理正在重连" : "进程代理未开启";
-            var prompt = isReconnecting
-                ? $"检测到进程代理当前处于断线重连中，直接打开 {name} 可能无法访问 Google 服务。\n\n"
-                  + "• 点击「是」：立即尝试重新启动进程代理并打开程序\n"
-                  + "• 点击「否」：暂不等待，直接打开程序\n"
-                  + "• 点击「取消」：取消启动"
-                : $"检测到进程代理尚未启动，直接打开 {name} 可能无法访问 Google 服务。\n\n"
-                  + "• 点击「是」：先启动进程代理，再打开程序（推荐）\n"
-                  + "• 点击「否」：不开代理，直接打开程序\n"
-                  + "• 点击「取消」：取消启动";
+            var dlg = new ProxyLaunchGuardDialog(name, isReconnecting, startProxyAsync, MinimumPostStartSettleMs);
+            if (Application.Current?.MainWindow is { IsVisible: true } owner)
+                dlg.Owner = owner;
 
-            var choice = MessageBox.Show(
-                prompt,
-                title,
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Warning,
-                MessageBoxResult.Yes);
-
-            if (choice == MessageBoxResult.Cancel)
+            var ok = dlg.ShowDialog();
+            if (ok != true || dlg.Choice == ProxyLaunchGuardChoice.Cancel)
                 return false;
-
-            if (choice == MessageBoxResult.Yes)
+        }
+        else
+        {
+            // 用户刚手动点击「启动代理」随即立刻点「快速启动」：自动补足剩余的 2 秒驱动通道稳定期
+            var startedAt = AppServices.Proxy?.LastStartedAt;
+            if (startedAt.HasValue)
             {
-                if (isReconnecting)
+                var elapsedMs = (DateTimeOffset.UtcNow - startedAt.Value).TotalMilliseconds;
+                int remainMs = (int)Math.Ceiling(MinimumPostStartSettleMs - elapsedMs);
+                if (remainMs > 80)
                 {
-                    try { await Task.Run(() => AppServices.Proxy?.Stop()); } catch { /* ignore */ }
-                }
-
-                await startProxyAsync();
-
-                if ((AppServices.Proxy?.State ?? ProxyState.Stopped) != ProxyState.Started)
-                {
-                    toast?.Invoke($"进程代理未能启动，已取消打开 {name}；请先在「进程代理」页检查上游配置");
-                    return false;
+                    toast?.Invoke($"进程代理刚启动，正在等待拦截通道稳定（{remainMs / 1000.0:0.0}s）后打开 {name}…");
+                    await Task.Delay(remainMs);
+                    if ((AppServices.Proxy?.State ?? ProxyState.Stopped) != ProxyState.Started)
+                    {
+                        toast?.Invoke($"进程代理未能保持运行，已取消打开 {name}");
+                        return false;
+                    }
                 }
             }
         }
@@ -73,7 +68,6 @@ public static class ClientLauncherService
         {
             if (target == SwitchTarget.Agy)
             {
-                // CLI 工具在交互式终端窗口中打开，避免执行完立刻闪退
                 var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
                     workDir = Path.GetDirectoryName(exePath) ?? "";
@@ -97,7 +91,7 @@ public static class ClientLauncherService
             }
 
             AppLog.Info($"[快速启动] 已启动 {name}：{exePath}");
-            toast?.Invoke($"正在启动 {name}…");
+            toast?.Invoke($"已打开 {name}");
             return true;
         }
         catch (Exception ex)
