@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Core.Common\Core.Common.csproj" />
+    <ProjectReference Include="..\Core.Proxy\Core.Proxy.csproj" />
+    <ProjectReference Include="..\Core.Accounts\Core.Accounts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>AntigravityManager</AssemblyName>
+    <RootNamespace>AntigravityManager.App</RootNamespace>
+    <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- 禁用 WinForms 全局 using（避免与 WPF 类型冲突；托盘处用显式别名） -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <!-- 原生二进制资产随构建复制到输出目录 bin\（Redirector.bin 与 nfapi.dll 必须同目录） -->
+  <ItemGroup>
+    <None Include="..\assets\bin\**\*.*" LinkBase="bin\" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

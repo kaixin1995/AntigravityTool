@@ -1,0 +1,77 @@
+using System.IO;
+using AntigravityManager.App.Services;
+using Core.Accounts.GoogleApi;
+using Core.Accounts.OAuth;
+using Core.Accounts.Quota;
+using Core.Accounts.Storage;
+using Core.Accounts.Switching;
+using Core.Common.Config;
+using Core.Common.Logging;
+using Core.Common.Utils;
+using Core.Proxy.Controller;
+using Core.Proxy.Driver;
+using Core.Proxy.Interop;
+using Core.Proxy.Stats;
+
+namespace AntigravityManager.App;
+
+/// <summary>手动组合根：全局单例服务容器。</summary>
+public static class AppServices
+{
+    public static AppConfig Config { get; private set; } = new();
+    public static ConfigStore ConfigStore { get; private set; } = null!;
+    public static AccountStore AccountStore { get; private set; } = null!;
+    public static QuotaRefresher QuotaRefresher { get; private set; } = null!;
+    public static SwitchService SwitchService { get; private set; } = null!;
+    public static AioInterop Aio { get; private set; } = null!;
+    public static NetFilterDriverService DriverService { get; private set; } = null!;
+    public static ProxyController Proxy { get; private set; } = null!;
+    public static TrafficStatsService TrafficStats { get; private set; } = null!;
+
+    public static bool NativeBinariesPresent { get; private set; }
+
+    public static void Initialize()
+    {
+        AppPaths.EnsureAll();
+        AppLog.Initialize(AppPaths.LogsDirectory);
+
+        ConfigStore = new ConfigStore(AppPaths.DataDirectory);
+        Config = ConfigStore.Load();
+
+        // UA 覆写（同源校验失败自动回退基线）
+        HubFingerprint.SetOverride(Config.UserAgent?.Override);
+
+        AccountStore = new AccountStore(AppPaths.DataDirectory);
+        QuotaRefresher = BuildRefresher();
+        SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
+
+        NativeBinariesPresent =
+            File.Exists(AppPaths.RedirectorDllPath) && File.Exists(AppPaths.NfDriverSysPath);
+        Aio = new AioInterop();
+        DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
+        Proxy = new ProxyController(Aio, DriverService);
+        TrafficStats = new TrafficStatsService(Aio);
+    }
+
+    /// <summary>配置热更新（代理设置变化后重建配额刷新器）。</summary>
+    public static void OnConfigSaved()
+    {
+        HubFingerprint.SetOverride(Config.UserAgent?.Override);
+        QuotaRefresher = BuildRefresher();
+        SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
+    }
+
+    public static void SaveConfig()
+    {
+        ConfigStore.Save(Config);
+        OnConfigSaved();
+    }
+
+    private static QuotaRefresher BuildRefresher()
+    {
+        var up = Config.Proxy.Upstream;
+        return Config.Proxy.ManageThroughProxy
+            ? new QuotaRefresher(up.Host, up.Port, up.Username, up.Password)
+            : new QuotaRefresher();
+    }
+}

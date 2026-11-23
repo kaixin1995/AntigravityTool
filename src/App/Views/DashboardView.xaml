@@ -1,0 +1,111 @@
+<UserControl x:Class="AntigravityManager.App.Views.DashboardView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="28,22" MaxWidth="1120" HorizontalAlignment="Left">
+
+            <!-- 标题行 -->
+            <DockPanel Margin="0,0,0,18">
+                <StackPanel DockPanel.Dock="Left">
+                    <TextBlock Text="仪表盘" Style="{DynamicResource TextTitle}"/>
+                    <TextBlock Text="账号池健康总览 · 客户端登录状态 · 代理状态" Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
+                </StackPanel>
+                <Button DockPanel.Dock="Right" Style="{DynamicResource BtnPrimary}" Content="全量刷新配额"
+                        Command="{Binding RefreshCommand}" VerticalAlignment="Top"/>
+            </DockPanel>
+
+            <!-- 概览行 -->
+            <UniformGrid Columns="3" Margin="0,0,0,14">
+                <Border Style="{DynamicResource Card}" Margin="0,0,12,0">
+                    <StackPanel>
+                        <TextBlock Text="账号底座" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock FontSize="26" FontWeight="Bold" Style="{DynamicResource TextBase}" Margin="0,6,0,0">
+                            <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
+                            <Run Text="/" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                            <Run Text="{Binding TotalCount, Mode=OneWay}" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                        </TextBlock>
+                        <TextBlock Text="可用账号 / 总数" Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{DynamicResource Card}" Margin="0,0,12,0">
+                    <StackPanel>
+                        <TextBlock Text="{Binding GeminiPool.Name}" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock FontSize="26" FontWeight="Bold" Style="{DynamicResource TextBase}" Margin="0,6,0,0">
+                            <Run Text="{Binding GeminiPool.WeeklyPct, Mode=OneWay, StringFormat={}{0:0}}"/>
+                            <Run Text="%" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                        </TextBlock>
+                        <TextBlock Style="{DynamicResource TextMuted}" Margin="0,2,0,0">
+                            <Run Text="周配额池均值 · 5h "/>
+                            <Run Text="{Binding GeminiPool.FiveHourPct, Mode=OneWay, StringFormat={}{0:0}}"/>
+                            <Run Text="%"/>
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
+                <Border Style="{DynamicResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding ClaudePool.Name}" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock FontSize="26" FontWeight="Bold" Style="{DynamicResource TextBase}" Margin="0,6,0,0">
+                            <Run Text="{Binding ClaudePool.WeeklyPct, Mode=OneWay, StringFormat={}{0:0}}"/>
+                            <Run Text="%" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                        </TextBlock>
+                        <TextBlock Style="{DynamicResource TextMuted}" Margin="0,2,0,0">
+                            <Run Text="周配额池均值 · 5h "/>
+                            <Run Text="{Binding ClaudePool.FiveHourPct, Mode=OneWay, StringFormat={}{0:0}}"/>
+                            <Run Text="%"/>
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- 代理 + 最优账号 -->
+            <UniformGrid Columns="2" Margin="0,0,0,14">
+                <Border Style="{DynamicResource Card}" Margin="0,0,12,0">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" Text="进程代理" Style="{DynamicResource TextMuted}"/>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding ProxyStatusText}" HorizontalAlignment="Right"
+                                       Style="{DynamicResource TextBase}" FontWeight="SemiBold"/>
+                        </DockPanel>
+                        <TextBlock Text="{Binding TrafficText}" Style="{DynamicResource TextBase}" Margin="0,10,0,0"/>
+                        <TextBlock Text="在「进程代理」页配置上游与规则" Style="{DynamicResource TextMuted}" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{DynamicResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="最优账号推荐" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock Text="{Binding BestAccountText}" Style="{DynamicResource TextBase}"
+                                   FontWeight="SemiBold" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                        <Button Style="{DynamicResource BtnPrimary}" Content="一键切号（自动选择目标）"
+                                Margin="0,12,0,0" HorizontalAlignment="Left"
+                                Command="{Binding SwitchToBestCommand}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- 客户端登录状态 -->
+            <Border Style="{DynamicResource Card}">
+                <StackPanel>
+                    <TextBlock Text="客户端登录状态（凭据反查）" Style="{DynamicResource TextMuted}" Margin="0,0,0,10"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="30"/>
+                            <RowDefinition Height="30"/>
+                            <RowDefinition Height="30"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Antigravity IDE" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding IdeAccountText}" Style="{DynamicResource TextBase}"/>
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="agy CLI" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding AgyAccountText}" Style="{DynamicResource TextBase}"/>
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="经典款 Antigravity" Style="{DynamicResource TextMuted}"/>
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding ClassicAccountText}" Style="{DynamicResource TextBase}"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -1,0 +1,20 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Antigravity 浅色主题 -->
+    <SolidColorBrush x:Key="Brush.Base" Color="#f8fafc"/>
+    <SolidColorBrush x:Key="Brush.Base2" Color="#f1f5f9"/>
+    <SolidColorBrush x:Key="Brush.Base3" Color="#e2e8f0"/>
+    <SolidColorBrush x:Key="Brush.Content" Color="#1e293b"/>
+    <SolidColorBrush x:Key="Brush.ContentMuted" Color="#64748b"/>
+    <SolidColorBrush x:Key="Brush.Border" Color="#dbe2ea"/>
+    <SolidColorBrush x:Key="Brush.Primary" Color="#6d5ae8"/>
+    <SolidColorBrush x:Key="Brush.PrimaryHover" Color="#5b48d6"/>
+    <SolidColorBrush x:Key="Brush.PrimaryForeground" Color="#ffffff"/>
+    <SolidColorBrush x:Key="Brush.Success" Color="#16a34a"/>
+    <SolidColorBrush x:Key="Brush.Warning" Color="#d97706"/>
+    <SolidColorBrush x:Key="Brush.Error" Color="#dc2626"/>
+    <SolidColorBrush x:Key="Brush.Info" Color="#0284c7"/>
+    <SolidColorBrush x:Key="Brush.Hover" Color="#eef2f7"/>
+    <SolidColorBrush x:Key="Brush.Pressed" Color="#e2e8f0"/>
+    <SolidColorBrush x:Key="Brush.CardShadow" Color="#14000000"/>
+</ResourceDictionary>
