@@ -36,9 +36,10 @@ public partial class AddAccountDialog : Window
         try
         {
             var up = AppServices.Config.Proxy.Upstream;
+            var schemeLabel = string.Equals(up.Type, "http", StringComparison.OrdinalIgnoreCase) ? "HTTP" : "SOCKS5";
             var endpoint = !string.IsNullOrWhiteSpace(up.Host) && up.Port > 0
                 ? $"{up.Host}:{up.Port}" : "未配置";
-            UpstreamProxyOption.Content = $"使用上游 SOCKS5 代理（{endpoint}）";
+            UpstreamProxyOption.Content = $"使用上游 {schemeLabel} 代理（{endpoint}）";
 
             var currentMode = AppServices.Config.Proxy.EffectiveSelfProxyMode;
             foreach (ComboBoxItem item in SelfProxyModeBox.Items)

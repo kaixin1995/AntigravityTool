@@ -6,27 +6,38 @@ using Core.Common.Logging;
 using Core.Common.Utils;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
+using Core.Proxy.Relay;
 
 namespace Core.Proxy.Controller;
 
 public enum ProxyState { Stopped, Starting, Started, Reconnecting, Stopping }
 
-public record UpstreamSettings(string Host, int Port, string Username, string Password);
+public record UpstreamSettings(string Host, int Port, string Username, string Password, string Scheme = "socks5")
+{
+    public string NormalizedScheme =>
+        string.Equals(Scheme?.Trim(), "http", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Scheme?.Trim(), "https", StringComparison.OrdinalIgnoreCase)
+            ? "http"
+            : "socks5";
+
+    public bool IsHttp => NormalizedScheme == "http";
+}
 
 public record FilterSettings(
     bool FilterLoopback, bool FilterIntranet, bool FilterParent,
     bool FilterIcmp, int IcmpDelayMs,
-    bool FilterDns, bool DnsProxy, string DnsHost, string DnsPort);
+    bool FilterDns, bool DnsProxy, string DnsHost, string DnsPort,
+    bool UseLocalDnsBridge = false);
 
 public record UpstreamProbeResult(bool Healthy, string? ResolvedIp, string Reason);
 
-/// <summary>上游 SOCKS5 探活接口（便于单元测试 mock）。</summary>
+/// <summary>上游代理探活接口（支持 SOCKS5 与 HTTP CONNECT，便于单元测试 mock）。</summary>
 public interface IUpstreamProber
 {
     Task<UpstreamProbeResult> ProbeAsync(UpstreamSettings upstream, CancellationToken ct);
 }
 
-/// <summary>默认 SOCKS5 真实握手探活（纯 IPv4 优先建连 + RFC 1928 握手 + 可选账密认证，4s 超时）。</summary>
+/// <summary>默认上游代理探活器（纯 IPv4 优先建连 + SOCKS5 握手或 HTTP CONNECT 握手 + 账密认证，4s 超时）。</summary>
 public sealed class Socks5UpstreamProber : IUpstreamProber
 {
     public static Socks5UpstreamProber Default { get; } = new();
@@ -62,6 +73,9 @@ public sealed class Socks5UpstreamProber : IUpstreamProber
             await socket.ConnectAsync(targetIp, upstream.Port, cts.Token).ConfigureAwait(false);
             using var stream = new NetworkStream(socket, ownsSocket: false);
 
+            if (upstream.IsHttp)
+                return await ProbeHttpConnectAsync(stream, targetIp.ToString(), upstream, cts.Token).ConfigureAwait(false);
+
             bool hasAuth = !string.IsNullOrEmpty(upstream.Username);
             byte[] hello = hasAuth
                 ? new byte[] { 0x05, 0x02, 0x00, 0x02 }
@@ -71,7 +85,7 @@ public sealed class Socks5UpstreamProber : IUpstreamProber
             var resp = new byte[2];
             await stream.ReadExactlyAsync(resp, cts.Token).ConfigureAwait(false);
             if (resp[0] != 0x05)
-                return new UpstreamProbeResult(false, targetIp.ToString(), "非标准 SOCKS5 应答");
+                return new UpstreamProbeResult(false, targetIp.ToString(), "非标准 SOCKS5 应答（若该端口是 HTTP 代理，请把上方协议切为 HTTP）");
             if (resp[1] == 0xFF)
                 return new UpstreamProbeResult(false, targetIp.ToString(), "上游拒绝当前认证方式");
 
@@ -103,12 +117,85 @@ public sealed class Socks5UpstreamProber : IUpstreamProber
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new UpstreamProbeResult(false, targetIp?.ToString(), "上游 SOCKS5 握手超时");
+            return new UpstreamProbeResult(false, targetIp?.ToString(), upstream.IsHttp ? "上游 HTTP 代理握手超时" : "上游 SOCKS5 握手超时");
         }
         catch (Exception ex)
         {
             return new UpstreamProbeResult(false, targetIp?.ToString(), ex.Message);
         }
+    }
+
+    /// <summary>检测 SOCKS5 上游是否支持 UDP ASSOCIATE（供 UI 诊断提示，即使不支持也可由内置 TCP/DoH DNS 中转桥完全接管）。</summary>
+    public async Task<bool> ProbeSocks5UdpAssociateAsync(UpstreamSettings upstream, CancellationToken ct)
+    {
+        if (upstream.IsHttp) return false;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            using var socket = await LocalHttpToSocks5Bridge.ConnectIpv4FirstAsync(upstream.Host, upstream.Port, cts.Token).ConfigureAwait(false);
+            using var stream = new NetworkStream(socket, ownsSocket: false);
+
+            bool hasAuth = !string.IsNullOrEmpty(upstream.Username);
+            await stream.WriteAsync(hasAuth ? new byte[] { 0x05, 0x02, 0x00, 0x02 } : new byte[] { 0x05, 0x01, 0x00 }, cts.Token).ConfigureAwait(false);
+            var h = new byte[2];
+            await stream.ReadExactlyAsync(h, cts.Token).ConfigureAwait(false);
+            if (h[0] != 0x05) return false;
+            if (h[1] == 0x02)
+            {
+                var u = Encoding.UTF8.GetBytes(upstream.Username ?? "");
+                var p = Encoding.UTF8.GetBytes(upstream.Password ?? "");
+                var auth = new byte[3 + u.Length + p.Length];
+                auth[0] = 0x01; auth[1] = (byte)u.Length;
+                Buffer.BlockCopy(u, 0, auth, 2, u.Length);
+                auth[2 + u.Length] = (byte)p.Length;
+                Buffer.BlockCopy(p, 0, auth, 3 + u.Length, p.Length);
+                await stream.WriteAsync(auth, cts.Token).ConfigureAwait(false);
+                var ar = new byte[2];
+                await stream.ReadExactlyAsync(ar, cts.Token).ConfigureAwait(false);
+                if (ar[1] != 0x00) return false;
+            }
+            else if (h[1] != 0x00) return false;
+
+            await stream.WriteAsync(new byte[] { 0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, cts.Token).ConfigureAwait(false);
+            var rep = new byte[4];
+            await stream.ReadExactlyAsync(rep, cts.Token).ConfigureAwait(false);
+            return rep[0] == 0x05 && rep[1] == 0x00;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<UpstreamProbeResult> ProbeHttpConnectAsync(
+        Stream stream, string resolvedIp, UpstreamSettings upstream, CancellationToken ct)
+    {
+        var sb = new StringBuilder(192);
+        sb.Append("CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n");
+        if (!string.IsNullOrEmpty(upstream.Username))
+        {
+            var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{upstream.Username}:{upstream.Password}"));
+            sb.Append("Proxy-Authorization: Basic ").Append(token).Append("\r\n");
+        }
+        sb.Append("\r\n");
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
+
+        var buf = new byte[1024];
+        int n = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
+        if (n <= 0)
+            return new UpstreamProbeResult(false, resolvedIp, "上游 HTTP 代理提前关闭连接");
+
+        var firstLine = Encoding.ASCII.GetString(buf, 0, n).Split("\r\n")[0].Trim();
+        var parts = firstLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2 || !parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase) || !int.TryParse(parts[1], out int status))
+            return new UpstreamProbeResult(false, resolvedIp, "非标准 HTTP 代理应答（若该端口是 SOCKS5，请切回 SOCKS5）");
+
+        if (status is >= 200 and < 300)
+            return new UpstreamProbeResult(true, resolvedIp, "OK");
+        if (status == 407)
+            return new UpstreamProbeResult(false, resolvedIp, "HTTP 代理账密认证失败（407）");
+        return new UpstreamProbeResult(false, resolvedIp, $"HTTP CONNECT 被拒（HTTP {status}）");
     }
 }
 
@@ -145,6 +232,11 @@ public class ProxyController : IDisposable
     private volatile bool _networkChangedFlag;
     private bool _networkEventsHooked;
     private int _reconnectCount;
+    private LocalHttpToSocks5Bridge? _httpBridge;
+    private LocalDnsTcpBridge? _dnsBridge;
+
+    public int? ActiveHttpBridgePort { get { lock (_engineGate) return _httpBridge?.ListenPort; } }
+    public int? ActiveDnsBridgePort { get { lock (_engineGate) return _dnsBridge?.ListenPort; } }
 
     public ProxyState State
     {
@@ -250,10 +342,16 @@ public class ProxyController : IDisposable
                 _networkChangedFlag = false;
             }
 
-            SetState(ProxyState.Started, autoReconnect
-                ? "链路正常（已开启断线自动重连监测）"
-                : "链路正常");
-            AppLog.Info($"进程代理已启动 → socks5://{upstream.Host}:{upstream.Port}（Handle {handle.Count} 条 / Bypass {bypass.Count} 条，自动重连：{(autoReconnect ? "开" : "关")}）");
+            var modeTags = new List<string>();
+            if (upstream.IsHttp) modeTags.Add("HTTP→SOCKS5 内置中转");
+            if (ActiveDnsBridgePort.HasValue) modeTags.Add("DNS TCP/DoH 中转（免上游 UDP）");
+            if (autoReconnect) modeTags.Add("断线自动重连");
+            var health = modeTags.Count > 0
+                ? $"链路正常（{string.Join(" · ", modeTags)}）"
+                : "链路正常";
+
+            SetState(ProxyState.Started, health);
+            AppLog.Info($"进程代理已启动 → {upstream.NormalizedScheme}://{upstream.Host}:{upstream.Port}（Handle {handle.Count} 条 / Bypass {bypass.Count} 条，{health}）");
 
             if (autoReconnect)
                 StartWatchdog(profile);
@@ -264,6 +362,7 @@ public class ProxyController : IDisposable
             lock (_engineGate)
             {
                 try { _aio.Free(); } catch { /* ignore */ }
+                DisposeBridgesLocked();
             }
             SetState(ProxyState.Stopped, "");
             throw;
@@ -293,6 +392,7 @@ public class ProxyController : IDisposable
             {
                 AppLog.Warn($"aio_free 异常：{ex.Message}");
             }
+            DisposeBridgesLocked();
         }
         SetState(ProxyState.Stopped, "");
     }
@@ -479,7 +579,7 @@ public class ProxyController : IDisposable
                             _networkChangedFlag = false;
                             var okMsg = $"已于 {DateTime.Now:HH:mm:ss} 自动重连恢复（累计恢复 {totalReconnects} 次）";
                             SetState(ProxyState.Started, okMsg);
-                            AppLog.Info($"[代理看门狗] 进程代理重连成功 → socks5://{currentProfile.Upstream.Host}:{currentProfile.Upstream.Port}");
+                            AppLog.Info($"[代理看门狗] 进程代理重连成功 → {currentProfile.Upstream.NormalizedScheme}://{currentProfile.Upstream.Host}:{currentProfile.Upstream.Port}");
                             try { Reconnected?.Invoke(totalReconnects); } catch { }
                             break;
                         }
@@ -491,7 +591,7 @@ public class ProxyController : IDisposable
                     }
                     else
                     {
-                        SetHealthMessage($"等待上游 SOCKS5 恢复（第 {attempt} 次：{recheck.Reason}）…");
+                        SetHealthMessage($"等待上游 {currentProfile.Upstream.NormalizedScheme.ToUpperInvariant()} 恢复（第 {attempt} 次：{recheck.Reason}）…");
                     }
 
                     int waitSec = backoffSecs[Math.Min(attempt - 1, backoffSecs.Length - 1)];
@@ -522,60 +622,113 @@ public class ProxyController : IDisposable
 
     // ---------- 底层 aio 初始化序列 ----------
 
+    private void DisposeBridgesLocked()
+    {
+        try { _dnsBridge?.Dispose(); } catch { }
+        _dnsBridge = null;
+        try { _httpBridge?.Dispose(); } catch { }
+        _httpBridge = null;
+    }
+
     private string InitializeEngineLocked(
         UpstreamSettings upstream,
         FilterSettings filters,
         IReadOnlyList<string> handle,
         IReadOnlyList<string> bypass)
     {
-        // 1. 驱动就绪（安装/升级 netfilter2）
-        _driver.EnsureInstalled();
+        // 先释放旧中转桥（重连重建时不遗留端口）
+        DisposeBridgesLocked();
 
-        // 2. 过滤开关（布尔值按 netch 协议传 "true"/"false" 字符串）
-        DialFlag(AioType.FilterLoopback, filters.FilterLoopback);
-        DialFlag(AioType.FilterIntranet, filters.FilterIntranet);
-        DialFlag(AioType.FilterParent, filters.FilterParent);
-        DialFlag(AioType.FilterIcmp, filters.FilterIcmp);
-        DialFlag(AioType.FilterTcp, filterValue: true);
-        DialFlag(AioType.FilterUdp, filterValue: true);
-        DialFlag(AioType.FilterDns, filters.FilterDns);
-
-        // 3. ICMP 伪装延迟
-        if (filters.FilterIcmp)
-            DialOrThrow(AioType.Icmping, Math.Max(0, filters.IcmpDelayMs).ToString());
-
-        // 4. DNS 出口（始终显式下发 DnsOnly / DnsHost / DnsPort，避免二次启动残留旧全局值）
-        DialFlag(AioType.DnsOnly, filterValue: false);
-        DialFlag(AioType.DnsProx, filters.DnsProxy);
-        if (filters.FilterDns)
+        try
         {
-            var dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
-            if (!IPAddress.TryParse(dnsHost, out _))
-                throw new ArgumentException($"DNS 地址必须是有效 IP：{dnsHost}");
-            var dnsPort = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp.ToString() : "53";
-            DialOrThrow(AioType.DnsHost, dnsHost);
-            DialOrThrow(AioType.DnsPort, dnsPort);
+            // 1. 驱动就绪（安装/升级 netfilter2）
+            _driver.EnsureInstalled();
+
+            // 2. 先解析上游地址（若为 HTTP 上游或启用本地 DNS TCP/DoH 桥，则拉起内置本地中转）
+            var upstreamIp = ResolveUpstream(upstream.Host);
+            var resolvedUpstream = upstream with { Host = upstreamIp };
+
+            bool useDnsBridge = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp);
+
+            // 3. 过滤开关（布尔值按 netch 协议传 "true"/"false" 字符串）
+            DialFlag(AioType.FilterLoopback, filters.FilterLoopback);
+            DialFlag(AioType.FilterIntranet, filters.FilterIntranet);
+            DialFlag(AioType.FilterParent, filters.FilterParent);
+            DialFlag(AioType.FilterIcmp, filters.FilterIcmp);
+            DialFlag(AioType.FilterTcp, filterValue: true);
+            DialFlag(AioType.FilterUdp, filterValue: true);
+            DialFlag(AioType.FilterDns, filters.FilterDns);
+
+            // 4. ICMP 伪装延迟
+            if (filters.FilterIcmp)
+                DialOrThrow(AioType.Icmping, Math.Max(0, filters.IcmpDelayMs).ToString());
+
+            // 5. DNS 出口：
+            //    - useDnsBridge=true：下发 DnsProx=false → Redirector 直接把 UDP:53 重定向到本地 LocalDnsTcpBridge，
+            //      再由桥经上游纯 TCP/DoH 解析，100% 摆脱上游 UDP 依赖；
+            //    - filters.FilterDns=false：下发 DnsProx=false，彻底放行系统本地 DNS，不做内核劫持。
+            DialFlag(AioType.DnsOnly, filterValue: false);
+            if (filters.FilterDns)
+            {
+                var dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
+                if (!IPAddress.TryParse(dnsHost, out _))
+                    throw new ArgumentException($"DNS 地址必须是有效 IP：{dnsHost}");
+                int dnsPortInt = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp : 53;
+
+                if (useDnsBridge)
+                {
+                    _dnsBridge = new LocalDnsTcpBridge(resolvedUpstream, dnsHost, dnsPortInt);
+                    DialFlag(AioType.DnsProx, filterValue: false);
+                    DialOrThrow(AioType.DnsHost, "127.0.0.1");
+                    DialOrThrow(AioType.DnsPort, _dnsBridge.ListenPort.ToString());
+                }
+                else
+                {
+                    DialFlag(AioType.DnsProx, filters.DnsProxy);
+                    DialOrThrow(AioType.DnsHost, dnsHost);
+                    DialOrThrow(AioType.DnsPort, dnsPortInt.ToString());
+                }
+            }
+            else
+            {
+                DialFlag(AioType.DnsProx, filterValue: false);
+            }
+
+            // 6. 上游连接（HTTP 上游自动经 LocalHttpToSocks5Bridge 转换为本地 SOCKS5 喂给 Redirector.bin）
+            if (upstream.IsHttp)
+            {
+                _httpBridge = new LocalHttpToSocks5Bridge(upstreamIp, upstream.Port, upstream.Username, upstream.Password);
+                DialOrThrow(AioType.TgtHost, "127.0.0.1");
+                DialOrThrow(AioType.TgtPort, _httpBridge.ListenPort.ToString());
+                DialOrThrow(AioType.TgtUser, "");
+                DialOrThrow(AioType.TgtPass, "");
+            }
+            else
+            {
+                DialOrThrow(AioType.TgtHost, upstreamIp);
+                DialOrThrow(AioType.TgtPort, upstream.Port.ToString());
+                DialOrThrow(AioType.TgtUser, upstream.Username ?? "");
+                DialOrThrow(AioType.TgtPass, upstream.Password ?? "");
+            }
+
+            // 7. 规则名单
+            _aio.Dial(AioType.ClrName, "");
+            foreach (var b in bypass)
+                DialOrThrow(AioType.BypName, b);
+            foreach (var h in handle)
+                DialOrThrow(AioType.AddName, h);
+
+            // 8. 启动（aio_init 内部：WSAStartup → 提权 → 监听线程 → nf_init → 内核规则）
+            if (!_aio.Init())
+                throw new InvalidOperationException("aio_init 失败：拦截引擎启动被拒绝");
+
+            return upstreamIp;
         }
-
-        // 5. 上游 SOCKS5（始终显式下发 TgtUser / TgtPass，空值传 "" 覆盖旧值）
-        var upstreamIp = ResolveUpstream(upstream.Host);
-        DialOrThrow(AioType.TgtHost, upstreamIp);
-        DialOrThrow(AioType.TgtPort, upstream.Port.ToString());
-        DialOrThrow(AioType.TgtUser, upstream.Username ?? "");
-        DialOrThrow(AioType.TgtPass, upstream.Password ?? "");
-
-        // 6. 规则名单
-        _aio.Dial(AioType.ClrName, "");
-        foreach (var b in bypass)
-            DialOrThrow(AioType.BypName, b);
-        foreach (var h in handle)
-            DialOrThrow(AioType.AddName, h);
-
-        // 7. 启动（aio_init 内部：WSAStartup → 提权 → 监听线程 → nf_init → 内核规则）
-        if (!_aio.Init())
-            throw new InvalidOperationException("aio_init 失败：拦截引擎启动被拒绝");
-
-        return upstreamIp;
+        catch
+        {
+            DisposeBridgesLocked();
+            throw;
+        }
     }
 
     /// <summary>上游地址：域名解析为 IP；已是 IP 原样返回。</summary>

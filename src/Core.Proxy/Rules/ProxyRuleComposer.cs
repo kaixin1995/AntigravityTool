@@ -35,6 +35,7 @@ public static class ProxyRuleComposer
     };
 
     public const string DesktopFallbackDirPattern = @"\\[Aa]ntigravity([\s._-]*([Ii][Dd][Ee]|[Dd]esktop))?\\";
+    public const string DesktopFallbackExePattern = @"(^|\\)[Aa]ntigravity([^\\]*(\.[Ee][Xx][Ee]))?$";
     public const string DesktopFallbackLsPattern = @"[Ll]anguage_server[^\\]*(\.[Ee][Xx][Ee])?$";
     public const string CliFallbackPattern = @"(^|\\)([Aa][Gg][Yy]|[Aa]ntigravity[-_]?[Cc][Ll][Ii])(\.[Ee][Xx][Ee])?$";
 
@@ -74,6 +75,7 @@ public static class ProxyRuleComposer
                     AddHandle(regex, "Desktop", isAuto: true);
             }
             AddHandle(DesktopFallbackDirPattern, "Desktop 兜底", isAuto: true);
+            AddHandle(DesktopFallbackExePattern, "Desktop 兜底", isAuto: true);
             AddHandle(DesktopFallbackLsPattern, "Desktop 兜底", isAuto: true);
         }
 

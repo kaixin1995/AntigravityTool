@@ -129,6 +129,8 @@ public class UpstreamProxyConfig
 public class DnsConfig
 {
     public bool DnsProxy { get; set; } = true;
+    /// <summary>启用内置本地 DNS 中转桥（UDP→TCP/DoH）：彻底摆脱对上游 UDP 转发的依赖，同时兼容 HTTP 上游代理。</summary>
+    public bool UseTcpRelay { get; set; } = true;
     public string DnsHost { get; set; } = "1.1.1.1";
     public string DnsPort { get; set; } = "53";
 }
@@ -136,7 +138,7 @@ public class DnsConfig
 public class FilterConfig
 {
     public bool Loopback { get; set; } = false;   // false = 放行回环（防死循环，对齐 netch 默认）
-    public bool Intranet { get; set; } = true;
+    public bool Intranet { get; set; } = false;   // false = 放行局域网（避免误拦内网路由器 DNS 与内网服务）
     public bool Parent { get; set; } = true;
     public bool Icmp { get; set; } = true;
     public int IcmpDelayMs { get; set; } = 10;

@@ -64,7 +64,15 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     public bool IsSelfUpstream => string.Equals(SelfProxyMode, SelfProxyModes.Upstream, StringComparison.OrdinalIgnoreCase);
     public bool IsSelfDirect => string.Equals(SelfProxyMode, SelfProxyModes.Direct, StringComparison.OrdinalIgnoreCase);
 
-    // ----- 上游 SOCKS5 -----
+    // ----- 上游代理（SOCKS5 / HTTP） -----
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsUpstreamSocks5))]
+    [NotifyPropertyChangedFor(nameof(IsUpstreamHttp))]
+    private string _upstreamType = "socks5";
+
+    public bool IsUpstreamSocks5 => !IsUpstreamHttp;
+    public bool IsUpstreamHttp => string.Equals(UpstreamType, "http", StringComparison.OrdinalIgnoreCase);
+
     [ObservableProperty] private string _upstreamHost = "127.0.0.1";
     [ObservableProperty] private string _upstreamPortText = "1080";
     [ObservableProperty] private string _upstreamUser = "";
@@ -76,9 +84,10 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     // ----- DNS 与过滤 -----
     [ObservableProperty] private bool _autoReconnect = true;
     [ObservableProperty] private bool _dnsProxy = true;
+    [ObservableProperty] private bool _dnsUseTcpRelay = true;
     [ObservableProperty] private string _dnsHost = "1.1.1.1";
     [ObservableProperty] private string _dnsPort = "53";
-    [ObservableProperty] private bool _filterIntranet = true;
+    [ObservableProperty] private bool _filterIntranet = false;
     [ObservableProperty] private bool _filterParent = true;
     [ObservableProperty] private bool _filterIcmp = true;
     [ObservableProperty] private string _icmpDelay = "10";
@@ -141,6 +150,35 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (IsStopAction) Toast?.Invoke("断线自动重连开关已保存，下次启动代理生效");
     }
 
+    partial void OnDnsUseTcpRelayChanged(bool value)
+    {
+        if (_loading || AppServices.Config is null) return;
+        AppServices.Config.Proxy.Dns.UseTcpRelay = value;
+        AppServices.SaveConfig();
+        if (IsStopAction) Toast?.Invoke("DNS 中转模式已保存，重启进程代理后生效");
+    }
+
+    [RelayCommand]
+    private void SetUpstreamType(string type)
+    {
+        var normalized = string.Equals(type, "http", StringComparison.OrdinalIgnoreCase) ? "http" : "socks5";
+        if (string.Equals(UpstreamType, normalized, StringComparison.OrdinalIgnoreCase)) return;
+
+        UpstreamType = normalized;
+        TestResult = "";
+        if (AppServices.Config is not null)
+        {
+            AppServices.Config.Proxy.Upstream.Type = normalized;
+            AppServices.SaveConfig();
+        }
+        RefreshSelfRoutePreview();
+
+        var label = normalized == "http" ? "HTTP（自动启用内置 SOCKS5→HTTP 中转桥）" : "SOCKS5";
+        Toast?.Invoke(IsStopAction
+            ? $"上游协议已切为 {label}，重启进程代理后生效"
+            : $"上游协议已切为 {label}");
+    }
+
     partial void OnProxyDesktopChanged(bool value)
     {
         if (_loading || AppServices.Config is null) return;
@@ -193,8 +231,9 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         SelfProxyMode = normalized;
         SelfConnectivityText = "";
 
-        // 同步当前界面上填写的上游配置，避免用户改完端口直接点“上游 SOCKS5”却仍读旧端口
+        // 同步当前界面上填写的上游配置，避免用户改完端口或协议直接点“上游代理”却仍读旧值
         var c = AppServices.Config.Proxy;
+        c.Upstream.Type = IsUpstreamHttp ? "http" : "socks5";
         c.Upstream.Host = UpstreamHost.Trim();
         if (int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536)
             c.Upstream.Port = p;
@@ -206,7 +245,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
         Toast?.Invoke(normalized switch
         {
-            SelfProxyModes.Upstream => "本程序自身已切为「上游 SOCKS5」（无需启动进程代理即可生效）",
+            SelfProxyModes.Upstream => $"本程序自身已切为「上游 {(IsUpstreamHttp ? "HTTP" : "SOCKS5")} 代理」（无需启动进程代理即可生效）",
             SelfProxyModes.Direct => "本程序自身已切为「强制直连」（不使用任何代理）",
             _ => "本程序自身已切为「跟随系统代理」（无系统代理时自动直连）",
         });
@@ -270,7 +309,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             port,
             UpstreamUser,
             UpstreamPassword,
-            AppServices.Config?.Proxy.Upstream.Type ?? "socks5");
+            IsUpstreamHttp ? "http" : "socks5");
         var desc = opts.DescribeEffectiveRoute();
         SelfRouteBadgeText = desc.BadgeText;
         SelfRouteBadgeKind = desc.BadgeKind;
@@ -360,12 +399,14 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
             SelfProxyMode = c.EffectiveSelfProxyMode;
 
+            UpstreamType = string.Equals(c.Upstream.Type, "http", StringComparison.OrdinalIgnoreCase) ? "http" : "socks5";
             UpstreamHost = c.Upstream.Host;
             UpstreamPortText = c.Upstream.Port.ToString();
             UpstreamUser = c.Upstream.Username;
             UpstreamPassword = c.Upstream.Password;
             AutoReconnect = c.AutoReconnect;
             DnsProxy = c.Dns.DnsProxy;
+            DnsUseTcpRelay = c.Dns.UseTcpRelay;
             DnsHost = c.Dns.DnsHost;
             DnsPort = c.Dns.DnsPort;
             FilterIntranet = c.Filters.Intranet;
@@ -651,12 +692,14 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         c.Targets.CliPath = string.IsNullOrWhiteSpace(CliPathInput) ? null : CliPathInput.Trim();
         c.SetSelfProxyMode(SelfProxyMode);
 
+        c.Upstream.Type = IsUpstreamHttp ? "http" : "socks5";
         c.Upstream.Host = UpstreamHost.Trim();
         c.Upstream.Port = int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536 ? p : 1080;
         c.Upstream.Username = UpstreamUser;
         c.Upstream.Password = UpstreamPassword;
         c.AutoReconnect = AutoReconnect;
         c.Dns.DnsProxy = DnsProxy;
+        c.Dns.UseTcpRelay = DnsUseTcpRelay;
         c.Dns.DnsHost = DnsHost.Trim();
         c.Dns.DnsPort = DnsPort.Trim();
         c.Filters.Intranet = FilterIntranet;
@@ -707,7 +750,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
             if (handle.Count == 0)
             {
-                Toast?.Invoke("请至少启用一个进程代理目标（Desktop / CLI）或添加自定义 Handle 规则；若仅需本程序自身代理，选择「上游 SOCKS5」即可直接生效，无需启动进程代理");
+                Toast?.Invoke("请至少启用一个进程代理目标（Desktop / CLI）或添加自定义 Handle 规则；若仅需本程序自身代理，选择「上游代理」即可直接生效，无需启动进程代理");
                 return;
             }
 
@@ -718,11 +761,18 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            var upstream = new UpstreamSettings(c.Upstream.Host, c.Upstream.Port, c.Upstream.Username, c.Upstream.Password);
+            var upstream = new UpstreamSettings(c.Upstream.Host, c.Upstream.Port, c.Upstream.Username, c.Upstream.Password, c.Upstream.Type);
             var filters = new FilterSettings(
-                FilterLoopback: false, FilterIntranet: c.Filters.Intranet, FilterParent: c.Filters.Parent,
-                FilterIcmp: c.Filters.Icmp, IcmpDelayMs: c.Filters.IcmpDelayMs,
-                FilterDns: true, DnsProxy: c.Dns.DnsProxy, DnsHost: c.Dns.DnsHost, DnsPort: c.Dns.DnsPort);
+                FilterLoopback: false,
+                FilterIntranet: c.Filters.Intranet,
+                FilterParent: c.Filters.Parent,
+                FilterIcmp: c.Filters.Icmp,
+                IcmpDelayMs: c.Filters.IcmpDelayMs,
+                FilterDns: c.Dns.DnsProxy,
+                DnsProxy: c.Dns.DnsProxy,
+                DnsHost: c.Dns.DnsHost,
+                DnsPort: c.Dns.DnsPort,
+                UseLocalDnsBridge: c.Dns.UseTcpRelay || upstream.IsHttp);
 
             await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect));
             AppServices.TrafficStats.Start();
@@ -731,7 +781,11 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             if (c.Targets.ProxyDesktop) enabledNames.Add("Desktop");
             if (c.Targets.ProxyCli) enabledNames.Add("CLI");
             var label = enabledNames.Count > 0 ? $"（目标：{string.Join(" + ", enabledNames)}）" : "";
-            Toast?.Invoke($"进程代理已启动{label}");
+            var bridgeNotes = new List<string>();
+            if (AppServices.Proxy.ActiveHttpBridgePort.HasValue) bridgeNotes.Add("HTTP中转");
+            if (AppServices.Proxy.ActiveDnsBridgePort.HasValue) bridgeNotes.Add("TCP/DoH DNS中转");
+            var bridgeSuffix = bridgeNotes.Count > 0 ? $" · 已启用 {string.Join(" + ", bridgeNotes)}" : "";
+            Toast?.Invoke($"进程代理已启动{label}{bridgeSuffix}");
         }
         catch (Exception ex)
         {
@@ -777,24 +831,32 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task TestUpstreamAsync()
     {
-        TestResult = "正在测试 SOCKS5 握手…";
-        TestSucceeded = false;
         SaveFromUi();
+        var c = AppServices.Config.Proxy.Upstream;
+        var upstream = new UpstreamSettings(c.Host, c.Port, c.Username, c.Password, c.Type);
+        TestResult = upstream.IsHttp ? "正在测试 HTTP CONNECT 隧道…" : "正在测试 SOCKS5 握手与 UDP 能力…";
+        TestSucceeded = false;
         try
         {
-            var c = AppServices.Config.Proxy.Upstream;
-            var upstream = new UpstreamSettings(c.Host, c.Port, c.Username, c.Password);
             var probe = await Task.Run(() => Socks5UpstreamProber.Default.ProbeAsync(upstream, CancellationToken.None));
             TestSucceeded = probe.Healthy;
-            if (probe.Healthy)
-            {
-                var authMode = string.IsNullOrEmpty(c.Username) ? "免认证" : "账密认证";
-                TestResult = $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}）";
-            }
-            else
+            if (!probe.Healthy)
             {
                 TestResult = $"✗ {probe.Reason}";
+                return;
             }
+
+            var authMode = string.IsNullOrEmpty(c.Username) ? "免认证" : "账密认证";
+            if (upstream.IsHttp)
+            {
+                TestResult = $"✓ HTTP CONNECT 正常（{authMode}，{probe.ResolvedIp}:{c.Port} → 自动走内置中转桥）";
+                return;
+            }
+
+            var udpOk = await Task.Run(() => Socks5UpstreamProber.Default.ProbeSocks5UdpAssociateAsync(upstream, CancellationToken.None));
+            TestResult = udpOk
+                ? $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}，支持 UDP）"
+                : $"✓ SOCKS5 TCP 正常（{authMode}，{probe.ResolvedIp}:{c.Port}，无 UDP → 内置 TCP/DoH DNS 中转兼容）";
         }
         catch (Exception ex)
         {

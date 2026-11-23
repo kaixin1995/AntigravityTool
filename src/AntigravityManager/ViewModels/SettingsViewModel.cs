@@ -104,7 +104,7 @@ public partial class SettingsViewModel : ObservableObject
         SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
         Toast?.Invoke(normalized switch
         {
-            SelfProxyModes.Upstream => "本程序自身已切为「上游 SOCKS5」",
+            SelfProxyModes.Upstream => "本程序自身已切为「上游代理」",
             SelfProxyModes.Direct => "本程序自身已切为「强制直连」",
             _ => "本程序自身已切为「跟随系统代理」",
         });

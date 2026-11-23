@@ -158,7 +158,7 @@
                                              Content="跟随系统" IsChecked="{Binding IsSelfSystem, Mode=OneWay}"
                                              Command="{Binding SetSelfProxyModeCommand}" CommandParameter="system"/>
                                 <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeSettings"
-                                             Content="上游 SOCKS5" IsChecked="{Binding IsSelfUpstream, Mode=OneWay}"
+                                             Content="上游代理" IsChecked="{Binding IsSelfUpstream, Mode=OneWay}"
                                              Command="{Binding SetSelfProxyModeCommand}" CommandParameter="upstream"/>
                                 <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeSettings"
                                              Content="强制直连" IsChecked="{Binding IsSelfDirect, Mode=OneWay}"

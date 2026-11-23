@@ -25,7 +25,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="进程代理" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="基于 netfilter2 内核驱动按进程路径精准分流 → 上游 SOCKS5"
+                    <TextBlock Text="基于 netfilter2 内核驱动按进程路径精准分流 → 上游代理（SOCKS5 / HTTP）"
                                Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -162,7 +162,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="代理目标与网络策略" Style="{DynamicResource TextSection}"/>
-                            <TextBlock Text="所有代理均按需可选、绝不强制：Desktop / CLI 各自独立开关，本程序自身可自由选择跟随系统、上游 SOCKS5 或强制直连。"
+                            <TextBlock Text="所有代理均按需可选、绝不强制：Desktop / CLI 各自独立开关，本程序自身可自由选择跟随系统、上游代理或强制直连。"
                                        Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Command="{Binding RescanClientsCommand}" VerticalAlignment="Center">
@@ -378,7 +378,7 @@
                                                      IsChecked="{Binding IsSelfSystem, Mode=OneWay}"
                                                      Command="{Binding SetSelfProxyModeCommand}" CommandParameter="system"/>
                                         <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeProxyView"
-                                                     Content="上游 SOCKS5" ToolTip="本程序所有 OAuth 与配额请求经由下方配置的上游 SOCKS5 代理"
+                                                     Content="上游代理" ToolTip="本程序所有 OAuth 与配额请求经由下方配置的上游 SOCKS5 / HTTP 代理"
                                                      IsChecked="{Binding IsSelfUpstream, Mode=OneWay}"
                                                      Command="{Binding SetSelfProxyModeCommand}" CommandParameter="upstream"/>
                                         <RadioButton Style="{DynamicResource SegmentTab}" GroupName="selfProxyModeProxyView"
@@ -447,10 +447,10 @@
                     <ColumnDefinition Width="14"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <!-- 左：上游 SOCKS5 -->
+                <!-- 左：上游代理（SOCKS5 / HTTP） -->
                 <Border Grid.Column="0" Style="{DynamicResource Card}">
                     <StackPanel>
-                        <TextBlock Text="上游代理（SOCKS5）" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
+                        <TextBlock Text="上游代理（SOCKS5 / HTTP）" Style="{DynamicResource TextSection}" Margin="0,0,0,14"/>
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="74"/>
@@ -461,22 +461,39 @@
                                 <RowDefinition Height="44"/>
                                 <RowDefinition Height="44"/>
                                 <RowDefinition Height="44"/>
+                                <RowDefinition Height="44"/>
                             </Grid.RowDefinitions>
 
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="服务器" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="协议" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <Border Grid.Row="0" Grid.Column="1" Background="{DynamicResource Brush.Base}"
+                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                    CornerRadius="9" Padding="3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="upstreamTypeProxyView"
+                                                 Content="SOCKS5" ToolTip="标准 SOCKS5 代理（无论上游是否支持 UDP 均兼容）"
+                                                 IsChecked="{Binding IsUpstreamSocks5, Mode=OneWay}"
+                                                 Command="{Binding SetUpstreamTypeCommand}" CommandParameter="socks5"/>
+                                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="upstreamTypeProxyView"
+                                                 Content="HTTP" ToolTip="HTTP CONNECT 代理（自动启用内置 SOCKS5→HTTP 中转桥）"
+                                                 IsChecked="{Binding IsUpstreamHttp, Mode=OneWay}"
+                                                 Command="{Binding SetUpstreamTypeCommand}" CommandParameter="http"/>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="服务器" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
                                      Text="{Binding UpstreamHost, UpdateSourceTrigger=PropertyChanged}" Tag="127.0.0.1"/>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="端口" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="端口" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
                                      Text="{Binding UpstreamPortText, UpdateSourceTrigger=PropertyChanged}" Tag="1080"/>
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="用户名" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource Input}" VerticalAlignment="Center"
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="用户名" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="3" Grid.Column="1" Style="{DynamicResource Input}" VerticalAlignment="Center"
                                      Text="{Binding UpstreamUser, UpdateSourceTrigger=PropertyChanged}" Tag="留空表示免认证"/>
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="密码" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <Grid Grid.Row="3" Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="密码" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                            <Grid Grid.Row="4" Grid.Column="1" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -512,7 +529,7 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" Style="{DynamicResource BtnSecondary}" Content="测试 SOCKS5 握手"
+                            <Button Grid.Column="0" Style="{DynamicResource BtnSecondary}" Content="测试上游代理"
                                     Command="{Binding TestUpstreamCommand}"/>
                             <TextBlock Grid.Column="1" Text="{Binding TestResult}" FontSize="12" FontWeight="Medium"
                                        VerticalAlignment="Center" HorizontalAlignment="Right"
@@ -530,6 +547,11 @@
                                 </TextBlock.Style>
                             </TextBlock>
                         </Grid>
+
+                        <Border Style="{DynamicResource CardInset}" Margin="0,14,0,0" Padding="11,8">
+                            <TextBlock Text="兼容说明：内置纯 TCP/DoH DNS 中转与 HTTP→SOCKS5 协议桥，无论上游是否支持 UDP、或仅提供 HTTP 端口，均开箱即用。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11" TextWrapping="Wrap"/>
+                        </Border>
                     </StackPanel>
                 </Border>
 
@@ -547,20 +569,23 @@
                                     Command="{Binding UninstallDriverCommand}"/>
                         </Grid>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="断线自动重连（监测上游 SOCKS5、驱动与休眠唤醒，推荐）"
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="断线自动重连（监测上游代理、驱动与休眠唤醒，推荐）"
                                   IsChecked="{Binding AutoReconnect}" Margin="0,0,0,12"/>
 
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="DNS 经代理远程解析（防 DNS 泄漏，推荐）"
                                   IsChecked="{Binding DnsProxy}" Margin="0,0,0,12"/>
 
-                        <StackPanel Orientation="Horizontal" Margin="51,0,0,12">
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="DNS 走 TCP/DoH 中转（兼容无 UDP 与 HTTP，推荐）"
+                                  IsChecked="{Binding DnsUseTcpRelay}" IsEnabled="{Binding DnsProxy}" Margin="0,0,0,12"/>
+
+                        <StackPanel Orientation="Horizontal" Margin="51,0,0,12" IsEnabled="{Binding DnsProxy}">
                             <TextBlock Text="DNS 服务器" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                             <TextBox Style="{DynamicResource InputMono}" Width="136" Text="{Binding DnsHost}" Tag="1.1.1.1"/>
                             <TextBlock Text=":" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="6,0"/>
                             <TextBox Style="{DynamicResource InputMono}" Width="72" Text="{Binding DnsPort}" Tag="53"/>
                         </StackPanel>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="拦截局域网流量（始终放行 127.0.0.1 回环）"
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="拦截局域网流量（默认关闭，避免误拦内网 DNS）"
                                   IsChecked="{Binding FilterIntranet}" Margin="0,0,0,12"/>
 
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="跟随父进程（自动代理 IDE / CLI 拉起的子进程）"
@@ -574,7 +599,7 @@
                         </StackPanel>
 
                         <Border Style="{DynamicResource CardInset}" Margin="0,14,0,0" Padding="11,8">
-                            <TextBlock Text="说明：本进程代理基于 netfilter2 按进程路径正则分流，不支持按 IP/CIDR 网段单独绕过。"
+                            <TextBlock Text="说明：本进程代理基于 netfilter2 按进程路径正则分流，开启 TCP/DoH 中转后即使上游关闭 UDP 也能正常解析域名。"
                                        Style="{DynamicResource TextMuted}" FontSize="11" TextWrapping="Wrap"/>
                         </Border>
                     </StackPanel>

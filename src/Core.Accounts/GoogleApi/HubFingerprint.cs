@@ -159,7 +159,7 @@ public sealed record OutboundProxyOptions(
                 }
                 return new OutboundRouteDescription(
                     "自动直连", "muted",
-                    "未检测到系统代理，当前直连；如网络直连不了 Google，可切为「上游 SOCKS5」或开启系统代理",
+                    "未检测到系统代理，当前直连；如网络直连不了 Google，可切为「上游代理」或开启系统代理",
                     "自动直连",
                     UsesProxy: false);
         }

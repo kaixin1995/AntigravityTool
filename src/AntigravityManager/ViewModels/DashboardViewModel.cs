@@ -260,7 +260,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Config is null) return;
         var up = AppServices.Config.Proxy.Upstream;
-        UpstreamSummary = $"SOCKS5  {up.Host}:{up.Port}";
+        var scheme = string.Equals(up.Type, "http", StringComparison.OrdinalIgnoreCase) ? "HTTP" : "SOCKS5";
+        UpstreamSummary = $"{scheme}  {up.Host}:{up.Port}";
         var selfDesc = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute();
         SelfRouteSummary = $"本程序：{selfDesc.ShortLabel}";
     }
