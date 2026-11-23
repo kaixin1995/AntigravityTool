@@ -274,4 +274,72 @@ public class OAuthDiagnosticsTests
         Assert.Contains("127.0.0.1:10808", msg);
         Assert.DoesNotContain("The operation was canceled", msg);
     }
+
+    [Fact]
+    public void AccountCapabilityExtractor_DetectsHydrogenClaude55Gpt120BAndArgonEffortChips()
+    {
+        var resetWk = DateTimeOffset.UtcNow.AddDays(6).AddHours(21).ToString("O");
+        var acc = new Account
+        {
+            Email = "pro@gmail.com",
+            RawTier = "g1-pro-tier",
+            SubscriptionTier = "PRO",
+            QuotaGroups = new List<QuotaGroup>
+            {
+                new() { DisplayName = "Gemini Models", Buckets = { new QuotaBucket { BucketId = "gemini-weekly", Window = "weekly", RemainingFraction = 0.85, ResetTime = resetWk } } },
+                new() { DisplayName = "Gemini 4 Argon", Buckets = { new QuotaBucket { BucketId = "gemini-argon-wtu-weekly", Window = "weekly", RemainingFraction = 1.0, ResetTime = resetWk } } },
+            },
+            Models = new List<ModelQuota>
+            {
+                new() { Name = "gemini-4-hydrogen-high", DisplayName = "Gemini 4 Hydrogen (High)", Percentage = 68 },
+                new() { Name = "gemini-4-argon-high", DisplayName = "Gemini 4 Argon (High)", Percentage = 100 },
+                new() { Name = "gemini-4-argon-medium", DisplayName = "Gemini 4 Argon (Medium)", Percentage = 100 },
+                new() { Name = "gemini-4-argon-low", DisplayName = "Gemini 4 Argon (Low)", Percentage = 100 },
+                new() { Name = "gemini-4-neon-high", DisplayName = "Gemini 4 Neon (High)", Percentage = 77 },
+                new() { Name = "gemini-3.8-flash-high", DisplayName = "Gemini 3.8 Flash (High)", Percentage = 68 },
+                new() { Name = "claude-opus-5-5-high", DisplayName = "Claude Opus 5.5 (High)", Percentage = 43 },
+                new() { Name = "gpt-oss-120b-medium", DisplayName = "GPT-OSS 120B (Medium)", Percentage = 43 },
+            },
+        };
+
+        var caps = AccountCapabilityExtractor.Analyze(acc);
+        Assert.Equal("PRO", caps.EffectiveTier);
+        Assert.Contains(caps.Badges, b => b.Label == "✦ Hydrogen");
+        Assert.Contains(caps.Badges, b => b.Label == "Claude 5.5");
+        Assert.Contains(caps.Badges, b => b.Label == "GPT-120B");
+        Assert.Equal("Gemini 4 / 3.8", caps.GeminiVersionTitle);
+        Assert.Equal("Claude 5.5 / GPT", caps.ClaudeVersionTitle);
+        Assert.True(caps.HasArgonQuota);
+        Assert.Equal("Gemini 4 Argon / Neon 周配额", caps.ArgonTitle);
+        Assert.Equal(new[] { "High", "Med", "Low" }, caps.ArgonEffortChips.Select(c => c.Label).ToArray());
+        Assert.Equal(100, caps.ArgonPct);
+    }
+
+    [Fact]
+    public void AccountCapabilityExtractor_PersonalStandardTierResolvesToFreeAndDetectsClaude46()
+    {
+        var acc = new Account
+        {
+            Email = "free@gmail.com",
+            RawTier = "standard-tier",
+            SubscriptionTier = "ENTERPRISE", // 模拟旧缓存误标
+            Token = new TokenData { IsGcpTos = false },
+            Models = new List<ModelQuota>
+            {
+                new() { Name = "gemini-3.8-flash-high", DisplayName = "Gemini 3.8 Flash (High)", Percentage = 100 },
+                new() { Name = "gemini-3.5-flash-lite", DisplayName = "Gemini 3.5 Flash Lite", Percentage = 100 },
+                new() { Name = "claude-sonnet-4-6", DisplayName = "Claude Sonnet 4.6 (Thinking)", Percentage = 100 },
+                new() { Name = "gpt-oss-120b-medium", DisplayName = "GPT-OSS 120B (Medium)", Percentage = 100 },
+            },
+        };
+
+        var caps = AccountCapabilityExtractor.Analyze(acc);
+        Assert.Equal("FREE", caps.EffectiveTier);
+        Assert.DoesNotContain(caps.Badges, b => b.Label.Contains("Hydrogen"));
+        Assert.Contains(caps.Badges, b => b.Label == "Claude 4.6");
+        Assert.Contains(caps.Badges, b => b.Label == "GPT-120B");
+        Assert.Equal("Gemini 3.8 / 3.5", caps.GeminiVersionTitle);
+        Assert.Equal("Claude 4.6 / GPT", caps.ClaudeVersionTitle);
+        Assert.False(caps.HasArgonQuota);
+    }
 }

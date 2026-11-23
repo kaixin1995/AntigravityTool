@@ -6,18 +6,19 @@ namespace Core.Accounts.Tests;
 public class SubscriptionTierTests
 {
     [Theory]
-    [InlineData("free-tier", "FREE")]
-    [InlineData("g1-pro-tier", "PRO")]
-    [InlineData("g1-ultra-tier", "ULTRA")]
-    [InlineData("standard-tier", "ENTERPRISE")]
-    [InlineData("GCP_ENTERPRISE_TIER", "ENTERPRISE")]
-    [InlineData("helium", "ULTRA")]
-    [InlineData("Antigravity Starter Quota", "FREE")]
-    [InlineData("Google AI Pro", "PRO")]
-    [InlineData("", "")]
-    public void Normalize_MapsUpstreamTiers(string input, string expected)
+    [InlineData("free-tier", false, "FREE")]
+    [InlineData("g1-pro-tier", false, "PRO")]
+    [InlineData("g1-ultra-tier", false, "ULTRA")]
+    [InlineData("standard-tier", false, "FREE")]
+    [InlineData("standard-tier", true, "ENTERPRISE")]
+    [InlineData("GCP_ENTERPRISE_TIER", false, "ENTERPRISE")]
+    [InlineData("helium", false, "ULTRA")]
+    [InlineData("Antigravity Starter Quota", false, "FREE")]
+    [InlineData("Google AI Pro", false, "PRO")]
+    [InlineData("", false, "")]
+    public void Normalize_MapsUpstreamTiers(string input, bool isGcpEnterprise, string expected)
     {
-        Assert.Equal(expected, SubscriptionTier.Normalize(input));
+        Assert.Equal(expected, SubscriptionTier.Normalize(input, isGcpEnterprise));
     }
 
     [Fact]

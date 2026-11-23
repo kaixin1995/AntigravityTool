@@ -529,12 +529,14 @@ public class SwitchService
                 : all.FirstOrDefault(a => a.Token.RefreshToken == rt)?.Id;
             string? ByEmail(string? email) => string.IsNullOrEmpty(email) ? null
                 : all.FirstOrDefault(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase))?.Id;
+            string? ById(string? id) => string.IsNullOrEmpty(id) ? null
+                : all.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase))?.Id;
 
             var keyringId = (hasClassic || hasIde || hasCli) ? ByRt(KeyringStore.ReadRefreshToken()) : null;
 
             string? agyId = null;
             if (hasCli)
-                agyId = ByRt(FileCredentialStore.ReadAgyRefreshToken()) ?? keyringId;
+                agyId = ByRt(FileCredentialStore.ReadAgyRefreshToken()) ?? keyringId ?? ById(_config.Switch.CurrentAgyAccountId);
 
             string? ideId = null;
             if (hasIde)
@@ -543,7 +545,7 @@ public class SwitchService
                 var ideDb = VscDbInjector.FindExistingDb(ideExe, running.IdeUserDataDir, ideTarget: true);
                 var ideEmail = ideDb is null ? null : (VscDbInjector.ReadKey(ideDb, "agy.onboarding.lastLoginUsername")
                     ?? VscDbInjector.ReadKey(ideDb, "jetski.onboarding.lastLoginUsername"));
-                ideId = ByEmail(ideEmail) ?? keyringId;
+                ideId = ByEmail(ideEmail) ?? keyringId ?? ById(_config.Switch.CurrentIdeAccountId);
             }
 
             string? classicId = null;
@@ -553,7 +555,7 @@ public class SwitchService
                 var classicDb = VscDbInjector.FindExistingDb(classicExe, null, ideTarget: false);
                 var classicEmail = classicDb is null ? null : (VscDbInjector.ReadKey(classicDb, "jetski.onboarding.lastLoginUsername")
                     ?? VscDbInjector.ReadKey(classicDb, "agy.onboarding.lastLoginUsername"));
-                classicId = ByEmail(classicEmail) ?? keyringId;
+                classicId = ByEmail(classicEmail) ?? keyringId ?? ById(_config.Switch.CurrentClassicAccountId);
             }
 
             return (installed, classicId, ideId, agyId);

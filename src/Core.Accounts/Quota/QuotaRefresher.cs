@@ -256,7 +256,7 @@ public class QuotaRefresher
         if (modelsError?.RateLimited == true)
         {
             account.RawTier = rawTier ?? account.RawTier;
-            account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier);
+            account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier, account.Token.IsGcpTos);
             bool hasCached = account.QuotaGroups.Count > 0 || account.Models.Count > 0;
             return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: false,
                 hasCached ? "配额接口限流（429），已保留上次缓存配额" : "配额接口限流（429），请稍后重试",
@@ -277,9 +277,9 @@ public class QuotaRefresher
             ApplyModels(account, modelsResponse);
         }
 
-        // 5. tier 归一化
+        // 5. tier 归一化（个人号 standard-tier 归为 FREE，GCP 企业号归为 ENTERPRISE）
         account.RawTier = rawTier ?? account.RawTier;
-        account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier);
+        account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier, account.Token.IsGcpTos);
 
         return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: false, modelsError?.Error);
     }

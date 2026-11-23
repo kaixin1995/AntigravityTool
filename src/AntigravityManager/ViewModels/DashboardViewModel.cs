@@ -85,6 +85,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public event Func<Task<(int Ok, int Fail)>>? RemoteQuotaRefreshRequested;
     public event Func<SwitchTarget, string?, Task>? LaunchClientRequested;
     public event Action? AccountQuotaUpdated;
+    public event Action<Account?, string>? ActiveAccountDetected;
 
     public DashboardViewModel()
     {
@@ -169,7 +170,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             foreach (var a in accounts)
             {
                 if (a.Disabled || a.HasSystemLock) continue;
-                double tierScore = a.SubscriptionTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
+                var effTier = AccountCapabilityExtractor.Analyze(a).EffectiveTier;
+                double tierScore = effTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
                 double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
                 double quota = AveragePoolPct(a);
                 double lruHours = Math.Min(100, Math.Max(0, (Account.NowSec() - a.LastUsed) / 3600.0));
@@ -186,9 +188,11 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             }
             else
             {
+                var bestCaps = AccountCapabilityExtractor.Analyze(best);
                 BestAccountText = best.DisplayName;
-                BestAccountTier = best.SubscriptionTier ?? "FREE";
-                BestAccountSubtitle = $"{best.Email}  ·  周池均值 {AveragePoolPct(best):0}%";
+                BestAccountTier = bestCaps.EffectiveTier;
+                var capTag = bestCaps.Badges.Count > 0 ? $"  ·  {string.Join(" / ", bestCaps.Badges.Select(b => b.Label))}" : "";
+                BestAccountSubtitle = $"{best.Email}  ·  周池均值 {AveragePoolPct(best):0}%{capTag}";
             }
 
             // 客户端安装状态 + 当前账号配额快照（未安装端不误读共享凭据库）
@@ -211,15 +215,30 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                 ? $"仅刷新当前登录账号（{primaryCurrent.DisplayName}）的最新配额"
                 : "尚未识别到当前登录客户端账号，请先切换账号或点击「刷新全部账号」";
 
+            var primaryClientLabels = new List<string>();
+            if (primaryCurrent is not null)
+            {
+                if (ClassicAccount?.Id == primaryCurrent.Id) primaryClientLabels.Add("桌面版");
+                if (IdeAccount?.Id == primaryCurrent.Id) primaryClientLabels.Add("IDE");
+                if (AgyAccount?.Id == primaryCurrent.Id) primaryClientLabels.Add("CLI");
+            }
+            ActiveAccountDetected?.Invoke(primaryCurrent, string.Join(" / ", primaryClientLabels));
+
+            static string FormatClientLabel(Account a)
+            {
+                var caps = AccountCapabilityExtractor.Analyze(a);
+                return $"{a.DisplayName}（{caps.EffectiveTier}）";
+            }
+
             ClassicAccountText = !IsClassicInstalled
                 ? "未安装"
-                : (ClassicAccount is not null ? $"{ClassicAccount.DisplayName}（{ClassicAccount.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+                : (ClassicAccount is not null ? FormatClientLabel(ClassicAccount) : "未登录 / 未识别");
             IdeAccountText = !IsIdeInstalled
                 ? "未安装"
-                : (IdeAccount is not null ? $"{IdeAccount.DisplayName}（{IdeAccount.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+                : (IdeAccount is not null ? FormatClientLabel(IdeAccount) : "未登录 / 未识别");
             AgyAccountText = !IsAgyInstalled
                 ? "未安装"
-                : (AgyAccount is not null ? $"{AgyAccount.DisplayName}（{AgyAccount.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+                : (AgyAccount is not null ? FormatClientLabel(AgyAccount) : "未登录 / 未识别");
 
             ClassicQuotaText = ClassicAccount is not null ? FormatAccountQuotaSnapshot(ClassicAccount) : "";
             IdeQuotaText = IdeAccount is not null ? FormatAccountQuotaSnapshot(IdeAccount) : "";
@@ -404,6 +423,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             var result = await AppServices.SwitchService.SwitchAllInstalledAsync(BestAccount);
             Toast?.Invoke(result.Message);
             await RefreshAsync();
+            if (result.Success)
+                AccountQuotaUpdated?.Invoke();
         }
         finally { IsBusy = false; }
     }

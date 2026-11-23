@@ -152,24 +152,26 @@ public static class SubscriptionTier
     public const string Free = "FREE";
     public const string Enterprise = "ENTERPRISE";
 
-    public static string Normalize(string? tier)
+    public static string Normalize(string? tier, bool isGcpEnterprise = false)
     {
         if (string.IsNullOrWhiteSpace(tier)) return "";
         var lower = tier.Trim().ToLowerInvariant();
         if (lower.Contains("ultra") || lower.Contains("helium")) return Ultra;
         if (lower.Contains("free") || lower.Contains("starter")) return Free;
         if (lower.Contains("pro") || lower.Contains("premium") || lower.Contains("advanced")) return Pro;
-        if (lower.Contains("enterprise") || lower.Contains("standard") || lower.Contains("business")
+        if (lower.Contains("enterprise") || lower.Contains("business")
             || lower.StartsWith("gcp_") || lower.Contains("vertex")) return Enterprise;
+        // Google loadCodeAssist 对普通个人免费号也会返回 standard-tier；仅 GCP 企业端才归为 ENTERPRISE
+        if (lower.Contains("standard")) return isGcpEnterprise ? Enterprise : Free;
         return tier.Trim();
     }
 
     /// <summary>识别不了就返回 FREE（绝不用模型列表反推——AM 血泪教训）。</summary>
-    public static string Resolve(string? rawTier)
+    public static string Resolve(string? rawTier, bool isGcpEnterprise = false)
     {
         if (!string.IsNullOrWhiteSpace(rawTier))
         {
-            var n = Normalize(rawTier);
+            var n = Normalize(rawTier, isGcpEnterprise);
             if (IsKnown(n)) return n;
         }
         return Free;

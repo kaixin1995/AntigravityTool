@@ -8,21 +8,35 @@ using Core.Common.Logging;
 
 namespace AntigravityManager.App.ViewModels;
 
-/// <summary>账号行视图模型（含双桶配额聚合、健康着色、状态与相对时间展示）。</summary>
+/// <summary>账号行视图模型（含模型能力徽章、双桶+Argon 独立配额、重置倒计时与当前激活高亮）。</summary>
 public partial class AccountRowVm : ObservableObject
 {
+    private readonly AccountCapabilitySummary _caps;
+
     public Account Model { get; }
     public bool IsCurrentAccount { get; }
+    public IReadOnlyList<string> ActiveClients { get; }
 
-    public AccountRowVm(Account model, bool isCurrentAccount = false)
+    public AccountRowVm(Account model, bool isCurrentAccount = false, IReadOnlyList<string>? activeClients = null)
     {
         Model = model;
-        IsCurrentAccount = isCurrentAccount;
+        _caps = AccountCapabilityExtractor.Analyze(model);
+        ActiveClients = activeClients ?? Array.Empty<string>();
+        IsCurrentAccount = isCurrentAccount || ActiveClients.Count > 0;
     }
 
     public string Id => Model.Id;
     public string Email => Model.Email;
     public string DisplayName => Model.DisplayName;
+    public string PriorityText => $"优先级: {Model.Priority}";
+    public string CurrentClientLabel => ActiveClients.Count > 0
+        ? $"当前使用 · {string.Join(" / ", ActiveClients)}"
+        : "当前使用";
+    public string SwitchButtonLabel => IsCurrentAccount ? "✓ 当前使用中" : "切换账号";
+    public string SwitchButtonTooltip => IsCurrentAccount
+        ? "此账号已是本机当前登录账号（点击可再次强制同步凭据）"
+        : "一键同步所有本机已安装的 Antigravity 客户端；运行中的程序会先关闭再重新打开，未打开的不自动拉起";
+
     public string InitialLetter
     {
         get
@@ -32,7 +46,7 @@ public partial class AccountRowVm : ObservableObject
         }
     }
 
-    public string Tier => string.IsNullOrWhiteSpace(Model.SubscriptionTier) ? "FREE" : Model.SubscriptionTier;
+    public string Tier => _caps.EffectiveTier;
     public string TierColor => Tier switch
     {
         "ULTRA" => "#a78bfa",
@@ -47,6 +61,12 @@ public partial class AccountRowVm : ObservableObject
         "ENTERPRISE" => "#24f59e0b",
         _ => "#2094a3b8",
     };
+
+    // 可拉取模型能力徽章（✦ Hydrogen / Claude 5.5 / Claude 4.6 / GPT-120B）
+    public IReadOnlyList<ModelCapabilityBadge> CapabilityBadges => _caps.Badges;
+    public bool HasCapabilityBadges => _caps.Badges.Count > 0;
+    public string ModelsTooltip => _caps.ModelsTooltip;
+    public string ModelsCountLabel => Model.Models.Count > 0 ? $"{Model.Models.Count} 个模型" : "";
 
     public string Status => Model.IsBanned ? "已封禁"
         : Model.IsOauthInvalid ? "OAuth 失效"
@@ -98,6 +118,13 @@ public partial class AccountRowVm : ObservableObject
     public (QuotaBucket? Weekly, QuotaBucket? FiveHour) GeminiBuckets => GetBuckets("gemini");
     public (QuotaBucket? Weekly, QuotaBucket? FiveHour) ClaudeBuckets => GetBuckets("claude");
 
+    public bool HasFiveHourBuckets => GeminiBuckets.FiveHour is not null || ClaudeBuckets.FiveHour is not null;
+
+    public string Gemini5hLabel => $"{_caps.GeminiVersionTitle} 5H";
+    public string Claude5hLabel => $"{_caps.ClaudeVersionTitle} 5H";
+    public string GeminiWeeklyLabel => HasFiveHourBuckets ? "Gemini 周配额" : $"{_caps.GeminiVersionTitle} 周配额";
+    public string ClaudeWeeklyLabel => HasFiveHourBuckets ? "Claude 周配额" : $"{_caps.ClaudeVersionTitle} 周配额";
+
     public int GeminiWeeklyPct => GeminiBuckets.Weekly?.Percentage ?? FallbackModelPct(isClaude: false);
     public int Gemini5hPct => GeminiBuckets.FiveHour?.Percentage ?? FallbackModelPct(isClaude: false);
     public int ClaudeWeeklyPct => ClaudeBuckets.Weekly?.Percentage ?? FallbackModelPct(isClaude: true);
@@ -118,26 +145,57 @@ public partial class AccountRowVm : ObservableObject
     public string ClaudeWeeklyBarColor => BarColor(ClaudeWeeklyPct);
     public string Claude5hBarColor => BarColor(Claude5hPct);
 
-    public string GeminiWeeklyTip => FormatTooltip("Gemini 周配额", GeminiBuckets.Weekly);
-    public string Gemini5hTip => FormatTooltip("Gemini 5h 配额", GeminiBuckets.FiveHour);
-    public string ClaudeWeeklyTip => FormatTooltip("Claude/GPT 周配额", ClaudeBuckets.Weekly);
-    public string Claude5hTip => FormatTooltip("Claude/GPT 5h 配额", ClaudeBuckets.FiveHour);
+    public string Gemini5hCountdown => AccountCapabilityExtractor.FormatShortCountdown(GeminiBuckets.FiveHour?.ResetTime);
+    public string Claude5hCountdown => AccountCapabilityExtractor.FormatShortCountdown(ClaudeBuckets.FiveHour?.ResetTime);
+    public string GeminiWeeklyCountdown => AccountCapabilityExtractor.FormatShortCountdown(
+        GeminiBuckets.Weekly?.ResetTime ?? FallbackModelResetTime(isClaude: false));
+    public string ClaudeWeeklyCountdown => AccountCapabilityExtractor.FormatShortCountdown(
+        ClaudeBuckets.Weekly?.ResetTime ?? FallbackModelResetTime(isClaude: true));
+
+    public string GeminiWeeklyTip => FormatTooltip(GeminiWeeklyLabel, GeminiBuckets.Weekly, FallbackModelResetTime(isClaude: false), GeminiWeeklyPct);
+    public string Gemini5hTip => FormatTooltip(Gemini5hLabel, GeminiBuckets.FiveHour, null, Gemini5hPct);
+    public string ClaudeWeeklyTip => FormatTooltip(ClaudeWeeklyLabel, ClaudeBuckets.Weekly, FallbackModelResetTime(isClaude: true), ClaudeWeeklyPct);
+    public string Claude5hTip => FormatTooltip(Claude5hLabel, ClaudeBuckets.FiveHour, null, Claude5hPct);
+
+    // 独立 Argon / Neon 周配额行（仅解锁账号显示）
+    public bool HasArgonQuota => _caps.HasArgonQuota;
+    public string ArgonTitle => _caps.ArgonTitle;
+    public IReadOnlyList<EffortChip> ArgonEffortChips => _caps.ArgonEffortChips;
+    public int ArgonPct => _caps.ArgonPct;
+    public int ArgonBar => Math.Max(0, ArgonPct);
+    public string ArgonDisplay => ArgonPct < 0 ? "—" : $"{ArgonPct}%";
+    public string ArgonBarColor => BarColor(ArgonPct);
+    public string ArgonCountdown => AccountCapabilityExtractor.FormatShortCountdown(_caps.ArgonResetTime);
+    public string ArgonTip => FormatTooltip(ArgonTitle, null, _caps.ArgonResetTime, ArgonPct);
 
     private static string BarColor(int pct) => pct switch
     {
         < 0 => "#475569",
         <= 15 => "#ef4444",
-        <= 45 => "#f59e0b",
-        _ => "#6366f1",
+        <= 49 => "#f59e0b",
+        _ => "#10b981",
     };
 
-    private static string FormatTooltip(string label, QuotaBucket? b)
+    private static string FormatTooltip(string label, QuotaBucket? b, string? fallbackResetTime = null, int fallbackPct = -1)
     {
-        if (b is null) return $"{label}：暂无数据";
-        var countdown = FormatResetCountdown(b.ResetTime);
+        var pct = b?.Percentage ?? fallbackPct;
+        var reset = b?.ResetTime ?? fallbackResetTime;
+        if (pct < 0) return $"{label}：暂无数据";
+        var countdown = FormatResetCountdown(reset);
         return string.IsNullOrEmpty(countdown)
-            ? $"{label}：{b.Percentage}%"
-            : $"{label}：{b.Percentage}%（{countdown}）";
+            ? $"{label}：{pct}%"
+            : $"{label}：{pct}%（{countdown}）";
+    }
+
+    private string? FallbackModelResetTime(bool isClaude)
+    {
+        var matched = Model.Models.FirstOrDefault(m =>
+            !string.IsNullOrWhiteSpace(m.ResetTime)
+            && (isClaude
+                ? (m.Name.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
+                   || m.Name.StartsWith("gpt", StringComparison.OrdinalIgnoreCase))
+                : m.Name.StartsWith("gemini", StringComparison.OrdinalIgnoreCase)));
+        return matched?.ResetTime;
     }
 
     public static string FormatResetCountdown(string? resetTime)
@@ -233,6 +291,7 @@ public partial class AccountsViewModel : ObservableObject
 
     public event Action<string>? Toast;
     public event Action? AccountSwitched;
+    public event Action<Account?, string>? ActiveAccountDetected;
 
     public List<AccountRowVm> FilteredAccounts
     {
@@ -327,15 +386,40 @@ public partial class AccountsViewModel : ObservableObject
         try
         {
             var accounts = await Task.Run(() => AppServices.AccountStore.ListAll());
-            var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var clientsByAccountId = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            string? primaryId = null;
+
+            void Track(string? id, string clientLabel)
+            {
+                if (string.IsNullOrEmpty(id)) return;
+                primaryId ??= id;
+                if (!clientsByAccountId.TryGetValue(id, out var list))
+                {
+                    list = new List<string>();
+                    clientsByAccountId[id] = list;
+                }
+                if (!list.Contains(clientLabel)) list.Add(clientLabel);
+            }
+
             if (AppServices.SwitchService is not null)
             {
                 var (classic, ide, agy) = await AppServices.SwitchService.DetectActiveAccountsAsync();
-                if (!string.IsNullOrEmpty(classic)) activeIds.Add(classic);
-                if (!string.IsNullOrEmpty(ide)) activeIds.Add(ide);
-                if (!string.IsNullOrEmpty(agy)) activeIds.Add(agy);
+                Track(classic, "桌面版");
+                Track(ide, "IDE");
+                Track(agy, "CLI");
             }
-            Accounts = new ObservableCollection<AccountRowVm>(accounts.Select(a => new AccountRowVm(a, activeIds.Contains(a.Id))));
+
+            Accounts = new ObservableCollection<AccountRowVm>(accounts.Select(a =>
+            {
+                clientsByAccountId.TryGetValue(a.Id, out var clientList);
+                return new AccountRowVm(a, clientList is { Count: > 0 }, clientList);
+            }));
+
+            var primaryAcc = primaryId is not null ? accounts.FirstOrDefault(a => a.Id == primaryId) : null;
+            var primaryClients = primaryId is not null && clientsByAccountId.TryGetValue(primaryId, out var pc)
+                ? string.Join(" / ", pc) : "";
+            ActiveAccountDetected?.Invoke(primaryAcc, primaryClients);
+
             SyncAutoRefreshPresetFromConfig();
             OnPropertyChanged(nameof(TotalCount));
             OnPropertyChanged(nameof(HealthyCount));

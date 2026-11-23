@@ -2,6 +2,7 @@ using System.Windows;
 using AntigravityManager.App.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Core.Accounts.Models;
 using Core.Accounts.Switching;
 using Core.Common.Discovery;
 using Core.Proxy.Controller;
@@ -46,6 +47,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private int _accountCount;
 
+    // 侧边栏常驻「当前激活账号」胶囊（任何页面一眼确认当前登录的是哪个账号）
+    [ObservableProperty] private bool _hasActiveAccount;
+    [ObservableProperty] private string _activeAccountName = "未识别当前账号";
+    [ObservableProperty] private string _activeAccountEmail = "点击前往账号管理切号";
+    [ObservableProperty] private string _activeAccountTier = "";
+    [ObservableProperty] private string _activeAccountClients = "";
+    [ObservableProperty] private string _activeAccountTooltip = "尚未识别到当前客户端登录账号";
+
     // 左侧边栏三端快速启动（未安装置灰禁用，点击前检查进程代理状态）
     [ObservableProperty] private bool _isClassicInstalled;
     [ObservableProperty] private bool _isIdeInstalled;
@@ -85,6 +94,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Dashboard.NavigateRequested += Navigate;
         Dashboard.ProxyToggleRequested += () => _ = ProxyVm.ToggleAsync();
         Dashboard.LaunchClientRequested += LaunchClientByTargetAsync;
+        Dashboard.ActiveAccountDetected += UpdateActiveAccount;
+        Accounts.ActiveAccountDetected += UpdateActiveAccount;
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
             var result = await Accounts.RefreshAllSilentlyAsync();
@@ -130,6 +141,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ProxyHealthTooltip = string.IsNullOrWhiteSpace(message)
             ? (IsProxyRunning ? "进程代理运行中" : "进程代理未启动")
             : message;
+    }
+
+    public void UpdateActiveAccount(Account? account, string clientsText)
+    {
+        if (account is null)
+        {
+            HasActiveAccount = false;
+            ActiveAccountName = "未识别当前账号";
+            ActiveAccountEmail = "点击前往账号管理切号";
+            ActiveAccountTier = "";
+            ActiveAccountClients = "";
+            ActiveAccountTooltip = "尚未识别到当前客户端登录账号";
+            return;
+        }
+        var caps = AccountCapabilityExtractor.Analyze(account);
+        HasActiveAccount = true;
+        ActiveAccountName = account.DisplayName;
+        ActiveAccountEmail = account.Email;
+        ActiveAccountTier = caps.EffectiveTier;
+        ActiveAccountClients = string.IsNullOrWhiteSpace(clientsText) ? "已生效" : clientsText;
+        ActiveAccountTooltip = $"当前登录账号：{account.DisplayName} ({account.Email})\n套餐：{caps.EffectiveTier}\n已生效客户端：{ActiveAccountClients}";
     }
 
     public async Task RefreshInstalledClientsAsync()

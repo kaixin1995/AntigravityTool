@@ -23,6 +23,7 @@
 
     <Window.Resources>
         <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
     </Window.Resources>
 
     <!-- 外框：最大化时避免被屏幕裁切 -->
@@ -61,6 +62,60 @@
 
                     <!-- 底部工具区 -->
                     <StackPanel DockPanel.Dock="Bottom" Margin="14,0,14,16">
+                        <!-- 常驻当前激活账号胶囊（任意页面一眼确认当前登录账号） -->
+                        <Border CornerRadius="10" Padding="11,9" Margin="0,0,0,10"
+                                ToolTip="{Binding ActiveAccountTooltip}" Cursor="Hand">
+                            <Border.InputBindings>
+                                <MouseBinding MouseAction="LeftClick" Command="{Binding NavigateCommand}" CommandParameter="accounts"/>
+                            </Border.InputBindings>
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{DynamicResource Brush.Base3}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasActiveAccount}" Value="True">
+                                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasActiveAccount}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="当前账号" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Border Grid.Column="1" Background="{DynamicResource Brush.PrimarySoft}" CornerRadius="5"
+                                            Padding="5,1" VerticalAlignment="Center"
+                                            Visibility="{Binding ActiveAccountTier, Converter={StaticResource StrToVis}}">
+                                        <TextBlock Text="{Binding ActiveAccountTier}" FontSize="9.5" FontWeight="Bold"
+                                                   Foreground="{DynamicResource Brush.Primary}"/>
+                                    </Border>
+                                </Grid>
+                                <TextBlock Text="{Binding ActiveAccountName}" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding ActiveAccountEmail}" FontSize="10.5" Margin="0,2,0,0"
+                                           Foreground="{DynamicResource Brush.ContentMuted}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- 三端快速启动（未安装自动置灰禁用；点击前检测进程代理状态） -->
                         <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
                                 BorderThickness="1" CornerRadius="10" Padding="10,9" Margin="0,0,0,10">

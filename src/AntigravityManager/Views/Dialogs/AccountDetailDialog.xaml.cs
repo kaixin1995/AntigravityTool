@@ -25,7 +25,7 @@ public partial class AccountDetailDialog : Window
     private void LoadAccountView()
     {
         EmailTitle.Text = _account.Email;
-        TierText.Text = string.IsNullOrWhiteSpace(_account.SubscriptionTier) ? "FREE" : _account.SubscriptionTier;
+        TierText.Text = AccountCapabilityExtractor.Analyze(_account).EffectiveTier;
 
         var clientLabel = OAuthClients.Get(_account.Token.OauthClientKey).Label;
         var projectPart = string.IsNullOrWhiteSpace(_account.Token.ProjectId) ? "未分配" : _account.Token.ProjectId;
