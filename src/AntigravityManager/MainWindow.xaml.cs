@@ -51,7 +51,9 @@ public partial class MainWindow : Window
         _logsView = new LogsView { DataContext = logs };
         _settingsView = new SettingsView { DataContext = settings };
 
+        _vm.Toast += ShowToast;
         accounts.Toast += ShowToast;
+        accounts.AccountSwitched += () => _ = dashboard.RefreshAsync();
         dashboard.Toast += ShowToast;
         proxy.Toast += ShowToast;
         logs.Toast += ShowToast;
@@ -106,9 +108,10 @@ public partial class MainWindow : Window
                     ShowToast("该账号已不存在");
                     return;
                 }
-                var result = await AppServices.SwitchService.SwitchAsync(acc, SwitchTarget.Agy);
+                var result = await AppServices.SwitchService.SwitchAllInstalledAsync(acc);
                 ShowToast(result.Message);
                 await _vm.Dashboard.RefreshAsync();
+                await _vm.Accounts.RefreshAsync();
             });
         _tray.ExitRequested += () =>
         {
@@ -121,15 +124,17 @@ public partial class MainWindow : Window
                 Application.Current?.Shutdown(0);
             }
         };
-        _tray.UpdateProxyText(AppServices.Proxy.State == ProxyState.Started);
+        _tray.UpdateProxyState(AppServices.Proxy.State);
 
         AppServices.Proxy.StateChanged += OnProxyStateChanged;
         AppServices.AccountStore.Changed += OnAccountsChanged;
         AppServices.ConfigSaved += OnConfigSaved;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         RefreshTrayAccounts();
         SetupAutoRefresh();
 
+        _ = _vm.RefreshInstalledClientsAsync();
         _ = _vm.Dashboard.RefreshAsync();
         _ = _vm.Accounts.RefreshAsync();
         _vm.ProxyVm.Refresh();
@@ -137,6 +142,13 @@ public partial class MainWindow : Window
 
         if (AppServices.Config.General.AutoStartProxy && AppServices.NativeBinariesPresent)
             _ = _vm.ProxyVm.StartAsync();
+    }
+
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (_preparedForExit) return;
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+            AppServices.Proxy?.NotifyNetworkOrPowerResume("系统休眠唤醒");
     }
 
     private void OnAccountsChanged()
@@ -150,6 +162,7 @@ public partial class MainWindow : Window
             _vm.ProxyVm.SyncSelfProxyFromConfig();
             _vm.Settings.SyncProxyFromConfig();
             _vm.Dashboard.RefreshProxySummary();
+            _ = _vm.RefreshInstalledClientsAsync();
         });
 
     private void SetupAutoRefresh()
@@ -301,7 +314,7 @@ public partial class MainWindow : Window
     private void OnProxyStateChanged(ProxyState s)
     {
         if (_preparedForExit) return;
-        Dispatcher.BeginInvoke(() => _tray?.UpdateProxyText(s == ProxyState.Started));
+        Dispatcher.BeginInvoke(() => _tray?.UpdateProxyState(s));
     }
 
     /// <summary>在 UI 线程立即执行的快速清理（零阻塞）：隐藏窗口、释放托盘与全部定时器并解绑事件。</summary>
@@ -314,6 +327,7 @@ public partial class MainWindow : Window
         try { _lifetimeCts.Cancel(); } catch { }
         try { _lifetimeCts.Dispose(); } catch { }
 
+        try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         if (AppServices.Proxy is not null) AppServices.Proxy.StateChanged -= OnProxyStateChanged;
         if (AppServices.AccountStore is not null) AppServices.AccountStore.Changed -= OnAccountsChanged;
         AppServices.ConfigSaved -= OnConfigSaved;
@@ -326,6 +340,9 @@ public partial class MainWindow : Window
             _autoRefreshTimer = null;
         }
 
+        try { _vm.Dispose(); } catch { }
+        try { _vm.Dashboard.Dispose(); } catch { }
+        try { _vm.ProxyVm.Dispose(); } catch { }
         try { _vm.Logs.Dispose(); } catch { }
         try { _tray?.Dispose(); } catch { }
         _tray = null;

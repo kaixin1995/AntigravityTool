@@ -1,7 +1,5 @@
 using System.Collections.ObjectModel;
 using System.IO;
-using System.Net.Sockets;
-using System.Text;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -15,15 +13,19 @@ using Core.Proxy.Stats;
 
 namespace AntigravityManager.App.ViewModels;
 
-public partial class ProxyViewModel : ObservableObject
+public partial class ProxyViewModel : ObservableObject, IDisposable
 {
     private bool _loading;
+    private int _disposed;
     private ClientDiscoveryResult? _lastDiscovery;
 
     [ObservableProperty] private bool _isRunning;
+    [ObservableProperty] private bool _isReconnecting;
+    [ObservableProperty] private bool _isStopAction;
     [ObservableProperty] private bool _isStarting;
     [ObservableProperty] private string _startButtonText = "启动代理";
     [ObservableProperty] private string _proxyStatusText = "已停止";
+    [ObservableProperty] private string _proxyHealthText = "";
 
     // ----- 目标客户端：Antigravity Desktop & Google Antigravity CLI -----
     [ObservableProperty] private bool _proxyDesktop = true;
@@ -72,6 +74,7 @@ public partial class ProxyViewModel : ObservableObject
     [ObservableProperty] private bool _testSucceeded;
 
     // ----- DNS 与过滤 -----
+    [ObservableProperty] private bool _autoReconnect = true;
     [ObservableProperty] private bool _dnsProxy = true;
     [ObservableProperty] private string _dnsHost = "1.1.1.1";
     [ObservableProperty] private string _dnsPort = "53";
@@ -107,9 +110,35 @@ public partial class ProxyViewModel : ObservableObject
     public ProxyViewModel()
     {
         if (AppServices.Proxy is not null)
+        {
             AppServices.Proxy.StateChanged += OnStateChanged;
+            AppServices.Proxy.HealthMessageChanged += OnHealthMessageChanged;
+            AppServices.Proxy.Reconnected += OnReconnected;
+            ProxyHealthText = AppServices.Proxy.HealthMessage;
+        }
         if (AppServices.TrafficStats is not null)
             AppServices.TrafficStats.Sampled += OnTraffic;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (AppServices.Proxy is not null)
+        {
+            AppServices.Proxy.StateChanged -= OnStateChanged;
+            AppServices.Proxy.HealthMessageChanged -= OnHealthMessageChanged;
+            AppServices.Proxy.Reconnected -= OnReconnected;
+        }
+        if (AppServices.TrafficStats is not null)
+            AppServices.TrafficStats.Sampled -= OnTraffic;
+    }
+
+    partial void OnAutoReconnectChanged(bool value)
+    {
+        if (_loading || AppServices.Config is null) return;
+        AppServices.Config.Proxy.AutoReconnect = value;
+        AppServices.SaveConfig();
+        if (IsStopAction) Toast?.Invoke("断线自动重连开关已保存，下次启动代理生效");
     }
 
     partial void OnProxyDesktopChanged(bool value)
@@ -264,10 +293,13 @@ public partial class ProxyViewModel : ObservableObject
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             IsRunning = s == ProxyState.Started;
+            IsReconnecting = s == ProxyState.Reconnecting;
+            IsStopAction = s is ProxyState.Started or ProxyState.Reconnecting;
             IsStarting = s is ProxyState.Starting or ProxyState.Stopping;
             StartButtonText = s switch
             {
                 ProxyState.Started => "停止代理",
+                ProxyState.Reconnecting => "停止代理",
                 ProxyState.Starting => "启动中…",
                 ProxyState.Stopping => "停止中…",
                 _ => "启动代理",
@@ -275,11 +307,25 @@ public partial class ProxyViewModel : ObservableObject
             ProxyStatusText = s switch
             {
                 ProxyState.Started => "运行中",
+                ProxyState.Reconnecting => "重连中…",
                 ProxyState.Starting => "启动中",
                 ProxyState.Stopping => "停止中",
                 _ => "已停止",
             };
+            if (s == ProxyState.Stopped)
+                ProxyHealthText = "";
         });
+    }
+
+    private void OnHealthMessageChanged(string message)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() => ProxyHealthText = message);
+    }
+
+    private void OnReconnected(int count)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+            Toast?.Invoke($"进程代理链路已自动重连恢复（第 {count} 次）"));
     }
 
     private void OnTraffic(TrafficSample s)
@@ -318,6 +364,7 @@ public partial class ProxyViewModel : ObservableObject
             UpstreamPortText = c.Upstream.Port.ToString();
             UpstreamUser = c.Upstream.Username;
             UpstreamPassword = c.Upstream.Password;
+            AutoReconnect = c.AutoReconnect;
             DnsProxy = c.Dns.DnsProxy;
             DnsHost = c.Dns.DnsHost;
             DnsPort = c.Dns.DnsPort;
@@ -334,7 +381,10 @@ public partial class ProxyViewModel : ObservableObject
                 ? $"原生组件已就绪（{AppPaths.NativeBinDirectory}）"
                 : "缺少原生组件：请将 netch 的 Redirector.bin / nfapi.dll / nfdriver.sys 放入程序目录 bin\\";
             if (AppServices.Proxy is not null)
+            {
                 OnStateChanged(AppServices.Proxy.State);
+                ProxyHealthText = AppServices.Proxy.HealthMessage;
+            }
         }
         finally
         {
@@ -605,6 +655,7 @@ public partial class ProxyViewModel : ObservableObject
         c.Upstream.Port = int.TryParse(UpstreamPortText, out var p) && p is > 0 and < 65536 ? p : 1080;
         c.Upstream.Username = UpstreamUser;
         c.Upstream.Password = UpstreamPassword;
+        c.AutoReconnect = AutoReconnect;
         c.Dns.DnsProxy = DnsProxy;
         c.Dns.DnsHost = DnsHost.Trim();
         c.Dns.DnsPort = DnsPort.Trim();
@@ -619,7 +670,11 @@ public partial class ProxyViewModel : ObservableObject
     [RelayCommand]
     public async Task ToggleAsync()
     {
-        if (IsRunning || IsStarting) { Stop(); return; }
+        if (IsStopAction || IsStarting || (AppServices.Proxy?.IsActiveOrReconnecting ?? false))
+        {
+            Stop();
+            return;
+        }
         await StartAsync();
     }
 
@@ -669,7 +724,7 @@ public partial class ProxyViewModel : ObservableObject
                 FilterIcmp: c.Filters.Icmp, IcmpDelayMs: c.Filters.IcmpDelayMs,
                 FilterDns: true, DnsProxy: c.Dns.DnsProxy, DnsHost: c.Dns.DnsHost, DnsPort: c.Dns.DnsPort);
 
-            await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass));
+            await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect));
             AppServices.TrafficStats.Start();
 
             var enabledNames = new List<string>();
@@ -709,7 +764,7 @@ public partial class ProxyViewModel : ObservableObject
         if (confirm != MessageBoxResult.OK) return;
         try
         {
-            if (IsRunning) Stop();
+            if (IsStopAction) Stop();
             AppServices.DriverService.Uninstall();
             Toast?.Invoke("netfilter2 驱动已卸载");
         }
@@ -728,63 +783,18 @@ public partial class ProxyViewModel : ObservableObject
         try
         {
             var c = AppServices.Config.Proxy.Upstream;
-            var (ok, msg) = await Task.Run(async () =>
+            var upstream = new UpstreamSettings(c.Host, c.Port, c.Username, c.Password);
+            var probe = await Task.Run(() => Socks5UpstreamProber.Default.ProbeAsync(upstream, CancellationToken.None));
+            TestSucceeded = probe.Healthy;
+            if (probe.Healthy)
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                using var tcp = new TcpClient();
-                try
-                {
-                    await tcp.ConnectAsync(c.Host, c.Port, cts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    return (false, "超时：无法在 5 秒内建立 TCP 连接");
-                }
-
-                var stream = tcp.GetStream();
-                bool hasAuth = !string.IsNullOrEmpty(c.Username);
-                byte[] hello = hasAuth
-                    ? new byte[] { 0x05, 0x02, 0x00, 0x02 }
-                    : new byte[] { 0x05, 0x01, 0x00 };
-                await stream.WriteAsync(hello, cts.Token);
-
-                var resp = new byte[2];
-                await stream.ReadExactlyAsync(resp, cts.Token);
-                if (resp[0] != 0x05) return (false, "非标准 SOCKS5 协议应答");
-                if (resp[1] == 0xFF) return (false, "握手被拒：服务器不支持当前认证方式（请检查用户名/密码）");
-
-                if (resp[1] == 0x02)
-                {
-                    var uBytes = Encoding.UTF8.GetBytes(c.Username);
-                    var pBytes = Encoding.UTF8.GetBytes(c.Password);
-                    if (uBytes.Length > 255 || pBytes.Length > 255)
-                        return (false, "用户名或密码超过 255 字节");
-                    var auth = new byte[3 + uBytes.Length + pBytes.Length];
-                    auth[0] = 0x01;
-                    auth[1] = (byte)uBytes.Length;
-                    Buffer.BlockCopy(uBytes, 0, auth, 2, uBytes.Length);
-                    auth[2 + uBytes.Length] = (byte)pBytes.Length;
-                    Buffer.BlockCopy(pBytes, 0, auth, 3 + uBytes.Length, pBytes.Length);
-                    await stream.WriteAsync(auth, cts.Token);
-
-                    var authResp = new byte[2];
-                    await stream.ReadExactlyAsync(authResp, cts.Token);
-                    if (authResp[1] != 0x00)
-                        return (false, "SOCKS5 用户名或密码认证失败");
-                    return (true, "SOCKS5 握手与账密认证成功");
-                }
-
-                return resp[1] == 0x00
-                    ? (true, "SOCKS5 握手成功（免认证）")
-                    : (false, $"服务器返回未支持的认证方法 0x{resp[1]:X2}");
-            });
-            TestSucceeded = ok;
-            TestResult = (ok ? "✓ " : "✗ ") + msg;
-        }
-        catch (OperationCanceledException)
-        {
-            TestSucceeded = false;
-            TestResult = "✗ 握手读取超时";
+                var authMode = string.IsNullOrEmpty(c.Username) ? "免认证" : "账密认证";
+                TestResult = $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}）";
+            }
+            else
+            {
+                TestResult = $"✗ {probe.Reason}";
+            }
         }
         catch (Exception ex)
         {

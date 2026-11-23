@@ -12,8 +12,10 @@ internal class MockAio : IAioInterop
     public List<(AioType Type, string Value)> Dials { get; } = new();
     public AioType? FailOnDial { get; set; }
     public bool RegisterCalled { get; private set; }
-    public bool InitCalled { get; private set; }
-    public bool FreeCalled { get; private set; }
+    public bool InitCalled => InitCount > 0;
+    public bool FreeCalled => FreeCount > 0;
+    public int InitCount { get; private set; }
+    public int FreeCount { get; private set; }
     public bool InitResult { get; set; } = true;
     public ulong Up { get; set; }
     public ulong Down { get; set; }
@@ -25,8 +27,8 @@ internal class MockAio : IAioInterop
         Dials.Add((type, value));
         return FailOnDial != type;
     }
-    public bool Init() { InitCalled = true; return InitResult; }
-    public void Free() { FreeCalled = true; }
+    public bool Init() { InitCount++; return InitResult; }
+    public void Free() { FreeCount++; }
     public ulong GetUploadedBytes() => Up;
     public ulong GetDownloadedBytes() => Down;
 }
@@ -35,9 +37,27 @@ internal class MockAio : IAioInterop
 internal class MockDriverService : INetFilterDriverService
 {
     public bool EnsureCalled { get; private set; }
+    public bool IsRunning { get; set; } = true;
     public bool EnsureInstalled() { EnsureCalled = true; return true; }
     public void Uninstall() { }
     public bool IsServiceInstalled() => true;
+    public bool IsServiceRunning() => IsRunning;
+}
+
+internal class SequenceUpstreamProber : IUpstreamProber
+{
+    private readonly Func<int, UpstreamProbeResult> _responder;
+    private int _calls;
+
+    public int CallCount => Volatile.Read(ref _calls);
+
+    public SequenceUpstreamProber(Func<int, UpstreamProbeResult> responder) => _responder = responder;
+
+    public Task<UpstreamProbeResult> ProbeAsync(UpstreamSettings upstream, CancellationToken ct)
+    {
+        int n = Interlocked.Increment(ref _calls);
+        return Task.FromResult(_responder(n));
+    }
 }
 
 public class ProxyControllerTests
@@ -51,15 +71,12 @@ public class ProxyControllerTests
     [Fact]
     public void Start_DialsInOrder_FilterFlagsThenUpstreamThenRules()
     {
-        if (!Core.Common.Utils.AdminCheck.IsAdministrator())
-            return; // 非管理员环境跳过启动链路断言
-
         var aio = new MockAio();
         var driver = new MockDriverService();
-        var controller = new ProxyController(aio, driver);
+        var controller = new ProxyController(aio, driver, isAdministrator: () => true);
 
         controller.Start(Upstream, Filters,
-            new List<string> { "game.exe" }, new List<string> { "updater" });
+            new List<string> { "game.exe" }, new List<string> { "updater" }, autoReconnect: false);
 
         Assert.True(driver.EnsureCalled);
         Assert.True(aio.InitCalled);
@@ -99,14 +116,11 @@ public class ProxyControllerTests
     [Fact]
     public void Start_TgtPassFailure_RedactsSecretInException()
     {
-        if (!Core.Common.Utils.AdminCheck.IsAdministrator())
-            return;
-
         var aio = new MockAio { FailOnDial = AioType.TgtPass };
-        var controller = new ProxyController(aio, new MockDriverService());
+        var controller = new ProxyController(aio, new MockDriverService(), isAdministrator: () => true);
         var ex = Assert.Throws<InvalidOperationException>(() =>
             controller.Start(new UpstreamSettings("1.2.3.4", 1080, "u", "super-secret-pwd"), Filters,
-                Array.Empty<string>(), Array.Empty<string>()));
+                Array.Empty<string>(), Array.Empty<string>(), autoReconnect: false));
         Assert.DoesNotContain("super-secret-pwd", ex.Message);
         Assert.Contains("***", ex.Message);
         Assert.Equal(ProxyState.Stopped, controller.State);
@@ -115,24 +129,18 @@ public class ProxyControllerTests
     [Fact]
     public void Start_InvalidPort_Throws()
     {
-        if (!Core.Common.Utils.AdminCheck.IsAdministrator())
-            return;
-
-        var controller = new ProxyController(new MockAio(), new MockDriverService());
+        var controller = new ProxyController(new MockAio(), new MockDriverService(), isAdministrator: () => true);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             controller.Start(new UpstreamSettings("1.2.3.4", 0, "", ""), Filters,
-                Array.Empty<string>(), Array.Empty<string>()));
+                Array.Empty<string>(), Array.Empty<string>(), autoReconnect: false));
     }
 
     [Fact]
     public void Start_NonAdmin_Throws()
     {
-        if (Core.Common.Utils.AdminCheck.IsAdministrator())
-            return;
-
-        var controller = new ProxyController(new MockAio(), new MockDriverService());
+        var controller = new ProxyController(new MockAio(), new MockDriverService(), isAdministrator: () => false);
         Assert.Throws<UnauthorizedAccessException>(() =>
-            controller.Start(Upstream, Filters, Array.Empty<string>(), Array.Empty<string>()));
+            controller.Start(Upstream, Filters, Array.Empty<string>(), Array.Empty<string>(), autoReconnect: false));
     }
 
     [Fact]
@@ -164,5 +172,100 @@ public class ProxyControllerTests
         Assert.Equal("1 KiB/s", TrafficStatsService.FormatBytes(1024));
         Assert.Equal("1.5 MiB/s", TrafficStatsService.FormatBytes(1.5 * 1024 * 1024));
         Assert.Equal("1 GiB", TrafficStatsService.FormatBytesStatic(1024L * 1024 * 1024));
+    }
+
+    [Fact]
+    public async Task Watchdog_UpstreamDropsThenRecovers_TransitionsToReconnectingAndRecyclesEngine()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        // 第 1、2、3 次探活失败（触发进入 Reconnecting 并重试），第 4 次起恢复
+        var prober = new SequenceUpstreamProber(n => n <= 3
+            ? new UpstreamProbeResult(false, "1.2.3.4", "connection refused")
+            : new UpstreamProbeResult(true, "1.2.3.4", "OK"));
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromMilliseconds(35),
+            retryQuickInterval: TimeSpan.FromMilliseconds(25),
+            isAdministrator: () => true);
+
+        var seenStates = new List<ProxyState>();
+        var reconnectedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.StateChanged += s => { lock (seenStates) seenStates.Add(s); };
+        controller.Reconnected += count => reconnectedTcs.TrySetResult(count);
+
+        controller.Start(Upstream, Filters, new[] { "Antigravity.exe" }, Array.Empty<string>(), autoReconnect: true);
+
+        var completed = await Task.WhenAny(reconnectedTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(reconnectedTcs.Task, completed);
+        Assert.Equal(1, await reconnectedTcs.Task);
+        Assert.Equal(ProxyState.Started, controller.State);
+        Assert.True(aio.FreeCount >= 1, "重连重建引擎前必须先 aio_free");
+        Assert.True(aio.InitCount >= 2, "重连恢复后必须重新 aio_init");
+        lock (seenStates)
+        {
+            Assert.Contains(ProxyState.Reconnecting, seenStates);
+        }
+
+        controller.Stop();
+        Assert.Equal(ProxyState.Stopped, controller.State);
+    }
+
+    [Fact]
+    public async Task Watchdog_PowerResumeNotification_RecyclesEngineAndRecovers()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "1.2.3.4", "OK"));
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromSeconds(10),
+            retryQuickInterval: TimeSpan.FromMilliseconds(25),
+            isAdministrator: () => true);
+
+        var reconnectedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.Reconnected += count => reconnectedTcs.TrySetResult(count);
+
+        controller.Start(Upstream, Filters, new[] { "Antigravity.exe" }, Array.Empty<string>(), autoReconnect: true);
+        Assert.Equal(1, aio.InitCount);
+
+        controller.NotifyNetworkOrPowerResume("系统休眠唤醒");
+
+        var completed = await Task.WhenAny(reconnectedTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(reconnectedTcs.Task, completed);
+        Assert.Equal(ProxyState.Started, controller.State);
+        Assert.True(aio.FreeCount >= 1);
+        Assert.True(aio.InitCount >= 2);
+    }
+
+    [Fact]
+    public async Task Watchdog_StopWhileReconnecting_StopsCleanly()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(false, "1.2.3.4", "network down"));
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromMilliseconds(30),
+            retryQuickInterval: TimeSpan.FromMilliseconds(20),
+            isAdministrator: () => true);
+
+        var reconnectingTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.StateChanged += s => { if (s == ProxyState.Reconnecting) reconnectingTcs.TrySetResult(); };
+
+        controller.Start(Upstream, Filters, new[] { "Antigravity.exe" }, Array.Empty<string>(), autoReconnect: true);
+
+        var entered = await Task.WhenAny(reconnectingTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(reconnectingTcs.Task, entered);
+        Assert.Equal(ProxyState.Reconnecting, controller.State);
+        Assert.True(controller.IsActiveOrReconnecting);
+
+        controller.Stop();
+        Assert.Equal(ProxyState.Stopped, controller.State);
+        Assert.False(controller.IsActiveOrReconnecting);
+        Assert.True(aio.FreeCalled);
     }
 }

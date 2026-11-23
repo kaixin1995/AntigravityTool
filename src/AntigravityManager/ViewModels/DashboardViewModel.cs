@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.GoogleApi;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
+using Core.Common.Discovery;
 using Core.Proxy.Controller;
 using Core.Proxy.Stats;
 
@@ -16,8 +17,13 @@ public record PoolMetric(string Name, double WeeklyPct, double FiveHourPct, bool
     public string FiveHourText => HasData ? $"{FiveHourPct:0}%" : "—";
 }
 
-public partial class DashboardViewModel : ObservableObject
+public partial class DashboardViewModel : ObservableObject, IDisposable
 {
+    private readonly Action<ProxyState>? _proxyStateHandler;
+    private readonly Action<string>? _proxyHealthHandler;
+    private readonly Action<TrafficSample>? _trafficHandler;
+    private int _disposed;
+
     [ObservableProperty] private int _totalCount;
     [ObservableProperty] private int _healthyCount;
     [ObservableProperty] private int _abnormalCount;
@@ -29,9 +35,9 @@ public partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private bool _hasBestAccount;
     [ObservableProperty] private Account? _bestAccount;
 
-    [ObservableProperty] private string _ideAccountText = "未登录 / 未识别";
-    [ObservableProperty] private string _agyAccountText = "未登录 / 未识别";
-    [ObservableProperty] private string _classicAccountText = "未登录 / 未识别";
+    [ObservableProperty] private string _ideAccountText = "检测中…";
+    [ObservableProperty] private string _agyAccountText = "检测中…";
+    [ObservableProperty] private string _classicAccountText = "检测中…";
     [ObservableProperty] private string _ideQuotaText = "";
     [ObservableProperty] private string _agyQuotaText = "";
     [ObservableProperty] private string _classicQuotaText = "";
@@ -39,8 +45,22 @@ public partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private bool _agyActive;
     [ObservableProperty] private bool _classicActive;
 
+    // 三端安装状态（未安装时卡片显示“未安装”，快速启动按钮置灰不可点）
+    [ObservableProperty] private bool _isClassicInstalled;
+    [ObservableProperty] private bool _isIdeInstalled;
+    [ObservableProperty] private bool _isAgyInstalled;
+    [ObservableProperty] private string? _classicExePath;
+    [ObservableProperty] private string? _ideExePath;
+    [ObservableProperty] private string? _agyExePath;
+    [ObservableProperty] private string _classicLaunchTooltip = "本机未安装 Antigravity Desktop";
+    [ObservableProperty] private string _ideLaunchTooltip = "本机未安装 Antigravity IDE";
+    [ObservableProperty] private string _agyLaunchTooltip = "本机未安装 agy CLI";
+
     [ObservableProperty] private bool _isProxyRunning;
+    [ObservableProperty] private bool _isProxyReconnecting;
+    [ObservableProperty] private bool _isProxyStopAction;
     [ObservableProperty] private string _proxyStatusText = "已停止";
+    [ObservableProperty] private string _proxyHealthText = "";
     [ObservableProperty] private string _proxyActionLabel = "启动代理";
     [ObservableProperty] private string _upstreamSummary = "127.0.0.1:1080";
     [ObservableProperty] private string _selfRouteSummary = "本程序：自动直连";
@@ -55,18 +75,22 @@ public partial class DashboardViewModel : ObservableObject
     public event Action<string>? NavigateRequested;
     public event Action? ProxyToggleRequested;
     public event Func<Task<(int Ok, int Fail)>>? RemoteQuotaRefreshRequested;
+    public event Func<SwitchTarget, string?, Task>? LaunchClientRequested;
 
     public DashboardViewModel()
     {
         if (AppServices.Proxy is not null)
         {
             UpdateProxyState(AppServices.Proxy.State);
-            AppServices.Proxy.StateChanged += s =>
-                Application.Current?.Dispatcher.BeginInvoke(() => UpdateProxyState(s));
+            ProxyHealthText = AppServices.Proxy.HealthMessage;
+            _proxyStateHandler = s => Application.Current?.Dispatcher.BeginInvoke(() => UpdateProxyState(s));
+            _proxyHealthHandler = m => Application.Current?.Dispatcher.BeginInvoke(() => ProxyHealthText = m);
+            AppServices.Proxy.StateChanged += _proxyStateHandler;
+            AppServices.Proxy.HealthMessageChanged += _proxyHealthHandler;
         }
         if (AppServices.TrafficStats is not null)
         {
-            AppServices.TrafficStats.Sampled += s =>
+            _trafficHandler = s =>
                 Application.Current?.Dispatcher.BeginInvoke(() =>
                 {
                     UpSpeedText = TrafficStatsService.FormatBytes(s.UpBps);
@@ -74,20 +98,47 @@ public partial class DashboardViewModel : ObservableObject
                     TotalTrafficText = $"累计 ↑ {TrafficStatsService.FormatBytesStatic(s.TotalUp)}  ↓ {TrafficStatsService.FormatBytesStatic(s.TotalDown)}";
                     TrafficText = $"↑ {UpSpeedText}   ↓ {DownSpeedText}";
                 });
+            AppServices.TrafficStats.Sampled += _trafficHandler;
         }
     }
 
     private void UpdateProxyState(ProxyState state)
     {
         IsProxyRunning = state == ProxyState.Started;
+        IsProxyReconnecting = state == ProxyState.Reconnecting;
+        IsProxyStopAction = state is ProxyState.Started or ProxyState.Starting or ProxyState.Reconnecting;
         ProxyStatusText = state switch
         {
             ProxyState.Started => "运行中",
+            ProxyState.Reconnecting => "重连中…",
             ProxyState.Starting => "启动中…",
             ProxyState.Stopping => "停止中…",
             _ => "已停止",
         };
-        ProxyActionLabel = state is ProxyState.Started or ProxyState.Starting ? "停止代理" : "启动代理";
+        ProxyActionLabel = IsProxyStopAction ? "停止代理" : "启动代理";
+        if (state == ProxyState.Stopped)
+            ProxyHealthText = "";
+    }
+
+    public void ApplyInstalledClients(InstalledClientsDiscovery installed)
+    {
+        IsClassicInstalled = installed.Classic.IsFound;
+        ClassicExePath = installed.Classic.PrimaryPath;
+        ClassicLaunchTooltip = IsClassicInstalled
+            ? $"点击启动 Antigravity Desktop\n{ClassicExePath}"
+            : "本机未安装 Antigravity Desktop（可在「系统设置」指定路径）";
+
+        IsIdeInstalled = installed.Ide.IsFound;
+        IdeExePath = installed.Ide.PrimaryPath;
+        IdeLaunchTooltip = IsIdeInstalled
+            ? $"点击启动 Antigravity IDE\n{IdeExePath}"
+            : "本机未安装 Antigravity IDE（可在「系统设置」指定路径）";
+
+        IsAgyInstalled = installed.Cli.IsFound;
+        AgyExePath = installed.Cli.PrimaryPath;
+        AgyLaunchTooltip = IsAgyInstalled
+            ? $"点击打开 agy CLI 终端\n{AgyExePath}"
+            : "本机未安装 agy CLI（可在「系统设置」指定路径）";
     }
 
     [RelayCommand]
@@ -131,22 +182,34 @@ public partial class DashboardViewModel : ObservableObject
                 BestAccountSubtitle = $"{best.Email}  ·  周池均值 {AveragePoolPct(best):0}%";
             }
 
-            // 客户端登录状态 + 当前账号配额快照（FR-501）
-            var (classic, ide, agy) = await AppServices.SwitchService.DetectActiveAccountsAsync();
+            // 客户端安装状态 + 当前账号配额快照（未安装端不误读共享凭据库）
+            var (installed, classic, ide, agy) = await AppServices.SwitchService.DetectClientStatesAsync();
+            ApplyInstalledClients(installed);
+
             var map = accounts.ToDictionary(a => a.Id, a => a);
-            IdeActive = ide is not null && map.ContainsKey(ide);
-            AgyActive = agy is not null && map.ContainsKey(agy);
-            ClassicActive = classic is not null && map.ContainsKey(classic);
-            IdeAccountText = ide is not null && map.TryGetValue(ide, out var i) ? $"{i.DisplayName}（{i.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
-            AgyAccountText = agy is not null && map.TryGetValue(agy, out var g) ? $"{g.DisplayName}（{g.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
-            ClassicAccountText = classic is not null && map.TryGetValue(classic, out var c) ? $"{c.DisplayName}（{c.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别";
-            IdeQuotaText = ide is not null && map.TryGetValue(ide, out var iq) ? FormatAccountQuotaSnapshot(iq) : "";
-            AgyQuotaText = agy is not null && map.TryGetValue(agy, out var gq) ? FormatAccountQuotaSnapshot(gq) : "";
-            ClassicQuotaText = classic is not null && map.TryGetValue(classic, out var cq) ? FormatAccountQuotaSnapshot(cq) : "";
+
+            ClassicActive = IsClassicInstalled && classic is not null && map.ContainsKey(classic);
+            IdeActive = IsIdeInstalled && ide is not null && map.ContainsKey(ide);
+            AgyActive = IsAgyInstalled && agy is not null && map.ContainsKey(agy);
+
+            ClassicAccountText = !IsClassicInstalled
+                ? "未安装"
+                : (classic is not null && map.TryGetValue(classic, out var c) ? $"{c.DisplayName}（{c.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+            IdeAccountText = !IsIdeInstalled
+                ? "未安装"
+                : (ide is not null && map.TryGetValue(ide, out var i) ? $"{i.DisplayName}（{i.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+            AgyAccountText = !IsAgyInstalled
+                ? "未安装"
+                : (agy is not null && map.TryGetValue(agy, out var g) ? $"{g.DisplayName}（{g.SubscriptionTier ?? "FREE"}）" : "未登录 / 未识别");
+
+            ClassicQuotaText = IsClassicInstalled && classic is not null && map.TryGetValue(classic, out var cq) ? FormatAccountQuotaSnapshot(cq) : "";
+            IdeQuotaText = IsIdeInstalled && ide is not null && map.TryGetValue(ide, out var iq) ? FormatAccountQuotaSnapshot(iq) : "";
+            AgyQuotaText = IsAgyInstalled && agy is not null && map.TryGetValue(agy, out var gq) ? FormatAccountQuotaSnapshot(gq) : "";
 
             // 代理摘要与本程序自身出站出口
             RefreshProxySummary();
             UpdateProxyState(AppServices.Proxy.State);
+            ProxyHealthText = AppServices.Proxy.HealthMessage;
         }
         catch (Exception ex)
         {
@@ -192,29 +255,37 @@ public partial class DashboardViewModel : ObservableObject
     [RelayCommand]
     public async Task SwitchToBestAsync()
     {
-        await SwitchBestToTargetAsync(PickSwitchTarget());
-    }
-
-    [RelayCommand]
-    public async Task SwitchBestToIdeAsync() => await SwitchBestToTargetAsync(SwitchTarget.Ide);
-
-    [RelayCommand]
-    public async Task SwitchBestToAgyAsync() => await SwitchBestToTargetAsync(SwitchTarget.Agy);
-
-    [RelayCommand]
-    public async Task SwitchBestToClassicAsync() => await SwitchBestToTargetAsync(SwitchTarget.Classic);
-
-    private async Task SwitchBestToTargetAsync(SwitchTarget target)
-    {
         if (BestAccount is null) { Toast?.Invoke("没有可切换的账号"); return; }
+        if (IsBusy) return;
         IsBusy = true;
         try
         {
-            var result = await AppServices.SwitchService.SwitchAsync(BestAccount, target);
+            var result = await AppServices.SwitchService.SwitchAllInstalledAsync(BestAccount);
             Toast?.Invoke(result.Message);
             await RefreshAsync();
         }
         finally { IsBusy = false; }
+    }
+
+    [RelayCommand]
+    public async Task LaunchClassicAsync()
+    {
+        if (!IsClassicInstalled || LaunchClientRequested is null) return;
+        await LaunchClientRequested.Invoke(SwitchTarget.Classic, ClassicExePath);
+    }
+
+    [RelayCommand]
+    public async Task LaunchIdeAsync()
+    {
+        if (!IsIdeInstalled || LaunchClientRequested is null) return;
+        await LaunchClientRequested.Invoke(SwitchTarget.Ide, IdeExePath);
+    }
+
+    [RelayCommand]
+    public async Task LaunchAgyAsync()
+    {
+        if (!IsAgyInstalled || LaunchClientRequested is null) return;
+        await LaunchClientRequested.Invoke(SwitchTarget.Agy, AgyExePath);
     }
 
     private static string FormatAccountQuotaSnapshot(Account account)
@@ -230,12 +301,16 @@ public partial class DashboardViewModel : ObservableObject
     [RelayCommand]
     private void GoToPage(string page) => NavigateRequested?.Invoke(page);
 
-    private static SwitchTarget PickSwitchTarget()
+    public void Dispose()
     {
-        var status = ProcessKiller.Detect();
-        if (status.IdeRunning) return SwitchTarget.Ide;
-        if (status.ClassicRunning) return SwitchTarget.Classic;
-        return SwitchTarget.Agy;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (AppServices.Proxy is not null)
+        {
+            if (_proxyStateHandler is not null) AppServices.Proxy.StateChanged -= _proxyStateHandler;
+            if (_proxyHealthHandler is not null) AppServices.Proxy.HealthMessageChanged -= _proxyHealthHandler;
+        }
+        if (AppServices.TrafficStats is not null && _trafficHandler is not null)
+            AppServices.TrafficStats.Sampled -= _trafficHandler;
     }
 
     /// <summary>池指标：组内加权均值 + 双向木桶约束（5H 受周配额硬顶压制、周见底熔断归 0）。</summary>

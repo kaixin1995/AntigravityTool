@@ -63,7 +63,7 @@ public sealed class TrayService : IDisposable
         _menu.Items.Add(refreshItem);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
-        _accountsMenu = new WinForms.ToolStripMenuItem("手动快速切号（agy CLI）");
+        _accountsMenu = new WinForms.ToolStripMenuItem("快速切号（全端同步）");
         _accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
         _menu.Items.Add(_accountsMenu);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -119,16 +119,29 @@ public sealed class TrayService : IDisposable
         catch (ObjectDisposedException) { /* 退出竞态忽略 */ }
     }
 
-    public void UpdateProxyText(bool running)
+    public void UpdateProxyState(Core.Proxy.Controller.ProxyState state)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            _proxyItem.Text = running ? "停止进程代理" : "启动进程代理";
-            _icon.Text = running ? "Antigravity Manager · 代理运行中" : "Antigravity Manager";
+            _proxyItem.Text = state switch
+            {
+                Core.Proxy.Controller.ProxyState.Started => "停止进程代理",
+                Core.Proxy.Controller.ProxyState.Reconnecting => "停止进程代理（重连中…）",
+                _ => "启动进程代理",
+            };
+            _icon.Text = state switch
+            {
+                Core.Proxy.Controller.ProxyState.Started => "Antigravity Manager · 代理运行中",
+                Core.Proxy.Controller.ProxyState.Reconnecting => "Antigravity Manager · 代理重连中…",
+                _ => "Antigravity Manager",
+            };
         }
         catch (ObjectDisposedException) { }
     }
+
+    public void UpdateProxyText(bool running)
+        => UpdateProxyState(running ? Core.Proxy.Controller.ProxyState.Started : Core.Proxy.Controller.ProxyState.Stopped);
 
     private void ShowMain()
     {

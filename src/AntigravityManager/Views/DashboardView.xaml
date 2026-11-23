@@ -181,15 +181,10 @@
                             <TextBlock Text="{Binding BestAccountSubtitle}" Style="{DynamicResource TextMuted}"
                                        Margin="0,6,0,22" TextTrimming="CharacterEllipsis"/>
                             <StackPanel Orientation="Horizontal">
-                                <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切至 IDE"
-                                        Command="{Binding SwitchBestToIdeCommand}"
-                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,7,0"/>
-                                <Button Style="{DynamicResource BtnCompact}" Content="切至 agy"
-                                        Command="{Binding SwitchBestToAgyCommand}"
-                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,7,0"/>
-                                <Button Style="{DynamicResource BtnCompact}" Content="切至经典款"
-                                        Command="{Binding SwitchBestToClassicCommand}"
-                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,8,0"/>
+                                <Button Style="{DynamicResource BtnPrimary}" Content="一键切换账号"
+                                        ToolTip="同步切号至本机全部已安装客户端；若程序正在运行则自动先关闭再重新打开，未打开则不自动拉起"
+                                        Command="{Binding SwitchToBestCommand}"
+                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,10,0"/>
                                 <Button Style="{DynamicResource BtnGhost}" Content="管理账号 →"
                                         Command="{Binding GoToPageCommand}" CommandParameter="accounts"/>
                             </StackPanel>
@@ -210,13 +205,16 @@
                                 <TextBlock Text="{Binding TotalTrafficText}" FontFamily="{StaticResource Font.Mono}" FontSize="11"
                                            Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                             </StackPanel>
-                            <Border Grid.Column="1" CornerRadius="12" Padding="10,3.5">
+                            <Border Grid.Column="1" CornerRadius="12" Padding="10,3.5" VerticalAlignment="Top">
                                 <Border.Style>
                                     <Style TargetType="Border">
                                         <Setter Property="Background" Value="{DynamicResource Brush.MutedSoft}"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
                                                 <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -230,6 +228,9 @@
                                                     <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
                                                         <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
                                                     </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                                    </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </Ellipse.Style>
@@ -242,6 +243,9 @@
                                                     <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
                                                         <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
                                                     </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                                    </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>
@@ -249,6 +253,21 @@
                                 </StackPanel>
                             </Border>
                         </Grid>
+
+                        <TextBlock Text="{Binding ProxyHealthText}" FontSize="11.5" Margin="0,-6,0,10"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding ProxyHealthText}"
+                                   Visibility="{Binding ProxyHealthText, Converter={StaticResource StrToVis}}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
 
                         <!-- 双列实时速率块 -->
                         <UniformGrid Columns="2" Margin="0,0,0,14">
@@ -278,7 +297,7 @@
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource BtnPrimary}">
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
+                                                <DataTrigger Binding="{Binding IsProxyStopAction}" Value="True">
                                                     <Setter Property="Background" Value="{DynamicResource Brush.Error}"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
@@ -302,7 +321,7 @@
                 </Border>
             </UniformGrid>
 
-            <!-- 第三行：客户端登录探测 -->
+            <!-- 第三行：客户端状态与快速启动 -->
             <Border Style="{DynamicResource Card}">
                 <StackPanel>
                     <Grid Margin="0,0,0,14">
@@ -310,31 +329,100 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="客户端凭据状态" Style="{DynamicResource TextSection}"/>
-                        <TextBlock Grid.Column="1" Text="基于 state.vscdb、agy 凭据文件与 Windows 凭据管理器反查"
+                        <TextBlock Grid.Column="0" Text="客户端状态与快速启动" Style="{DynamicResource TextSection}"/>
+                        <TextBlock Grid.Column="1" Text="未安装客户端自动跳过切号并置灰 · 点击启动前自动检测进程代理"
                                    Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                     </Grid>
                     <UniformGrid Columns="3">
+                        <!-- Antigravity Desktop -->
                         <Border Style="{DynamicResource CardInset}" Margin="0,0,12,0">
                             <StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                    <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
-                                        <Ellipse.Style>
-                                            <Style TargetType="Ellipse">
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IdeActive}" Value="True">
-                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Ellipse.Style>
-                                    </Ellipse>
-                                    <TextBlock Text="Antigravity IDE" FontSize="12" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.ContentMuted}"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding IdeAccountText}" Style="{DynamicResource TextBase}"
-                                           FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding ClassicActive}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="Antigravity Desktop" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{DynamicResource BtnQuickLaunch}" Content="启动"
+                                            Padding="10,4"
+                                            IsEnabled="{Binding IsClassicInstalled}"
+                                            ToolTip="{Binding ClassicLaunchTooltip}"
+                                            Command="{Binding LaunchClassicCommand}"/>
+                                </Grid>
+                                <TextBlock Text="{Binding ClassicAccountText}" FontWeight="Medium" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsClassicInstalled}" Value="False">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock Text="{Binding ClassicQuotaText}" Style="{DynamicResource TextMuted}"
+                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
+                                           TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding ClassicQuotaText, Converter={StaticResource StrToVis}}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Antigravity IDE -->
+                        <Border Style="{DynamicResource CardInset}" Margin="0,0,12,0">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IdeActive}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="Antigravity IDE" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{DynamicResource BtnQuickLaunch}" Content="启动"
+                                            Padding="10,4"
+                                            IsEnabled="{Binding IsIdeInstalled}"
+                                            ToolTip="{Binding IdeLaunchTooltip}"
+                                            Command="{Binding LaunchIdeCommand}"/>
+                                </Grid>
+                                <TextBlock Text="{Binding IdeAccountText}" FontWeight="Medium" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsIdeInstalled}" Value="False">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <TextBlock Text="{Binding IdeQuotaText}" Style="{DynamicResource TextMuted}"
                                            FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
                                            TextTrimming="CharacterEllipsis"
@@ -342,57 +430,51 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Style="{DynamicResource CardInset}" Margin="0,0,12,0">
+                        <!-- Google Antigravity CLI -->
+                        <Border Style="{DynamicResource CardInset}">
                             <StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                    <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
-                                        <Ellipse.Style>
-                                            <Style TargetType="Ellipse">
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding AgyActive}" Value="True">
-                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Ellipse.Style>
-                                    </Ellipse>
-                                    <TextBlock Text="agy CLI" FontSize="12" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.ContentMuted}"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding AgyAccountText}" Style="{DynamicResource TextBase}"
-                                           FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding AgyActive}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="agy CLI" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{DynamicResource BtnQuickLaunch}" Content="启动"
+                                            Padding="10,4"
+                                            IsEnabled="{Binding IsAgyInstalled}"
+                                            ToolTip="{Binding AgyLaunchTooltip}"
+                                            Command="{Binding LaunchAgyCommand}"/>
+                                </Grid>
+                                <TextBlock Text="{Binding AgyAccountText}" FontWeight="Medium" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsAgyInstalled}" Value="False">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <TextBlock Text="{Binding AgyQuotaText}" Style="{DynamicResource TextMuted}"
                                            FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
                                            TextTrimming="CharacterEllipsis"
                                            Visibility="{Binding AgyQuotaText, Converter={StaticResource StrToVis}}"/>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{DynamicResource CardInset}">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                    <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
-                                        <Ellipse.Style>
-                                            <Style TargetType="Ellipse">
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding ClassicActive}" Value="True">
-                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Ellipse.Style>
-                                    </Ellipse>
-                                    <TextBlock Text="经典款 Antigravity" FontSize="12" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.ContentMuted}"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding ClassicAccountText}" Style="{DynamicResource TextBase}"
-                                           FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding ClassicQuotaText}" Style="{DynamicResource TextMuted}"
-                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding ClassicQuotaText, Converter={StaticResource StrToVis}}"/>
                             </StackPanel>
                         </Border>
                     </UniformGrid>

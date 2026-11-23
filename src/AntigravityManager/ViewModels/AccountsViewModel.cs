@@ -224,6 +224,7 @@ public partial class AccountsViewModel : ObservableObject
     private AccountRowVm? _selectedAccount;
 
     public event Action<string>? Toast;
+    public event Action? AccountSwitched;
 
     public List<AccountRowVm> FilteredAccounts
     {
@@ -425,24 +426,18 @@ public partial class AccountsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task SwitchIdeAsync(AccountRowVm? row) => await SwitchToAsync(row, SwitchTarget.Ide);
-
-    [RelayCommand]
-    public async Task SwitchAgyAsync(AccountRowVm? row) => await SwitchToAsync(row, SwitchTarget.Agy);
-
-    [RelayCommand]
-    public async Task SwitchClassicAsync(AccountRowVm? row) => await SwitchToAsync(row, SwitchTarget.Classic);
-
-    private async Task SwitchToAsync(AccountRowVm? row, SwitchTarget target)
+    public async Task SwitchAccountAsync(AccountRowVm? row)
     {
         if (row is null || IsBusy) return;
         IsBusy = true;
-        BusyText = $"正在切号 {row.Email} → {SwitchService.TargetName(target)}…";
+        BusyText = $"正在为 {row.DisplayName} 同步所有已安装客户端…";
         try
         {
-            var result = await AppServices.SwitchService.SwitchAsync(row.Model, target);
+            var result = await AppServices.SwitchService.SwitchAllInstalledAsync(row.Model);
             Toast?.Invoke(result.Message);
             await RefreshAsync();
+            if (result.Success)
+                AccountSwitched?.Invoke();
         }
         finally { IsBusy = false; }
     }

@@ -61,9 +61,33 @@
 
                     <!-- 底部工具区 -->
                     <StackPanel DockPanel.Dock="Bottom" Margin="14,0,14,16">
+                        <!-- 三端快速启动（未安装自动置灰禁用；点击前检测进程代理状态） -->
+                        <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                BorderThickness="1" CornerRadius="10" Padding="10,9" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="快速启动" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="2,0,0,7"/>
+                                <UniformGrid Columns="3">
+                                    <Button Style="{DynamicResource BtnQuickLaunch}" Content="桌面版" Margin="0,0,4,0"
+                                            IsEnabled="{Binding IsClassicInstalled}"
+                                            ToolTip="{Binding ClassicLaunchTooltip}"
+                                            Command="{Binding LaunchClientCommand}" CommandParameter="classic"/>
+                                    <Button Style="{DynamicResource BtnQuickLaunch}" Content="IDE" Margin="2,0,2,0"
+                                            IsEnabled="{Binding IsIdeInstalled}"
+                                            ToolTip="{Binding IdeLaunchTooltip}"
+                                            Command="{Binding LaunchClientCommand}" CommandParameter="ide"/>
+                                    <Button Style="{DynamicResource BtnQuickLaunch}" Content="CLI" Margin="4,0,0,0"
+                                            IsEnabled="{Binding IsAgyInstalled}"
+                                            ToolTip="{Binding AgyLaunchTooltip}"
+                                            Command="{Binding LaunchClientCommand}" CommandParameter="cli"/>
+                                </UniformGrid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- 实时代理状态胶囊 -->
                         <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,10">
+                                BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,10"
+                                ToolTip="{Binding ProxyHealthTooltip}">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Ellipse Width="8" Height="8" Margin="0,0,8,0">
@@ -74,21 +98,26 @@
                                                     <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
                                                         <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
                                                     </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                                    </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </Ellipse.Style>
                                     </Ellipse>
                                     <TextBlock Text="进程代理" FontSize="12" Foreground="{DynamicResource Brush.ContentMuted}"/>
                                 </StackPanel>
-                                <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" FontWeight="SemiBold">
+                                <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" FontWeight="SemiBold"
+                                           Text="{Binding ProxySidebarStatusText}">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
-                                            <Setter Property="Text" Value="已停止"/>
                                             <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
-                                                    <Setter Property="Text" Value="运行中"/>
                                                     <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -155,9 +184,14 @@
                                      IsChecked="{Binding IsProxyPage, Mode=OneWay}"
                                      Command="{Binding NavigateCommand}" CommandParameter="proxy">
                             <DockPanel>
-                                <Ellipse DockPanel.Dock="Right" Width="7" Height="7" VerticalAlignment="Center"
-                                         Visibility="{Binding IsProxyRunning, Converter={StaticResource BoolToVis}}"
-                                         Fill="{DynamicResource Brush.Success}"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                             Visibility="{Binding IsProxyRunning, Converter={StaticResource BoolToVis}}"
+                                             Fill="{DynamicResource Brush.Success}"/>
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                             Visibility="{Binding IsProxyReconnecting, Converter={StaticResource BoolToVis}}"
+                                             Fill="{DynamicResource Brush.Warning}"/>
+                                </StackPanel>
                                 <StackPanel Orientation="Horizontal">
                                     <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"

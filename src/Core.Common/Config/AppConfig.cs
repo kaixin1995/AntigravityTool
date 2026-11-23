@@ -66,6 +66,9 @@ public class ProxySectionConfig
     /// <summary>兼容旧版配置字段；与 SelfProxyMode == "upstream" 保持双向同步。</summary>
     public bool ManageThroughProxy { get; set; }
 
+    /// <summary>进程代理运行期间是否启用健康监测与断线自动重连（默认开启）。</summary>
+    public bool AutoReconnect { get; set; } = true;
+
     [JsonIgnore]
     public string EffectiveSelfProxyMode => SelfProxyModes.Normalize(SelfProxyMode, ManageThroughProxy);
 

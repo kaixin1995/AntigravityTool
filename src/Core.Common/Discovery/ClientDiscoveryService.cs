@@ -28,12 +28,52 @@ public record ClientDiscoveryResult(
     ClientTargetDiscovery Desktop,
     ClientTargetDiscovery Cli);
 
+/// <summary>三端独立安装探测结果（仅当真实可执行文件存在时视为已安装，绝不把残留空数据目录误判为已安装）。</summary>
+public record InstalledClientsDiscovery(
+    ClientTargetDiscovery Classic,
+    ClientTargetDiscovery Ide,
+    ClientTargetDiscovery Cli);
+
 /// <summary>
 /// 本机客户端自动扫描服务：同时发现 Antigravity Desktop（含 Desktop / IDE / 经典版）与 Google Antigravity CLI（agy）。
 /// 优先级：手动指定路径 > 运行中进程 > 常见安装目录 > Windows 注册表卸载项 > PATH 环境变量。
 /// </summary>
 public static partial class ClientDiscoveryService
 {
+    private static readonly string[] ClassicFolderNames =
+    {
+        "Antigravity",
+        "Antigravity Desktop",
+    };
+
+    private static readonly string[] ClassicExeNames =
+    {
+        "Antigravity.exe",
+        "Antigravity Desktop.exe",
+        "antigravity.exe",
+    };
+
+    private static readonly string[] IdeFolderNames =
+    {
+        "Antigravity IDE",
+        "antigravity-ide",
+        "antigravity_ide",
+        "AntigravityIDE",
+    };
+
+    private static readonly string[] IdeExeNames =
+    {
+        "Antigravity IDE.exe",
+        "antigravity-ide.exe",
+        "antigravity_ide.exe",
+        "AntigravityIDE.exe",
+    };
+
+    private static readonly string[] IdeMarkers =
+    {
+        "antigravity ide", "antigravity-ide", "antigravity_ide", "antigravityide", "antigravity.ide",
+    };
+
     private static readonly string[] DesktopFolderNames =
     {
         "Antigravity",
@@ -81,6 +121,127 @@ public static partial class ClientDiscoveryService
         var desktop = DiscoverDesktop(manualDesktop, config.Paths);
         var cli = DiscoverCli(manualCli);
         return new ClientDiscoveryResult(desktop, cli);
+    }
+
+    /// <summary>
+    /// 分别探测 Antigravity Desktop（经典桌面版）、Antigravity IDE 与 Google Antigravity CLI 的实际安装情况。
+    /// 仅当可执行文件真实存在（File.Exists）时判定为已安装，供一键全端切号与快速启动栏使用。
+    /// </summary>
+    public static InstalledClientsDiscovery DiscoverInstalledClients(AppConfig config)
+    {
+        var proxyDesktop = config.Proxy?.Targets?.DesktopPath;
+        var manualClassic = FirstNonEmpty(
+            config.Paths.ClassicExecutable,
+            !string.IsNullOrWhiteSpace(proxyDesktop) && !IsIdePath(proxyDesktop) ? proxyDesktop : null);
+        var manualIde = FirstNonEmpty(
+            config.Paths.IdeExecutable,
+            !string.IsNullOrWhiteSpace(proxyDesktop) && IsIdePath(proxyDesktop) ? proxyDesktop : null);
+        var manualCli = FirstNonEmpty(
+            config.Proxy?.Targets?.CliPath,
+            config.Paths.CliExecutable);
+
+        var classic = DiscoverDesktopVariant(manualClassic, wantIde: false);
+        var ide = DiscoverDesktopVariant(manualIde, wantIde: true);
+        var cli = DiscoverCliExecutableOnly(manualCli);
+        return new InstalledClientsDiscovery(classic, ide, cli);
+    }
+
+    public static bool IsIdePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var lower = path.ToLowerInvariant();
+        return IdeMarkers.Any(m => lower.Contains(m));
+    }
+
+    private static ClientTargetDiscovery DiscoverDesktopVariant(string? manualPath, bool wantIde)
+    {
+        var exeNames = wantIde ? IdeExeNames : ClassicExeNames;
+        var folderNames = wantIde ? IdeFolderNames : ClassicFolderNames;
+
+        if (!string.IsNullOrWhiteSpace(manualPath))
+        {
+            var resolved = ResolveManualPaths(manualPath, exeNames)
+                .Where(File.Exists)
+                .ToList();
+            if (resolved.Count > 0)
+            {
+                return new ClientTargetDiscovery(
+                    ClientDetectionStatus.ManualValid,
+                    resolved[0],
+                    resolved,
+                    "手动指定路径");
+            }
+            return new ClientTargetDiscovery(
+                ClientDetectionStatus.ManualMissing,
+                manualPath.Trim(),
+                Array.Empty<string>(),
+                "手动指定路径不存在");
+        }
+
+        var found = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var p = path.Trim().Trim('"');
+            if (!File.Exists(p)) return;
+            if (IsManagerPath(p)) return;
+            if (Path.GetFileName(p).StartsWith("uninstall", StringComparison.OrdinalIgnoreCase)) return;
+            if (IsIdePath(p) != wantIde) return;
+            var canonical = CanonicalizePath(p);
+            if (seen.Add(canonical)) found.Add(canonical);
+        }
+
+        ScanRunningProcesses(isDesktop: true, TryAdd);
+
+        foreach (var root in GetDesktopSearchRoots())
+        {
+            foreach (var folder in folderNames)
+            {
+                var dir = Path.Combine(root, folder);
+                if (!Directory.Exists(dir)) continue;
+                foreach (var exe in exeNames)
+                    TryAdd(Path.Combine(dir, exe));
+            }
+        }
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(home))
+        {
+            var scoopApps = Path.Combine(home, "scoop", "apps");
+            if (Directory.Exists(scoopApps))
+            {
+                try
+                {
+                    foreach (var appDir in Directory.EnumerateDirectories(scoopApps, "*antigravity*"))
+                    {
+                        var cur = Path.Combine(appDir, "current");
+                        foreach (var exe in exeNames) TryAdd(Path.Combine(cur, exe));
+                    }
+                }
+                catch { /* ignore */ }
+            }
+        }
+
+        if (OperatingSystem.IsWindows())
+            ScanUninstallRegistry(TryAdd);
+
+        ScanPathEnv(exeNames, TryAdd);
+
+        return found.Count > 0
+            ? new ClientTargetDiscovery(ClientDetectionStatus.AutoDetected, found[0], found, "已自动扫描发现")
+            : new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), "未安装");
+    }
+
+    private static ClientTargetDiscovery DiscoverCliExecutableOnly(string? manualPath)
+    {
+        var cli = DiscoverCli(manualPath);
+        if (!cli.IsFound) return cli;
+        var files = cli.DetectedPaths.Where(File.Exists).ToList();
+        return files.Count > 0
+            ? cli with { PrimaryPath = files[0], DetectedPaths = files }
+            : new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), "未安装");
     }
 
     public static ClientTargetDiscovery DiscoverDesktop(string? manualPath, ClientPathsConfig? clientPaths = null)

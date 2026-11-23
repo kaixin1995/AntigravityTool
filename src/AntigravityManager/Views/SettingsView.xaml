@@ -125,10 +125,7 @@
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="静默启动到系统托盘（不弹出主窗口）"
                                   IsChecked="{Binding QuietStart}" Margin="0,0,0,11"/>
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="启动时自动开启进程代理（可选）"
-                                  IsChecked="{Binding AutoStartProxy}" Margin="0,0,0,11"/>
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="热切未命中时自动重启目标客户端兜底"
-                                  ToolTip="桌面端/IDE 运行中优先原地重启 language_server/agy 子进程保留主窗口；仅当未命中子进程或 12 秒未恢复时自动重启客户端"
-                                  IsChecked="{Binding AutoRestartOnHotSwitchFail}" Margin="0,0,0,14"/>
+                                  IsChecked="{Binding AutoStartProxy}" Margin="0,0,0,14"/>
                         <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,0,0,12"/>
                         <TextBlock Text="本程序自身出站网络（OAuth 登录与配额刷新，可选）" Style="{DynamicResource TextMuted}"
                                    FontWeight="SemiBold" Margin="0,0,0,8"/>
@@ -182,9 +179,9 @@
                         <Button Grid.Row="1" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…" VerticalAlignment="Center"
                                 Command="{Binding BrowseCliCommand}"/>
 
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="经典款 Antigravity" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Antigravity Desktop" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                         <TextBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource InputMono}" Margin="0,0,8,0" VerticalAlignment="Center"
-                                 Text="{Binding ClassicExecutable, UpdateSourceTrigger=PropertyChanged}" Tag="可选：选择经典款 .exe"/>
+                                 Text="{Binding ClassicExecutable, UpdateSourceTrigger=PropertyChanged}" Tag="可选：选择 Antigravity.exe"/>
                         <Button Grid.Row="2" Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="浏览…" VerticalAlignment="Center"
                                 Command="{Binding BrowseClassicCommand}"/>
                     </Grid>

@@ -106,6 +106,22 @@
         <Setter Property="FontSize" Value="12"/>
     </Style>
 
+    <!-- 快速启动按钮：已安装高亮可点，未安装明确置灰不可点（ControlTemplate 已带 0.45 禁用透明度，避免叠加过淡） -->
+    <Style x:Key="BtnQuickLaunch" TargetType="Button" BasedOn="{StaticResource BtnCompact}">
+        <Setter Property="Padding" Value="8,6"/>
+        <Setter Property="FontSize" Value="11.5"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Background" Value="{DynamicResource Brush.Base2}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <Style x:Key="BtnPrimaryCompact" TargetType="Button" BasedOn="{StaticResource BtnPrimary}">
         <Setter Property="Padding" Value="12,6"/>
         <Setter Property="FontSize" Value="12"/>

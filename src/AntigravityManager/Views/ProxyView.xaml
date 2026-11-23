@@ -36,7 +36,7 @@
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource BtnPrimary}">
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                    <DataTrigger Binding="{Binding IsStopAction}" Value="True">
                                         <Setter Property="Background" Value="{DynamicResource Brush.Error}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
@@ -64,14 +64,39 @@
                                             <DataTrigger Binding="{Binding IsRunning}" Value="True">
                                                 <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
                                             </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsReconnecting}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                            </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </Ellipse.Style>
                             </Ellipse>
-                            <TextBlock Text="{Binding ProxyStatusText}" FontSize="17" FontWeight="Bold"
-                                       Style="{DynamicResource TextBase}" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding ProxyStatusText}" FontSize="17" FontWeight="Bold" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsReconnecting}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                         </StackPanel>
-                        <TextBlock Text="{Binding NativeStatusText}" FontSize="11.5" Margin="0,6,0,0" MaxWidth="360" TextWrapping="Wrap">
+                        <TextBlock Text="{Binding ProxyHealthText}" FontSize="11.5" Margin="0,5,0,0" MaxWidth="360" TextWrapping="Wrap"
+                                   Visibility="{Binding ProxyHealthText, Converter={StaticResource StrToVis}}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentSub}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsReconnecting}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding NativeStatusText}" FontSize="11.5" Margin="0,5,0,0" MaxWidth="360" TextWrapping="Wrap">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
@@ -502,6 +527,9 @@
                                     FontSize="11.5" Foreground="{DynamicResource Brush.Error}"
                                     Command="{Binding UninstallDriverCommand}"/>
                         </Grid>
+
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="断线自动重连（监测上游 SOCKS5、驱动与休眠唤醒，推荐）"
+                                  IsChecked="{Binding AutoReconnect}" Margin="0,0,0,12"/>
 
                         <CheckBox Style="{DynamicResource ToggleSwitch}" Content="DNS 经代理远程解析（防 DNS 泄漏，推荐）"
                                   IsChecked="{Binding DnsProxy}" Margin="0,0,0,12"/>

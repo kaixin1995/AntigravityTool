@@ -183,4 +183,38 @@ public class ProxyRuleComposerTests
         Assert.Empty(composed.Handle);
         Assert.Contains(composed.Bypass, r => r.Source == "防回环");
     }
+
+    [Fact]
+    public void DiscoverInstalledClients_DistinguishesClassicVsIdeAndRequiresActualExecutable()
+    {
+        Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsIdePath(@"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe"));
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsIdePath(@"C:\Users\me\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"));
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsIdePath(@"D:\Apps\antigravity-ide\antigravity-ide.exe"));
+
+        var tmp = Path.Combine(Path.GetTempPath(), "agm-inst-" + Guid.NewGuid().ToString("N"));
+        var classicDir = Path.Combine(tmp, "Classic");
+        var emptyIdeDir = Path.Combine(tmp, "EmptyIde");
+        Directory.CreateDirectory(classicDir);
+        Directory.CreateDirectory(emptyIdeDir);
+        try
+        {
+            var classicExe = Path.Combine(classicDir, "Antigravity.exe");
+            File.WriteAllBytes(classicExe, Array.Empty<byte>());
+
+            var cfg = new Core.Common.Config.AppConfig();
+            cfg.Paths.ClassicExecutable = classicExe;
+            cfg.Paths.IdeExecutable = emptyIdeDir; // 仅空目录无可执行文件，绝不能判定为已安装
+            cfg.Paths.CliExecutable = Path.Combine(tmp, "missing-agy.exe");
+
+            var discovered = Core.Common.Discovery.ClientDiscoveryService.DiscoverInstalledClients(cfg);
+            Assert.True(discovered.Classic.IsFound);
+            Assert.Equal(classicExe, discovered.Classic.PrimaryPath, ignoreCase: true);
+            Assert.False(discovered.Ide.IsFound);
+            Assert.False(discovered.Cli.IsFound);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
 }

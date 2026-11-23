@@ -42,7 +42,7 @@
                 </StackPanel>
                 <TextBlock Style="{DynamicResource TextMuted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding AutoRefreshStatusText}">
-                    <Run Text="双桶配额监控与三端手动切号  ·  "/>
+                    <Run Text="双桶配额监控与一键全端切号（自动闭启已打开客户端，跳过未安装项）  ·  "/>
                     <Run Text="{Binding AutoRefreshStatusText, Mode=OneWay}" Foreground="{DynamicResource Brush.ContentSub}"/>
                 </TextBlock>
             </StackPanel>
@@ -273,16 +273,9 @@
                                     <!-- 右侧：操作按钮分组 -->
                                     <StackPanel Grid.Column="3" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切至 IDE" Margin="0,0,5,0"
-                                                    Command="{Binding DataContext.SwitchIdeCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnCompact}" Content="agy" Margin="0,0,5,0"
-                                                    ToolTip="切号到 agy CLI"
-                                                    Command="{Binding DataContext.SwitchAgyCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnCompact}" Content="经典款"
-                                                    ToolTip="切号到经典款 Antigravity"
-                                                    Command="{Binding DataContext.SwitchClassicCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切换账号" MinWidth="104"
+                                                    ToolTip="一键同步所有本机已安装的 Antigravity 客户端；运行中的程序会先关闭再重新打开，未打开的不自动拉起"
+                                                    Command="{Binding DataContext.SwitchAccountCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">

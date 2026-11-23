@@ -12,6 +12,7 @@ public interface INetFilterDriverService
     bool EnsureInstalled();
     void Uninstall();
     bool IsServiceInstalled();
+    bool IsServiceRunning();
 }
 
 /// <summary>
@@ -124,6 +125,21 @@ public class NetFilterDriverService : INetFilterDriverService
             using var sc = new ServiceController(ServiceName);
             _ = sc.Status;
             return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>netfilter2 内核服务当前是否处于 Running 状态（供看门狗健康巡检使用）。</summary>
+    public bool IsServiceRunning()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var sc = new ServiceController(ServiceName);
+            return sc.Status == ServiceControllerStatus.Running;
         }
         catch
         {
