@@ -28,6 +28,9 @@ public class SwitchConfig
     public string? CurrentClassicAccountId { get; set; }
     public string? CurrentIdeAccountId { get; set; }
     public string? CurrentAgyAccountId { get; set; }
+
+    /// <summary>桌面端/IDE 运行中优先尝试无感热切号；当热切未命中子进程或超时未拉起时，是否自动重启目标客户端兜底。</summary>
+    public bool AutoRestartOnHotSwitchFail { get; set; } = true;
 }
 
 public class ClientPathsConfig

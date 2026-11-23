@@ -306,6 +306,42 @@ public class QuotaAndSwitchingRegressionTests : IDisposable
         Assert.False(Core.Accounts.Switching.ProcessKiller.IsManagerProcess("Antigravity"));
         Assert.False(Core.Accounts.Switching.ProcessKiller.IsManagerProcess("Antigravity IDE"));
         Assert.True(Core.Accounts.Switching.ProcessKiller.IsIdeProcess("Antigravity IDE"));
+        Assert.True(Core.Accounts.Switching.ProcessKiller.IsLanguageServerOrAgySubprocess("language_server_windows_x64"));
+        Assert.True(Core.Accounts.Switching.ProcessKiller.IsLanguageServerOrAgySubprocess("agy"));
+        Assert.False(Core.Accounts.Switching.ProcessKiller.IsLanguageServerOrAgySubprocess("Antigravity"));
+    }
+
+    [Fact]
+    public void ProcessKiller_FindTargetLanguageServerSubprocesses_IsolatesIdeClassicAndStandaloneCli()
+    {
+        var snap = new List<Core.Accounts.Switching.ProcessKiller.ProcessNode>
+        {
+            new(100, 1, "AntigravityManager", @"D:\Tools\AntigravityManager.exe"),
+            // IDE 主进程 -> 中间 helper -> language_server + agy 子进程
+            new(200, 1, "Antigravity IDE", @"C:\Apps\Antigravity IDE\Antigravity IDE.exe"),
+            new(201, 200, "Antigravity IDE", @"C:\Apps\Antigravity IDE\Antigravity IDE.exe"), // renderer
+            new(202, 200, "language_server_windows_x64", @"C:\Apps\Antigravity IDE\resources\language_server_windows_x64.exe"),
+            new(203, 201, "agy", @"C:\Apps\Antigravity IDE\resources\agy.exe"),
+            // 经典款主进程 -> 经典款 language_server
+            new(300, 1, "Antigravity", @"C:\Apps\Antigravity\Antigravity.exe"),
+            new(301, 300, "language_server", @"C:\Apps\Antigravity\language_server.exe"),
+            // 终端独立启动的 agy CLI（父进程为 pwsh）
+            new(400, 1, "pwsh", @"C:\Program Files\PowerShell\7\pwsh.exe"),
+            new(401, 400, "agy", @"C:\Users\me\.local\bin\agy.exe"),
+        };
+
+        var ideChildren = Core.Accounts.Switching.ProcessKiller.FindTargetLanguageServerSubprocesses(snap, ideTarget: true, selfPid: 100);
+        Assert.Equal(new[] { 202, 203 }, ideChildren.OrderBy(x => x).ToArray());
+
+        var classicChildren = Core.Accounts.Switching.ProcessKiller.FindTargetLanguageServerSubprocesses(snap, ideTarget: false, selfPid: 100);
+        Assert.Equal(new[] { 301 }, classicChildren.ToArray());
+
+        // 绝不命中终端独立 agy(401) 与自身 Manager(100)
+        Assert.DoesNotContain(401, ideChildren);
+        Assert.DoesNotContain(401, classicChildren);
+        var ideRoots = Core.Accounts.Switching.ProcessKiller.FindTargetClientPids(snap, ideTarget: true, selfPid: 100);
+        Assert.DoesNotContain(100, ideRoots);
+        Assert.DoesNotContain(300, ideRoots);
     }
 
     [Fact]

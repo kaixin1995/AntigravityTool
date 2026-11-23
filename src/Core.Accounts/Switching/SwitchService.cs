@@ -3,6 +3,7 @@ using Core.Accounts.OAuth;
 using Core.Accounts.Quota;
 using Core.Accounts.Storage;
 using Core.Common.Config;
+using Core.Common.Discovery;
 using Core.Common.Logging;
 
 namespace Core.Accounts.Switching;
@@ -58,76 +59,88 @@ public class SwitchService
                 ? _config.Paths.ClassicExecutable
                 : (fallbackDesktop is not null && !fallbackDesktop.Contains("IDE", StringComparison.OrdinalIgnoreCase) ? fallbackDesktop : null);
 
-            // 2. 设备指纹（首次切换前捕获原始基线 device_original.json；账号有绑定则写）
-            if (account.DeviceProfile is { } fp)
+            // 预快照运行中客户端的可执行路径，防止降级重启时找不到可执行文件
+            string? ResolveLaunchExe(bool isIdeTarget)
             {
-                _fingerprints.CaptureGlobalOriginal();
-                _fingerprints.WriteAll(fp, _injector, target == SwitchTarget.Classic ? (classicExe ?? ideExe) : (ideExe ?? classicExe));
+                var runningExe = isIdeTarget ? status.IdeExePath : status.ClassicExePath;
+                if (!string.IsNullOrWhiteSpace(runningExe) && File.Exists(runningExe)) return runningExe;
+                var cfgExe = isIdeTarget ? ideExe : classicExe;
+                if (!string.IsNullOrWhiteSpace(cfgExe) && File.Exists(cfgExe)) return cfgExe;
+                var discovered = ClientDiscoveryService.DiscoverDesktop(fallbackDesktop).PrimaryPath;
+                return !string.IsNullOrWhiteSpace(discovered) && File.Exists(discovered) ? discovered : null;
             }
 
-            // 3. 凭据写入（按目标分发；统一先写系统凭据管理器——agy 与 IDE 2.6.0+ 共用真理源）
-            var keyringPayload = KeyringStore.BuildPayload(account.Token);
-            bool keyringOk = KeyringStore.Write(account.Token);
-            if (!keyringOk)
-                AppLog.Warn("系统凭据管理器写入失败（目标客户端可能读取不到新凭据）");
+            // 2. 首次写入凭据（失败点前置：全部失败立即中止）
+            var (writeOk, writeError) = WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir);
+            if (!writeOk)
+                return new SwitchResult(false, writeError ?? "凭据写入失败", target, account.Id);
 
-            switch (target)
+            string modeNote = "";
+            if (target == SwitchTarget.Agy)
             {
-                case SwitchTarget.Ide:
+                modeNote = "立即生效，无需重启";
+            }
+            else
+            {
+                bool isIde = target == SwitchTarget.Ide;
+                bool isRunning = isIde ? status.IdeRunning : status.ClassicRunning;
+                if (!isRunning)
                 {
-                    // state.vscdb 注入（IDE 命名变体）
-                    var db = VscDbInjector.FindExistingDb(ideExe, status.IdeUserDataDir, ideTarget: true);
-                    bool dbOk = false;
-                    if (db is not null)
+                    modeNote = "客户端未运行，下次启动即生效";
+                }
+                else
+                {
+                    // 优先无感热切：先写凭据 → 精准杀目标 language_server/agy 子进程 → 二次补写防旧 token 回写 → 等待 supervisor 拉起
+                    var (killedCount, killedPids) = ProcessKiller.KillLanguageServerSubprocesses(isIde);
+                    bool hotSwitched = false;
+
+                    if (killedCount > 0)
                     {
-                        _injector.InjectToken(db, account.Token, account.Token.ProjectId);
-                        var verified = VscDbInjector.ReadKey(db, "agy.onboarding.lastLoginUsername");
-                        dbOk = string.Equals(verified, account.Token.Email, StringComparison.OrdinalIgnoreCase);
-                        if (!dbOk) AppLog.Warn($"IDE vscdb 回读校验不一致：{verified}");
+                        // 杀子进程后立刻二次补写（消除写凭据→杀进程几十毫秒窗口内旧子进程回写旧凭据的竞态）
+                        var (reOk, reErr) = WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir);
+                        if (!reOk)
+                            AppLog.Warn($"[热切号] 杀子进程后二次补写失败（首次写入已就位）：{reErr}");
+
+                        bool respawned = await ProcessKiller.WaitForLanguageServerRespawnAsync(isIde, killedPids, timeoutSeconds: 12);
+                        if (respawned)
+                        {
+                            hotSwitched = true;
+                            modeNote = $"已无感热切（原地重启 {killedCount} 个子进程，无需重启主窗口）";
+                            AppLog.Info($"[热切号] {account.DisplayName} → {TargetName(target)} 成功，子进程已原地拉起");
+                        }
+                        else
+                        {
+                            AppLog.Warn($"[热切号] 子进程在 12 秒内未恢复，准备按设置处理降级");
+                        }
                     }
                     else
                     {
-                        AppLog.Warn("未找到 Antigravity IDE 的 state.vscdb，跳过数据库注入");
+                        AppLog.Info($"[热切号] 未定位到 {TargetName(target)} 的 language_server/agy 子进程");
                     }
 
-                    // 文件凭据回退
-                    FileCredentialStore.WriteAll(account.Token, keyringPayload);
-
-                    // 热切：杀 language_server 让 supervisor 拉起
-                    if (status.IdeRunning) ProcessKiller.RestartLanguageServers();
-
-                    if (!dbOk && !keyringOk)
-                        return new SwitchResult(false, "IDE 凭据写入全部失败（vscdb 未找到且凭据管理器写入被拒）", target, account.Id);
-                    break;
-                }
-                case SwitchTarget.Agy:
-                {
-                    var fileOk = FileCredentialStore.WriteAgyCli(keyringPayload);
-                    if (!keyringOk && !fileOk)
-                        return new SwitchResult(false, "agy CLI 凭据写入全部失败", target, account.Id);
-                    if (!fileOk)
-                        AppLog.Warn("agy CLI 文件凭据写入失败，仅依赖凭据管理器");
-                    break;
-                }
-                case SwitchTarget.Classic:
-                default:
-                {
-                    // 经典款：新版本（≥2.0）走凭据管理器；旧版 SQLite 与 IDE 同构（Antigravity 目录）
-                    var db = VscDbInjector.FindExistingDb(classicExe, null, ideTarget: false);
-                    bool dbOk = false;
-                    if (db is not null)
+                    if (!hotSwitched)
                     {
-                        _injector.InjectToken(db, account.Token, account.Token.ProjectId);
-                        var verified = VscDbInjector.ReadKey(db, "jetski.onboarding.lastLoginUsername");
-                        dbOk = string.Equals(verified, account.Token.Email, StringComparison.OrdinalIgnoreCase);
-                        if (!dbOk) AppLog.Warn($"经典款 vscdb 回读校验不一致：{verified}");
-                    }
-                    bool fileOk = FileCredentialStore.WriteAll(account.Token, keyringPayload);
-                    if (status.ClassicRunning) ProcessKiller.RestartLanguageServers();
+                        if (_config.Switch.AutoRestartOnHotSwitchFail)
+                        {
+                            var launchExe = ResolveLaunchExe(isIde);
+                            await ProcessKiller.CloseTargetClientAsync(isIde);
+                            // 关闭主进程后重新断言写入凭据，彻底消除客户端退出钩子回写陈旧 token
+                            var (afterCloseOk, afterCloseErr) = WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir);
+                            if (!afterCloseOk)
+                                AppLog.Warn($"[切号降级重启] 关进程后补写失败：{afterCloseErr}");
 
-                    if (!dbOk && !keyringOk && !fileOk)
-                        return new SwitchResult(false, "经典款 Antigravity 凭据写入全部失败", target, account.Id);
-                    break;
+                            bool launched = ProcessKiller.TryLaunchClient(launchExe);
+                            modeNote = launched
+                                ? (killedCount > 0 ? "热切子进程未恢复，已自动重启客户端生效" : "未命中可热切子进程，已自动重启客户端生效")
+                                : "已关闭目标客户端并写入新凭据，请手动重新打开";
+                        }
+                        else
+                        {
+                            modeNote = killedCount > 0
+                                ? "子进程未在 12 秒内恢复，请手动重启客户端生效"
+                                : "未命中可热切子进程，凭据已写入，请手动重启客户端生效";
+                        }
+                    }
                 }
             }
 
@@ -143,13 +156,81 @@ public class SwitchService
             else if (target == SwitchTarget.Ide) _config.Switch.CurrentIdeAccountId = account.Id;
             else if (target == SwitchTarget.Agy) _config.Switch.CurrentAgyAccountId = account.Id;
 
-            AppLog.Info($"切号成功：{account.DisplayName} → {target}");
-            return new SwitchResult(true, $"已切换 {account.DisplayName} → {TargetName(target)}", target, account.Id);
+            AppLog.Info($"切号成功：{account.DisplayName} → {target}（{modeNote}）");
+            return new SwitchResult(true, $"已切换 {account.DisplayName} → {TargetName(target)}（{modeNote}）", target, account.Id);
         }
         catch (Exception ex)
         {
             AppLog.Error($"切号失败：{ex.Message}", ex);
             return new SwitchResult(false, $"切号失败：{ex.Message}", target, account.Id);
+        }
+    }
+
+    private (bool Ok, string? Error) WriteCredentialsForTarget(
+        Account account, SwitchTarget target, string? ideExe, string? classicExe, string? ideUserDataDir)
+    {
+        // 设备指纹（首次切换前捕获原始基线 device_original.json；账号有绑定则写）
+        if (account.DeviceProfile is { } fp)
+        {
+            _fingerprints.CaptureGlobalOriginal();
+            _fingerprints.WriteAll(fp, _injector, target == SwitchTarget.Classic ? (classicExe ?? ideExe) : (ideExe ?? classicExe));
+        }
+
+        // 系统凭据管理器（agy 与 IDE 2.6.0+ 共用真理源）
+        var keyringPayload = KeyringStore.BuildPayload(account.Token);
+        bool keyringOk = KeyringStore.Write(account.Token);
+        if (!keyringOk)
+            AppLog.Warn("系统凭据管理器写入失败（目标客户端可能读取不到新凭据）");
+
+        switch (target)
+        {
+            case SwitchTarget.Ide:
+            {
+                var db = VscDbInjector.FindExistingDb(ideExe, ideUserDataDir, ideTarget: true);
+                bool dbOk = false;
+                if (db is not null)
+                {
+                    _injector.InjectToken(db, account.Token, account.Token.ProjectId);
+                    var verified = VscDbInjector.ReadKey(db, "agy.onboarding.lastLoginUsername");
+                    dbOk = string.Equals(verified, account.Token.Email, StringComparison.OrdinalIgnoreCase);
+                    if (!dbOk) AppLog.Warn($"IDE vscdb 回读校验不一致：{verified}");
+                }
+                else
+                {
+                    AppLog.Warn("未找到 Antigravity IDE 的 state.vscdb，跳过数据库注入");
+                }
+
+                FileCredentialStore.WriteAll(account.Token, keyringPayload);
+                return (!dbOk && !keyringOk)
+                    ? (false, "IDE 凭据写入全部失败（vscdb 未找到且凭据管理器写入被拒）")
+                    : (true, null);
+            }
+            case SwitchTarget.Agy:
+            {
+                var fileOk = FileCredentialStore.WriteAgyCli(keyringPayload);
+                if (!keyringOk && !fileOk)
+                    return (false, "agy CLI 凭据写入全部失败");
+                if (!fileOk)
+                    AppLog.Warn("agy CLI 文件凭据写入失败，仅依赖凭据管理器");
+                return (true, null);
+            }
+            case SwitchTarget.Classic:
+            default:
+            {
+                var db = VscDbInjector.FindExistingDb(classicExe, null, ideTarget: false);
+                bool dbOk = false;
+                if (db is not null)
+                {
+                    _injector.InjectToken(db, account.Token, account.Token.ProjectId);
+                    var verified = VscDbInjector.ReadKey(db, "jetski.onboarding.lastLoginUsername");
+                    dbOk = string.Equals(verified, account.Token.Email, StringComparison.OrdinalIgnoreCase);
+                    if (!dbOk) AppLog.Warn($"经典款 vscdb 回读校验不一致：{verified}");
+                }
+                bool fileOk = FileCredentialStore.WriteAll(account.Token, keyringPayload);
+                return (!dbOk && !keyringOk && !fileOk)
+                    ? (false, "经典款 Antigravity 凭据写入全部失败")
+                    : (true, null);
+            }
         }
     }
 

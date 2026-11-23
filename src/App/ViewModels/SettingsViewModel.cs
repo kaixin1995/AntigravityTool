@@ -19,6 +19,7 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _autoStart;
     [ObservableProperty] private bool _quietStart;
     [ObservableProperty] private bool _autoStartProxy;
+    [ObservableProperty] private bool _autoRestartOnHotSwitchFail = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSelfSystem))]
@@ -67,6 +68,7 @@ public partial class SettingsViewModel : ObservableObject
         AutoStart = c.General.AutoStart;
         QuietStart = c.General.QuietStart;
         AutoStartProxy = c.General.AutoStartProxy;
+        AutoRestartOnHotSwitchFail = c.Switch.AutoRestartOnHotSwitchFail;
         SelfProxyMode = c.Proxy.EffectiveSelfProxyMode;
         SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
         IdeExecutable = c.Paths.IdeExecutable ?? "";
@@ -235,6 +237,7 @@ public partial class SettingsViewModel : ObservableObject
         c.AutoRefresh.SlideDelayMs = slideDelayMs;
         c.General.QuietStart = QuietStart;
         c.General.AutoStartProxy = AutoStartProxy;
+        c.Switch.AutoRestartOnHotSwitchFail = AutoRestartOnHotSwitchFail;
         c.Proxy.SetSelfProxyMode(SelfProxyMode);
         c.Paths.IdeExecutable = string.IsNullOrWhiteSpace(IdeExecutable) ? null : IdeExecutable.Trim();
         c.Paths.CliExecutable = string.IsNullOrWhiteSpace(CliExecutable) ? null : CliExecutable.Trim();
