@@ -1,0 +1,27 @@
+# ===== 参考项目（不入库） =====
+reference-projects/
+
+# ===== 构建产物 =====
+[Bb]in/
+[Oo]bj/
+[Oo]ut/
+publish/
+artifacts/
+*.user
+*.suo
+.vs/
+.idea/
+
+# ===== 运行时数据/日志 =====
+logs/
+*.log
+data/
+
+# ===== 原生二进制资产（体积大且来自 GPL 项目 Releases，不入库；见 assets/bin/README.md） =====
+src/assets/bin/*.bin
+src/assets/bin/*.dll
+src/assets/bin/*.sys
+
+# ===== 系统 =====
+Thumbs.db
+Desktop.ini
