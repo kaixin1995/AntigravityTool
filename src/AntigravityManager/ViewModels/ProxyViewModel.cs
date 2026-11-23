@@ -782,8 +782,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             if (c.Targets.ProxyCli) enabledNames.Add("CLI");
             var label = enabledNames.Count > 0 ? $"（目标：{string.Join(" + ", enabledNames)}）" : "";
             var bridgeNotes = new List<string>();
-            if (AppServices.Proxy.ActiveHttpBridgePort.HasValue) bridgeNotes.Add("HTTP中转");
-            if (AppServices.Proxy.ActiveDnsBridgePort.HasValue) bridgeNotes.Add("TCP/DoH DNS中转");
+            if (AppServices.Proxy.IsHttpRelayActive) bridgeNotes.Add("HTTP中转");
+            if (AppServices.Proxy.IsDnsTcpRelayActive) bridgeNotes.Add("TCP/DoH DNS中转");
             var bridgeSuffix = bridgeNotes.Count > 0 ? $" · 已启用 {string.Join(" + ", bridgeNotes)}" : "";
             Toast?.Invoke($"进程代理已启动{label}{bridgeSuffix}");
         }

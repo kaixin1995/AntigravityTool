@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -9,40 +10,37 @@ using Core.Proxy.Controller;
 namespace Core.Proxy.Relay;
 
 /// <summary>
-/// 内置本地 DNS 中转桥（UDP → 纯 TCP DNS / DoH）：
-/// 监听 127.0.0.1 随机空闲 UDP 端口，接收 Redirector.bin (DnsProx=false) 重定向过来的 DNS 请求：
+/// 纯 TCP / DoH 上游 DNS 解析器（零上游 UDP 依赖）：
 /// 1. 命中内存 TTL 缓存时毫秒级直返（自动改写 2 字节 Transaction ID）；
-/// 2. 优先走上游代理【纯 TCP】连接 1.1.1.1:53（或用户自定义 DNS）与 8.8.8.8:53 执行标准 RFC 1035 DNS-over-TCP；
-/// 3. 若上游禁用 53 端口，自动降级走上游代理的 DoH (TCP 443, RFC 8484)；
-/// 全程零 UDP 依赖，彻底解决“上游无 UDP 转发导致 lookup daily-cloudcode-pa.googleapis.com: no such host”。
+/// 2. 并发同域名查询自动去重，避免重复向上游建连；
+/// 3. 优先经上游代理【纯 TCP】连接主 DNS（默认 1.1.1.1:53，RFC 1035 2字节长度前缀）；
+/// 4. 若上游禁用 53 端口，立即自动切换纯 IP DoH（https://1.1.1.1/dns-query / https://8.8.8.8/dns-query，TCP 443）并记忆 5 分钟，避免每次重复等待 53 超时。
 /// </summary>
-public sealed class LocalDnsTcpBridge : IDisposable
+public sealed class DnsTcpResolver : IDisposable
 {
-    private const int SioUdpConnReset = -1744830452; // IOC_IN | IOC_VENDOR | 12
-
-    private sealed record CacheEntry(byte[] ResponsePayload, DateTimeOffset ExpiresAt);
-
     private static readonly string[] DefaultDohEndpoints =
     {
         "https://1.1.1.1/dns-query",
         "https://8.8.8.8/dns-query",
     };
 
+    private sealed record CacheEntry(byte[] ResponsePayload, DateTimeOffset ExpiresAt);
+
     private readonly UpstreamSettings _upstream;
     private readonly IReadOnlyList<(string Host, int Port)> _dnsServers;
     private readonly IReadOnlyList<string> _dohEndpoints;
     private readonly bool _enableDohFallback;
-    private readonly UdpClient _udp;
     private readonly HttpClient? _dohClient;
-    private readonly CancellationTokenSource _cts = new();
+    private readonly bool _ownsDohClient;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<byte[]?>> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private long _preferDohUntilUtcTicks;
+    private int _loggedFirstSuccess;
     private int _disposed;
 
-    public int ListenPort { get; }
+    public int PrimaryDnsPort { get; }
 
-    public LocalDnsTcpBridge(
+    public DnsTcpResolver(
         UpstreamSettings upstream,
         string primaryDnsHost = "1.1.1.1",
         int primaryDnsPort = 53,
@@ -51,7 +49,7 @@ public sealed class LocalDnsTcpBridge : IDisposable
     {
     }
 
-    internal LocalDnsTcpBridge(
+    internal DnsTcpResolver(
         UpstreamSettings upstream,
         string primaryDnsHost,
         int primaryDnsPort,
@@ -63,110 +61,73 @@ public sealed class LocalDnsTcpBridge : IDisposable
         _enableDohFallback = enableDohFallback;
         _dohEndpoints = dohEndpointsOverride is { Count: > 0 } ? dohEndpointsOverride : DefaultDohEndpoints;
 
-        var servers = new List<(string Host, int Port)>();
         var primaryHost = string.IsNullOrWhiteSpace(primaryDnsHost) ? "1.1.1.1" : primaryDnsHost.Trim();
-        var primaryPort = primaryDnsPort is > 0 and <= 65535 ? primaryDnsPort : 53;
-        servers.Add((primaryHost, primaryPort));
+        PrimaryDnsPort = primaryDnsPort is > 0 and <= 65535 ? primaryDnsPort : 53;
+
+        var servers = new List<(string Host, int Port)> { (primaryHost, PrimaryDnsPort) };
         if (!string.Equals(primaryHost, "8.8.8.8", StringComparison.OrdinalIgnoreCase))
             servers.Add(("8.8.8.8", 53));
         if (!string.Equals(primaryHost, "1.1.1.1", StringComparison.OrdinalIgnoreCase))
             servers.Add(("1.1.1.1", 53));
         _dnsServers = servers;
 
-        _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        if (OperatingSystem.IsWindows())
-        {
-            try { _udp.Client.IOControl(SioUdpConnReset, new byte[] { 0, 0, 0, 0 }, null); }
-            catch { /* ignore */ }
-        }
-        ListenPort = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
-
         if (_enableDohFallback)
-            _dohClient = dohClientOverride ?? BuildDohHttpClient(upstream);
-
-        _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
-        AppLog.Info($"[DNS中转桥] 已启动 127.0.0.1:{ListenPort} → 经 {upstream.NormalizedScheme}://{upstream.Host}:{upstream.Port} 走纯 TCP DNS ({primaryHost}:{primaryPort}) / DoH 兜底");
-    }
-
-    private async Task ReceiveLoopAsync(CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
         {
-            UdpReceiveResult packet;
-            try
+            if (dohClientOverride is not null)
             {
-                packet = await _udp.ReceiveAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (ObjectDisposedException) { break; }
-            catch (SocketException) { if (ct.IsCancellationRequested) break; continue; }
-            catch (Exception ex)
-            {
-                AppLog.Debug($"[DNS中转桥] Receive 异常：{ex.Message}");
-                continue;
-            }
-
-            if (packet.Buffer.Length < 12) continue;
-            _ = Task.Run(() => HandleQueryAsync(packet.Buffer, packet.RemoteEndPoint, ct), ct);
-        }
-    }
-
-    private async Task HandleQueryAsync(byte[] query, IPEndPoint remoteEndPoint, CancellationToken ct)
-    {
-        try
-        {
-            var txId0 = query[0];
-            var txId1 = query[1];
-            var cacheKey = TryExtractQuestionKey(query);
-
-            // 1. 优先命中内存缓存
-            if (cacheKey is not null && TryGetCached(cacheKey, out var cachedPayload))
-            {
-                var reply = CloneWithTxId(cachedPayload, txId0, txId1);
-                await _udp.SendAsync(reply, remoteEndPoint, ct).ConfigureAwait(false);
-                return;
-            }
-
-            // 2. 同域名并发查询合并（防止短时间重复建连）
-            byte[]? resolved;
-            if (cacheKey is not null)
-            {
-                var task = _inFlight.GetOrAdd(cacheKey, _ => ResolveAndCacheAsync(query, cacheKey, ct));
-                try
-                {
-                    resolved = await task.ConfigureAwait(false);
-                }
-                finally
-                {
-                    _inFlight.TryRemove(new KeyValuePair<string, Task<byte[]?>>(cacheKey, task));
-                }
+                _dohClient = dohClientOverride;
+                _ownsDohClient = false;
             }
             else
             {
-                resolved = await ResolveUpstreamAsync(query, ct).ConfigureAwait(false);
+                _dohClient = BuildDohHttpClient(upstream);
+                _ownsDohClient = true;
             }
+        }
+    }
 
-            if (resolved is { Length: >= 12 })
+    /// <summary>解析原始 RFC 1035 DNS 查询报文，返回已匹配 Transaction ID 的应答报文。</summary>
+    public async Task<byte[]?> ResolveAsync(byte[] query, CancellationToken ct)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || query.Length < 12) return null;
+
+        byte txId0 = query[0];
+        byte txId1 = query[1];
+        var cacheKey = TryExtractQuestionKey(query);
+
+        // 1. 优先命中内存 TTL 缓存
+        if (cacheKey is not null && TryGetCached(cacheKey, out var cachedPayload))
+            return CloneWithTxId(cachedPayload, txId0, txId1);
+
+        // 2. 同域名并发查询合并
+        byte[]? resolved;
+        if (cacheKey is not null)
+        {
+            var task = _inFlight.GetOrAdd(cacheKey, _ => ResolveAndCacheAsync(query, cacheKey, ct));
+            try
             {
-                var reply = CloneWithTxId(resolved, txId0, txId1);
-                await _udp.SendAsync(reply, remoteEndPoint, ct).ConfigureAwait(false);
+                resolved = await task.ConfigureAwait(false);
+            }
+            finally
+            {
+                _inFlight.TryRemove(new KeyValuePair<string, Task<byte[]?>>(cacheKey, task));
             }
         }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception ex)
+        else
         {
-            AppLog.Debug($"[DNS中转桥] 处理查询异常：{ex.Message}");
+            resolved = await ResolveUpstreamAsync(query, "unknown", ct).ConfigureAwait(false);
         }
+
+        return resolved is { Length: >= 12 } ? CloneWithTxId(resolved, txId0, txId1) : null;
     }
 
     private async Task<byte[]?> ResolveAndCacheAsync(byte[] query, string cacheKey, CancellationToken ct)
     {
-        var resp = await ResolveUpstreamAsync(query, ct).ConfigureAwait(false);
+        var resp = await ResolveUpstreamAsync(query, cacheKey, ct).ConfigureAwait(false);
         if (resp is { Length: >= 12 })
         {
             int rcode = resp[3] & 0x0F;
-            // NOERROR(0) 缓存 60s，NXDOMAIN(3) 缓存 15s；SERVFAIL 等错误不缓存
+            // NOERROR(0) 缓存 60s，NXDOMAIN(3) 缓存 15s；SERVFAIL 等不缓存
             if (rcode is 0 or 3)
             {
                 var ttl = rcode == 0 ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(15);
@@ -178,17 +139,21 @@ public sealed class LocalDnsTcpBridge : IDisposable
         return resp;
     }
 
-    private async Task<byte[]?> ResolveUpstreamAsync(byte[] query, CancellationToken ct)
+    private async Task<byte[]?> ResolveUpstreamAsync(byte[] query, string label, CancellationToken ct)
     {
+        var sw = Stopwatch.StartNew();
         bool preferDoh = _enableDohFallback && _dohClient is not null
             && DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _preferDohUntilUtcTicks);
 
-        // 若近期已确认 53 端口受限并成功切到 DoH，则直接优先走 DoH 池化连接，避免每次重复等 53 超时
+        // 近期已确认 53 端口受限并成功切到 DoH：直接走 DoH 池化连接
         if (preferDoh)
         {
             var dohFirst = await TryQueryAllDohAsync(query, ct).ConfigureAwait(false);
             if (dohFirst is { Length: >= 12 })
+            {
+                LogFirstSuccess(label, "DoH", sw.ElapsedMilliseconds);
                 return dohFirst;
+            }
             Interlocked.Exchange(ref _preferDohUntilUtcTicks, 0);
         }
 
@@ -198,32 +163,46 @@ public sealed class LocalDnsTcpBridge : IDisposable
             var (h0, p0) = _dnsServers[0];
             var primaryResp = await QueryDnsOverTcpViaProxyAsync(query, h0, p0, ct).ConfigureAwait(false);
             if (primaryResp is { Length: >= 12 })
+            {
+                LogFirstSuccess(label, $"TCP {h0}:{p0}", sw.ElapsedMilliseconds);
                 return primaryResp;
+            }
         }
 
-        // 策略 2：主 TCP DNS 失败时立即尝试 DoH (TCP 443)，防止上游封禁 53 端口时连等多次超时
+        // 策略 2：主 TCP DNS 失败时立即尝试 DoH (TCP 443)，避免上游封禁 53 端口时连等多次超时
         if (_enableDohFallback && _dohClient is not null && !preferDoh && !ct.IsCancellationRequested)
         {
             var dohResp = await TryQueryAllDohAsync(query, ct).ConfigureAwait(false);
             if (dohResp is { Length: >= 12 })
             {
                 Interlocked.Exchange(ref _preferDohUntilUtcTicks, DateTimeOffset.UtcNow.AddMinutes(5).UtcTicks);
-                AppLog.Info("[DNS中转桥] 上游 TCP:53 不可用，已自动切换并优先使用 DoH (TCP 443) 解析");
+                AppLog.Info($"[DNS中转] 上游 TCP:53 不可用，已自动切换并优先使用 DoH (TCP 443) 解析（{sw.ElapsedMilliseconds}ms）");
+                Interlocked.Exchange(ref _loggedFirstSuccess, 1);
                 return dohResp;
             }
         }
 
-        // 策略 3：回退备用 TCP DNS 服务器（如 8.8.8.8:53 / 1.1.1.1:53）
+        // 策略 3：回退备用 TCP DNS 服务器
         for (int i = 1; i < _dnsServers.Count; i++)
         {
             if (ct.IsCancellationRequested) return null;
             var (dnsHost, dnsPort) = _dnsServers[i];
             var tcpResp = await QueryDnsOverTcpViaProxyAsync(query, dnsHost, dnsPort, ct).ConfigureAwait(false);
             if (tcpResp is { Length: >= 12 })
+            {
+                LogFirstSuccess(label, $"TCP {dnsHost}:{dnsPort}", sw.ElapsedMilliseconds);
                 return tcpResp;
+            }
         }
 
+        AppLog.Warn($"[DNS中转] 解析失败（{label}，耗时 {sw.ElapsedMilliseconds}ms，上游 {_upstream.NormalizedScheme}://{_upstream.Host}:{_upstream.Port}）");
         return null;
+    }
+
+    private void LogFirstSuccess(string label, string via, long elapsedMs)
+    {
+        if (Interlocked.CompareExchange(ref _loggedFirstSuccess, 1, 0) == 0)
+            AppLog.Info($"[DNS中转] 首次解析成功：{label} → 经 {via}（{elapsedMs}ms）");
     }
 
     private async Task<byte[]?> TryQueryAllDohAsync(byte[] query, CancellationToken ct)
@@ -246,7 +225,7 @@ public sealed class LocalDnsTcpBridge : IDisposable
 
         try
         {
-            using var socket = await LocalHttpToSocks5Bridge.ConnectIpv4FirstAsync(
+            using var socket = await LocalSocks5RelayBridge.ConnectIpv4FirstAsync(
                 _upstream.Host, _upstream.Port, timeoutCts.Token).ConfigureAwait(false);
             using var stream = new NetworkStream(socket, ownsSocket: false);
 
@@ -254,12 +233,12 @@ public sealed class LocalDnsTcpBridge : IDisposable
             byte[] leftover = Array.Empty<byte>();
             if (_upstream.IsHttp)
             {
-                (tunnelOk, leftover) = await LocalHttpToSocks5Bridge.EstablishHttpConnectAsync(
+                (tunnelOk, leftover) = await LocalSocks5RelayBridge.EstablishHttpConnectAsync(
                     stream, dnsHost, dnsPort, _upstream.Username, _upstream.Password, timeoutCts.Token).ConfigureAwait(false);
             }
             else
             {
-                tunnelOk = await EstablishSocks5TcpConnectAsync(
+                tunnelOk = await LocalSocks5RelayBridge.EstablishSocks5TcpConnectAsync(
                     stream, dnsHost, dnsPort, _upstream.Username, _upstream.Password, timeoutCts.Token).ConfigureAwait(false);
             }
 
@@ -320,93 +299,6 @@ public sealed class LocalDnsTcpBridge : IDisposable
         }
     }
 
-    internal static async Task<bool> EstablishSocks5TcpConnectAsync(
-        Stream stream, string targetHost, int targetPort, string username, string password, CancellationToken ct)
-    {
-        bool hasAuth = !string.IsNullOrEmpty(username);
-        byte[] hello = hasAuth
-            ? new byte[] { 0x05, 0x02, 0x00, 0x02 }
-            : new byte[] { 0x05, 0x01, 0x00 };
-        await stream.WriteAsync(hello, ct).ConfigureAwait(false);
-
-        var helloResp = new byte[2];
-        await stream.ReadExactlyAsync(helloResp, ct).ConfigureAwait(false);
-        if (helloResp[0] != 0x05) return false;
-
-        if (helloResp[1] == 0x02)
-        {
-            var uBytes = Encoding.UTF8.GetBytes(username ?? "");
-            var pBytes = Encoding.UTF8.GetBytes(password ?? "");
-            if (uBytes.Length > 255 || pBytes.Length > 255) return false;
-            var auth = new byte[3 + uBytes.Length + pBytes.Length];
-            auth[0] = 0x01;
-            auth[1] = (byte)uBytes.Length;
-            Buffer.BlockCopy(uBytes, 0, auth, 2, uBytes.Length);
-            auth[2 + uBytes.Length] = (byte)pBytes.Length;
-            Buffer.BlockCopy(pBytes, 0, auth, 3 + uBytes.Length, pBytes.Length);
-            await stream.WriteAsync(auth, ct).ConfigureAwait(false);
-
-            var authResp = new byte[2];
-            await stream.ReadExactlyAsync(authResp, ct).ConfigureAwait(false);
-            if (authResp[1] != 0x00) return false;
-        }
-        else if (helloResp[1] != 0x00)
-        {
-            return false;
-        }
-
-        // SOCKS5 TCP CONNECT (CMD = 0x01)
-        byte[] req;
-        if (IPAddress.TryParse(targetHost, out var ip))
-        {
-            var ipBytes = ip.GetAddressBytes();
-            byte atyp = ip.AddressFamily == AddressFamily.InterNetwork ? (byte)0x01 : (byte)0x04;
-            req = new byte[4 + ipBytes.Length + 2];
-            req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = atyp;
-            Buffer.BlockCopy(ipBytes, 0, req, 4, ipBytes.Length);
-            req[4 + ipBytes.Length] = (byte)(targetPort >> 8);
-            req[5 + ipBytes.Length] = (byte)(targetPort & 0xFF);
-        }
-        else
-        {
-            var hostBytes = Encoding.ASCII.GetBytes(targetHost);
-            if (hostBytes.Length > 255) return false;
-            req = new byte[5 + hostBytes.Length + 2];
-            req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03; req[4] = (byte)hostBytes.Length;
-            Buffer.BlockCopy(hostBytes, 0, req, 5, hostBytes.Length);
-            req[5 + hostBytes.Length] = (byte)(targetPort >> 8);
-            req[6 + hostBytes.Length] = (byte)(targetPort & 0xFF);
-        }
-
-        await stream.WriteAsync(req, ct).ConfigureAwait(false);
-
-        var replyHead = new byte[4];
-        await stream.ReadExactlyAsync(replyHead, ct).ConfigureAwait(false);
-        if (replyHead[0] != 0x05 || replyHead[1] != 0x00) return false;
-
-        int skip = replyHead[3] switch
-        {
-            0x01 => 4 + 2,
-            0x04 => 16 + 2,
-            0x03 => await ReadDomainLenPlus2Async(stream, ct).ConfigureAwait(false),
-            _ => -1,
-        };
-        if (skip < 0) return false;
-        if (skip > 0)
-        {
-            var discard = new byte[skip];
-            await stream.ReadExactlyAsync(discard, ct).ConfigureAwait(false);
-        }
-        return true;
-    }
-
-    private static async Task<int> ReadDomainLenPlus2Async(Stream stream, CancellationToken ct)
-    {
-        var b = new byte[1];
-        await stream.ReadExactlyAsync(b, ct).ConfigureAwait(false);
-        return b[0] + 2;
-    }
-
     private static HttpClient? BuildDohHttpClient(UpstreamSettings upstream)
     {
         try
@@ -424,7 +316,7 @@ public sealed class LocalDnsTcpBridge : IDisposable
                 PooledConnectionLifetime = TimeSpan.FromMinutes(3),
                 ConnectCallback = async (ctx, ct) =>
                 {
-                    var sock = await LocalHttpToSocks5Bridge.ConnectIpv4FirstAsync(
+                    var sock = await LocalSocks5RelayBridge.ConnectIpv4FirstAsync(
                         ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
                     return new NetworkStream(sock, ownsSocket: true);
                 },
@@ -501,11 +393,9 @@ public sealed class LocalDnsTcpBridge : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try { _cts.Cancel(); } catch { }
-        try { _udp.Close(); } catch { }
-        try { _udp.Dispose(); } catch { }
-        try { _dohClient?.CancelPendingRequests(); _dohClient?.Dispose(); } catch { }
-        try { _cts.Dispose(); } catch { }
-        AppLog.Info($"[DNS中转桥] 已停止 127.0.0.1:{ListenPort}");
+        if (_ownsDohClient)
+        {
+            try { _dohClient?.CancelPendingRequests(); _dohClient?.Dispose(); } catch { }
+        }
     }
 }

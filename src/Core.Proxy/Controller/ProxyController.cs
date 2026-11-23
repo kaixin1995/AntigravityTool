@@ -133,7 +133,7 @@ public sealed class Socks5UpstreamProber : IUpstreamProber
         cts.CancelAfter(TimeSpan.FromSeconds(3));
         try
         {
-            using var socket = await LocalHttpToSocks5Bridge.ConnectIpv4FirstAsync(upstream.Host, upstream.Port, cts.Token).ConfigureAwait(false);
+            using var socket = await LocalSocks5RelayBridge.ConnectIpv4FirstAsync(upstream.Host, upstream.Port, cts.Token).ConfigureAwait(false);
             using var stream = new NetworkStream(socket, ownsSocket: false);
 
             bool hasAuth = !string.IsNullOrEmpty(upstream.Username);
@@ -241,11 +241,11 @@ public class ProxyController : IDisposable
     private volatile bool _networkChangedFlag;
     private bool _networkEventsHooked;
     private int _reconnectCount;
-    private LocalHttpToSocks5Bridge? _httpBridge;
-    private LocalDnsTcpBridge? _dnsBridge;
+    private LocalSocks5RelayBridge? _relayBridge;
 
-    public int? ActiveHttpBridgePort { get { lock (_engineGate) return _httpBridge?.ListenPort; } }
-    public int? ActiveDnsBridgePort { get { lock (_engineGate) return _dnsBridge?.ListenPort; } }
+    public int? ActiveRelayPort { get { lock (_engineGate) return _relayBridge?.ListenPort; } }
+    public bool IsHttpRelayActive { get { lock (_engineGate) return _relayBridge?.IsHttpRelay == true; } }
+    public bool IsDnsTcpRelayActive { get { lock (_engineGate) return _relayBridge?.IsDnsTcpRelay == true; } }
 
     public ProxyState State
     {
@@ -352,8 +352,8 @@ public class ProxyController : IDisposable
             }
 
             var modeTags = new List<string>();
-            if (upstream.IsHttp) modeTags.Add("HTTP→SOCKS5 内置中转");
-            if (ActiveDnsBridgePort.HasValue) modeTags.Add("DNS TCP/DoH 中转（免上游 UDP）");
+            if (IsHttpRelayActive) modeTags.Add("HTTP→SOCKS5 内置中转");
+            if (IsDnsTcpRelayActive) modeTags.Add("DNS TCP/DoH 中转（免上游 UDP）");
             if (autoReconnect) modeTags.Add("断线自动重连");
             var health = modeTags.Count > 0
                 ? $"链路正常（{string.Join(" · ", modeTags)}）"
@@ -370,8 +370,8 @@ public class ProxyController : IDisposable
             AppLog.Error($"进程代理启动失败：{ex.Message}", ex);
             lock (_engineGate)
             {
-                try { _aio.Free(); } catch { /* ignore */ }
                 DisposeBridgesLocked();
+                try { _aio.Free(); } catch { /* ignore */ }
             }
             SetState(ProxyState.Stopped, "");
             throw;
@@ -392,6 +392,8 @@ public class ProxyController : IDisposable
 
         lock (_engineGate)
         {
+            // 先断开本地中转桥，避免 Redirector.bin 在 aio_free 时苦等本机回环连接超时
+            DisposeBridgesLocked();
             try
             {
                 _aio.Free();
@@ -401,7 +403,6 @@ public class ProxyController : IDisposable
             {
                 AppLog.Warn($"aio_free 异常：{ex.Message}");
             }
-            DisposeBridgesLocked();
         }
         SetState(ProxyState.Stopped, "");
     }
@@ -565,6 +566,7 @@ public class ProxyController : IDisposable
                             lock (_engineGate)
                             {
                                 if (ct.IsCancellationRequested || State != ProxyState.Reconnecting) break;
+                                DisposeBridgesLocked();
                                 try { _aio.Free(); } catch { /* ignore */ }
                                 newIp = InitializeEngineLocked(
                                     currentProfile.Upstream,
@@ -633,10 +635,8 @@ public class ProxyController : IDisposable
 
     private void DisposeBridgesLocked()
     {
-        try { _dnsBridge?.Dispose(); } catch { }
-        _dnsBridge = null;
-        try { _httpBridge?.Dispose(); } catch { }
-        _httpBridge = null;
+        try { _relayBridge?.Dispose(); } catch { }
+        _relayBridge = null;
     }
 
     private string InitializeEngineLocked(
@@ -653,11 +653,12 @@ public class ProxyController : IDisposable
             // 1. 驱动就绪（安装/升级 netfilter2）
             _driver.EnsureInstalled();
 
-            // 2. 先解析上游地址（若为 HTTP 上游或启用本地 DNS TCP/DoH 桥，则拉起内置本地中转）
+            // 2. 先解析上游地址；当上游是 HTTP 或启用了 DNS TCP/DoH 中转时，拉起统一本地 SOCKS5 中转桥
             var upstreamIp = ResolveUpstream(upstream.Host);
             var resolvedUpstream = upstream with { Host = upstreamIp };
 
-            bool useDnsBridge = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp);
+            bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp);
+            bool useLocalRelay = upstream.IsHttp || useDnsTcpRelay;
 
             // 3. 过滤开关（布尔值按 netch 协议传 "true"/"false" 字符串）
             DialFlag(AioType.FilterLoopback, filters.FilterLoopback);
@@ -673,42 +674,38 @@ public class ProxyController : IDisposable
                 DialOrThrow(AioType.Icmping, Math.Max(0, filters.IcmpDelayMs).ToString());
 
             // 5. DNS 出口：
-            //    - useDnsBridge=true：下发 DnsProx=false → Redirector 直接把 UDP:53 重定向到本地 LocalDnsTcpBridge，
-            //      再由桥经上游纯 TCP/DoH 解析，100% 摆脱上游 UDP 依赖；
-            //    - filters.FilterDns=false：下发 DnsProx=false，彻底放行系统本地 DNS，不做内核劫持。
+            //    始终走 Redirector.bin 原生验证过的 DnsProx=true（H DNS → SOCKS5 UDP ASSOCIATE → nf_udpPostReceive 回填原 DNS IP）；
+            //    启用本地中转桥后，Redirector.bin 的 UDP ASSOCIATE 终结在本机 127.0.0.1 桥内，桥对外全部走纯 TCP DNS / DoH 443，
+            //    彻底规避 DnsProx=false 跨网卡重写目标到 127.0.0.1 被 Windows 丢包的缺陷。
+            string dnsHost = "1.1.1.1";
+            int dnsPortInt = 53;
             DialFlag(AioType.DnsOnly, filterValue: false);
             if (filters.FilterDns)
             {
-                var dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
+                dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
                 if (!IPAddress.TryParse(dnsHost, out _))
                     throw new ArgumentException($"DNS 地址必须是有效 IP：{dnsHost}");
-                int dnsPortInt = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp : 53;
+                dnsPortInt = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp : 53;
 
-                if (useDnsBridge)
-                {
-                    _dnsBridge = new LocalDnsTcpBridge(resolvedUpstream, dnsHost, dnsPortInt);
-                    DialFlag(AioType.DnsProx, filterValue: false);
-                    DialOrThrow(AioType.DnsHost, "127.0.0.1");
-                    DialOrThrow(AioType.DnsPort, _dnsBridge.ListenPort.ToString());
-                }
-                else
-                {
-                    DialFlag(AioType.DnsProx, filters.DnsProxy);
-                    DialOrThrow(AioType.DnsHost, dnsHost);
-                    DialOrThrow(AioType.DnsPort, dnsPortInt.ToString());
-                }
+                DialFlag(AioType.DnsProx, filters.DnsProxy);
+                DialOrThrow(AioType.DnsHost, dnsHost);
+                DialOrThrow(AioType.DnsPort, dnsPortInt.ToString());
             }
             else
             {
                 DialFlag(AioType.DnsProx, filterValue: false);
             }
 
-            // 6. 上游连接（HTTP 上游自动经 LocalHttpToSocks5Bridge 转换为本地 SOCKS5 喂给 Redirector.bin）
-            if (upstream.IsHttp)
+            // 6. 上游连接（需要本地中转桥时让 Redirector.bin 连 127.0.0.1:<桥端口>，否则直连上游 SOCKS5）
+            if (useLocalRelay)
             {
-                _httpBridge = new LocalHttpToSocks5Bridge(upstreamIp, upstream.Port, upstream.Username, upstream.Password);
+                _relayBridge = new LocalSocks5RelayBridge(
+                    resolvedUpstream,
+                    enableDnsOverTcp: useDnsTcpRelay,
+                    primaryDnsHost: dnsHost,
+                    primaryDnsPort: dnsPortInt);
                 DialOrThrow(AioType.TgtHost, "127.0.0.1");
-                DialOrThrow(AioType.TgtPort, _httpBridge.ListenPort.ToString());
+                DialOrThrow(AioType.TgtPort, _relayBridge.ListenPort.ToString());
                 DialOrThrow(AioType.TgtUser, "");
                 DialOrThrow(AioType.TgtPass, "");
             }
