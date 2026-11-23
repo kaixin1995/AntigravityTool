@@ -99,10 +99,12 @@ public class TierInfo
 
 public record QuotaFetchOutcome(Account Account, string? ProjectId, bool NeedTokenRefresh, string? Error);
 
+public record TokenEnsureResult(bool Success, bool ConfirmedInvalidGrant, string? Error);
+
 /// <summary>
 /// 配额刷新管线（照搬 AM modules/quota.rs fetch_quota_with_cache，裁剪封禁探针）：
 /// loadCodeAssist（project+tier 权威）→ fetchAvailableModels（模型目录+模型级配额）
-/// → retrieveUserQuotaSummary（weekly+5h 双桶）→ 合并（模型 0% 优先，否则取较严格值）。
+/// → retrieveUserQuotaSummary（weekly+5h 双桶）→ 合并（模型 0% 优先，否则取较严格值）→ 3P 隔离。
 /// </summary>
 public class QuotaRefresher
 {
@@ -125,7 +127,7 @@ public class QuotaRefresher
         "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
     };
 
-    private readonly OAuthService _oauth = new();
+    private readonly OAuthService _oauth;
     private readonly string? _proxyHost;
     private readonly int _proxyPort;
     private readonly string? _proxyUser;
@@ -134,11 +136,12 @@ public class QuotaRefresher
     public QuotaRefresher(string? proxyHost = null, int proxyPort = 0, string? proxyUser = null, string? proxyPass = null)
     {
         _proxyHost = proxyHost; _proxyPort = proxyPort; _proxyUser = proxyUser; _proxyPass = proxyPass;
+        _oauth = new OAuthService(proxyHost, proxyPort, proxyUser, proxyPass);
     }
 
-    private HttpClient Client => string.IsNullOrWhiteSpace(_proxyHost)
-        ? GoogleApiClientFactory.GetDirect()
-        : GoogleApiClientFactory.GetProxied(_proxyHost, _proxyPort, _proxyUser, _proxyPass);
+    public OAuthService OAuth => _oauth;
+
+    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyHost, _proxyPort, _proxyUser, _proxyPass);
 
     private HttpRequestMessage NewRequest(HttpMethod method, string url, string? accessToken = null)
     {
@@ -151,39 +154,80 @@ public class QuotaRefresher
 
     // ---------- 对外主流程 ----------
 
-    /// <summary>确保 token 新鲜（到期前 900s 刷新）。刷新失败（invalid_grant 两次）返回 false 并标记账号 OAuth 失效。</summary>
-    public async Task<bool> EnsureFreshTokenAsync(Account account, Func<Account, Task> persist)
+    /// <summary>
+    /// 确保 token 新鲜（到期前 900s 或 forceRefresh 时刷新）。
+    /// 仅在 invalid_grant 两次确认后才禁用账号；网络/临时错误不误杀账号。
+    /// </summary>
+    public async Task<TokenEnsureResult> EnsureFreshTokenWithStatusAsync(
+        Account account, Func<Account, Task> persist, bool forceRefresh = false)
     {
         var now = Account.NowSec();
-        if (account.Token.ExpiryTimestamp > now + 900 && !string.IsNullOrEmpty(account.Token.AccessToken))
-            return true;
+        if (!forceRefresh && account.Token.ExpiryTimestamp > now + 900 && !string.IsNullOrEmpty(account.Token.AccessToken))
+            return new TokenEnsureResult(true, false, null);
 
         var client = OAuthClients.Get(account.Token.OauthClientKey);
-        var fresh = await _oauth.RefreshTokenAsync(account.Token.RefreshToken, client);
-        if (fresh is null || string.IsNullOrEmpty(fresh.AccessToken))
+        var refresh = await _oauth.RefreshTokenWithStatusAsync(account.Token.RefreshToken, client);
+        if (!refresh.Success || refresh.Token is null)
         {
-            account.Disabled = true;
-            account.DisabledAt = now;
-            account.DisabledReason = "invalid_grant: refresh_token 已失效，请重新授权";
-            await persist(account);
-            AppLog.Warn($"账号 {account.Email} 的 refresh_token 已失效");
-            return false;
+            if (refresh.ConfirmedInvalidGrant)
+            {
+                account.Disabled = true;
+                account.DisabledAt = now;
+                account.DisabledReason = "invalid_grant: refresh_token 已失效，请重新授权";
+                await persist(account);
+                AppLog.Warn($"账号 {account.Email} 的 refresh_token 已失效（二次确认）");
+                return new TokenEnsureResult(false, true, "refresh_token 已失效，请重新授权");
+            }
+            AppLog.Warn($"账号 {account.Email} token 刷新临时失败（不禁用账号）：{refresh.Error}");
+            return new TokenEnsureResult(false, false, refresh.Error ?? "网络请求失败");
         }
 
-        account.Token.AccessToken = fresh.AccessToken;
-        account.Token.ExpiresIn = fresh.ExpiresIn;
-        account.Token.ExpiryTimestamp = now + fresh.ExpiresIn;
-        if (!string.IsNullOrEmpty(fresh.IdToken)) account.Token.IdToken = fresh.IdToken;
+        account.Token.AccessToken = refresh.Token.AccessToken;
+        account.Token.ExpiresIn = refresh.Token.ExpiresIn;
+        account.Token.ExpiryTimestamp = now + refresh.Token.ExpiresIn;
+        if (!string.IsNullOrEmpty(refresh.Token.RefreshToken)) account.Token.RefreshToken = refresh.Token.RefreshToken;
+        if (!string.IsNullOrEmpty(refresh.Token.IdToken)) account.Token.IdToken = refresh.Token.IdToken;
+        if (account.IsOauthInvalid)
+        {
+            account.Disabled = false;
+            account.DisabledReason = null;
+            account.DisabledAt = null;
+        }
         await persist(account);
         AppLog.Info($"账号 {account.Email} token 已刷新");
-        return true;
+        return new TokenEnsureResult(true, false, null);
+    }
+
+    /// <summary>兼容旧签名：确保 token 新鲜。</summary>
+    public async Task<bool> EnsureFreshTokenAsync(Account account, Func<Account, Task> persist)
+        => (await EnsureFreshTokenWithStatusAsync(account, persist)).Success;
+
+    /// <summary>完整刷新流程（自动确保 token 新鲜 + 遇 401 强制刷新重试一次 + 持久化）。</summary>
+    public async Task<QuotaFetchOutcome> RefreshWithAutoRetryAsync(Account account, Func<Account, Task> persist)
+    {
+        var tokenState = await EnsureFreshTokenWithStatusAsync(account, persist);
+        if (!tokenState.Success)
+            return new QuotaFetchOutcome(account, account.Token.ProjectId, NeedTokenRefresh: false, tokenState.Error ?? "token 刷新失败");
+
+        var outcome = await RefreshAsync(account);
+        if (outcome.NeedTokenRefresh)
+        {
+            AppLog.Info($"账号 {account.Email} 配额接口返回 401，强制刷新 token 后重试");
+            var retryToken = await EnsureFreshTokenWithStatusAsync(account, persist, forceRefresh: true);
+            if (!retryToken.Success)
+                return new QuotaFetchOutcome(account, account.Token.ProjectId, NeedTokenRefresh: false, retryToken.Error ?? "token 刷新失败");
+            outcome = await RefreshAsync(account);
+        }
+
+        await persist(outcome.Account);
+        return outcome;
     }
 
     /// <summary>补齐 userinfo 邮箱/名字（首次添加时）。</summary>
     public async Task<string?> FetchEmailAsync(string accessToken) => await _oauth.FetchEmailAsync(accessToken);
 
     /// <summary>
-    /// 完整配额刷新。返回更新后的账号（内部已合并配额数据）。
+    /// 完整配额刷新。返回更新后的账号（内部已合并最新分组配额数据与 ProjectId）。
     /// </summary>
     public async Task<QuotaFetchOutcome> RefreshAsync(Account account)
     {
@@ -192,19 +236,33 @@ public class QuotaRefresher
 
         // 1. loadCodeAssist（tier 唯一权威；每次都调用——防错误 tier 永不自愈）
         var (freshProject, freshTier) = await FetchProjectAsync(account);
-        projectId = freshProject ?? projectId;
+        if (!string.IsNullOrWhiteSpace(freshProject))
+        {
+            projectId = freshProject;
+            account.Token.ProjectId = freshProject;
+        }
         rawTier = freshTier;
 
-        // 2. fetchAvailableModels
-        var modelsError = await FetchAvailableModelsAsync(account, projectId);
+        // 2. fetchAvailableModels（只拉取原始响应，若 401/403 提前中止）
+        var (modelsResponse, modelsError) = await FetchAvailableModelsRawAsync(account, projectId);
         if (modelsError?.NeedTokenRefresh == true)
             return new QuotaFetchOutcome(account, projectId, NeedTokenRefresh: true, null);
 
-        // 3. retrieveUserQuotaSummary（best-effort，失败不阻塞）
+        // 3. retrieveUserQuotaSummary（必须在 ApplyModels 之前拉取，使分组配额能参与合并与 3P 隔离）
         var groups = await FetchQuotaSummaryAsync(account, projectId);
-        account.QuotaGroups = groups ?? account.QuotaGroups;
+        if (groups is not null)
+            account.QuotaGroups = groups;
 
-        // 4. tier 归一化
+        // 4. 合并模型配额 + 分组双桶 + 3P 隔离
+        if (modelsResponse is not null)
+        {
+            // 请求成功即清除陈旧的 403 标记
+            account.Forbidden = false;
+            account.ForbiddenReason = null;
+            ApplyModels(account, modelsResponse);
+        }
+
+        // 5. tier 归一化
         account.RawTier = rawTier ?? account.RawTier;
         account.SubscriptionTier = SubscriptionTier.Resolve(account.RawTier ?? account.SubscriptionTier);
 
@@ -222,7 +280,7 @@ public class QuotaRefresher
             {
                 using var req = NewRequest(HttpMethod.Post, ep, account.Token.AccessToken);
                 req.Content = new StringContent(meta, Encoding.UTF8, "application/json");
-                var res = await Client.SendAsync(req);
+                using var res = await Client.SendAsync(req);
                 if (!res.IsSuccessStatusCode)
                 {
                     if ((int)res.StatusCode == 401) return (null, null);
@@ -253,7 +311,7 @@ public class QuotaRefresher
 
     private record ModelFetchError(bool NeedTokenRefresh, string? Error);
 
-    private async Task<ModelFetchError?> FetchAvailableModelsAsync(Account account, string? projectId)
+    private async Task<(QuotaApiResponse? Response, ModelFetchError? Error)> FetchAvailableModelsRawAsync(Account account, string? projectId)
     {
         var payload = string.IsNullOrWhiteSpace(projectId)
             ? "{}"
@@ -265,17 +323,17 @@ public class QuotaRefresher
             {
                 using var req = NewRequest(HttpMethod.Post, ep, account.Token.AccessToken);
                 req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-                var res = await Client.SendAsync(req);
+                using var res = await Client.SendAsync(req);
                 var status = (int)res.StatusCode;
                 var body = await res.Content.ReadAsStringAsync();
 
                 if (status == 401)
-                    return new ModelFetchError(NeedTokenRefresh: true, null);
+                    return (null, new ModelFetchError(NeedTokenRefresh: true, null));
 
                 if (status == 403)
                 {
                     MarkForbidden(account, body);
-                    return new ModelFetchError(false, $"403: {Truncate(body)}");
+                    return (null, new ModelFetchError(false, $"403: {Truncate(body)}"));
                 }
 
                 if (status >= 400)
@@ -287,19 +345,34 @@ public class QuotaRefresher
                 var response = JsonUtil.TryDeserialize<QuotaApiResponse>(body);
                 if (response?.Models is null) continue;
 
-                ApplyModels(account, response);
-                return null;
+                return (response, null);
             }
             catch (Exception ex)
             {
                 AppLog.Warn($"配额 API 请求失败 {ep}：{ex.Message}");
             }
         }
-        return new ModelFetchError(false, "所有配额端点均失败");
+        return (null, new ModelFetchError(false, "所有配额端点均失败"));
     }
 
-    private void ApplyModels(Account account, QuotaApiResponse response)
+    /// <summary>
+    /// 从模型 quotaInfo 推导百分比（对齐 AM model_quota_percentage）：
+    /// Proto3 JSON 省略值为 0 的字段：带 resetTime 但缺 remainingFraction 表示已耗尽 0%。
+    /// </summary>
+    internal static int? ResolveModelQuotaPercentage(OfficialQuotaInfo? quotaInfo)
     {
+        if (quotaInfo is null) return null;
+        if (quotaInfo.RemainingFraction.HasValue)
+            return Math.Clamp((int)Math.Round(quotaInfo.RemainingFraction.Value * 100.0), 0, 100);
+        if (!string.IsNullOrWhiteSpace(quotaInfo.ResetTime))
+            return 0;
+        return null;
+    }
+
+    internal static void ApplyModels(Account account, QuotaApiResponse response)
+    {
+        if (response.Models is null) return;
+
         var officialSupported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var sort in response.AgentModelSorts ?? new())
             foreach (var g in sort.Groups)
@@ -321,12 +394,10 @@ public class QuotaRefresher
             if (officialSupported.Count > 0 && !officialSupported.Contains(nameLower)) continue;
             if (!IsModelCompliant(nameLower)) continue;
 
-            int? modelPct = info.QuotaInfo is not null
-                ? (int)Math.Round((info.QuotaInfo.RemainingFraction ?? 1.0) * 100.0)
-                : null;
+            int? modelPct = ResolveModelQuotaPercentage(info.QuotaInfo);
             var modelReset = info.QuotaInfo?.ResetTime;
 
-            // 分组配额匹配（照搬 AM 简化版）
+            // 分组配额匹配（严格按模型家族匹配，绝不跨家族回退污染）
             int? groupPct = null;
             string? groupReset = null;
             var group = MatchGroupForModel(groups, nameLower);
@@ -400,24 +471,22 @@ public class QuotaRefresher
 
     private static QuotaGroup? MatchGroupForModel(List<QuotaGroup> groups, string modelName)
     {
+        bool isClaudeOrGpt = modelName.StartsWith("claude") || modelName.StartsWith("gpt");
+        bool isGemini = modelName.StartsWith("gemini");
+
         foreach (var g in groups)
         {
             var gname = g.DisplayName;
             if (string.IsNullOrEmpty(gname)) continue;
-            var nl = modelName;
-            bool isClaudeOrGpt = nl.StartsWith("claude") || nl.StartsWith("gpt");
             bool groupThirdParty = gname.Contains("claude", StringComparison.OrdinalIgnoreCase)
                 || gname.Contains("gpt", StringComparison.OrdinalIgnoreCase)
-                || gname.Contains("3p", StringComparison.OrdinalIgnoreCase)
-                || gname.Contains("Claude", StringComparison.OrdinalIgnoreCase);
+                || gname.Contains("3p", StringComparison.OrdinalIgnoreCase);
 
             if (isClaudeOrGpt && groupThirdParty) return g;
-            if (!isClaudeOrGpt && !groupThirdParty
-                && (gname.Contains("gemini", StringComparison.OrdinalIgnoreCase)
-                    || gname.Contains("Gemini", StringComparison.OrdinalIgnoreCase)))
+            if (isGemini && !groupThirdParty && gname.Contains("gemini", StringComparison.OrdinalIgnoreCase))
                 return g;
         }
-        return groups.FirstOrDefault();
+        return null;
     }
 
     private static QuotaBucket? ChooseStrictestBucket(QuotaGroup group)
@@ -455,7 +524,7 @@ public class QuotaRefresher
             {
                 using var req = NewRequest(HttpMethod.Post, ep, account.Token.AccessToken);
                 req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-                var res = await Client.SendAsync(req);
+                using var res = await Client.SendAsync(req);
                 if (!res.IsSuccessStatusCode)
                 {
                     AppLog.Warn($"配额摘要 {ep} 返回 {(int)res.StatusCode}，尝试下一端点");
@@ -469,12 +538,12 @@ public class QuotaRefresher
                     DisplayName = g.DisplayName ?? "",
                     Description = g.Description,
                     Buckets = (g.Buckets ?? new())
-                        .Where(b => b.RemainingFraction.HasValue)
+                        .Where(b => b.RemainingFraction.HasValue || !string.IsNullOrWhiteSpace(b.ResetTime))
                         .Select(b => new QuotaBucket
                         {
                             BucketId = b.BucketId ?? "",
                             Window = b.Window ?? "",
-                            RemainingFraction = b.RemainingFraction!.Value,
+                            RemainingFraction = b.RemainingFraction ?? 0.0,
                             ResetTime = b.ResetTime ?? "",
                             ObservedAt = Account.NowSec(),
                         }).ToList(),

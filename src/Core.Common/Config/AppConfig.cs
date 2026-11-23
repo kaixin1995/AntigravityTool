@@ -90,6 +90,7 @@ public class RuleSetConfig
     public List<string> Handle { get; set; } = new();
     public List<string> Bypass { get; set; } = new();
     public bool IsBuiltin { get; set; }
+    public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Id : Name;
 }
 
 /// <summary>内置规则组（默认配置）。</summary>
@@ -134,13 +135,11 @@ public static class ProxyDefaults
     /// <summary>首次加载配置时确保内置规则组存在（不覆盖用户修改）。</summary>
     public static void EnsureBuiltinRuleSets(AppConfig config)
     {
-        bool changed = false;
         foreach (var builtin in new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters })
         {
             if (!config.Proxy.RuleSets.Any(r => r.Id == builtin.Id))
             {
                 config.Proxy.RuleSets.Add(builtin);
-                changed = true;
             }
         }
         if (!config.Proxy.RuleSets.Any(r => r.Id == config.Proxy.ActiveRuleSetId))

@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Core.Common.Logging;
+using Core.Common.Utils;
+
 namespace Core.Proxy.Interop;
 
 /// <summary>
@@ -53,18 +58,63 @@ public interface IAioInterop
     ulong GetDownloadedBytes();
 }
 
-/// <summary>Redirector.bin 的真实 P/Invoke 绑定。</summary>
+/// <summary>Redirector.bin 的真实 P/Invoke 绑定（自动从 bin\ 目录解析 Redirector.bin 及 nfapi.dll）。</summary>
 public sealed partial class AioInterop : IAioInterop
 {
     public const string DriverName = "netfilter2";
 
-    // netch 输出 TargetExt=.bin；LibraryImport 按 DLL 名解析（搜索路径含 exe 目录与 PATH）
+    // netch 输出 TargetExt=.bin；静态构造器注册 DllImportResolver + PATH，确保能找到 bin\Redirector.bin 与 bin\nfapi.dll
     private const string Lib = "Redirector.bin";
 
-    public bool Register(string driverName)
+    private static int _resolverRegistered;
+
+    static AioInterop()
     {
-        try { return aio_register(driverName); } catch (DllNotFoundException) { throw; }
+        EnsureNativeSearchPath();
     }
+
+    public static void EnsureNativeSearchPath()
+    {
+        if (Interlocked.Exchange(ref _resolverRegistered, 1) != 0) return;
+
+        var binDir = AppPaths.NativeBinDirectory;
+        try
+        {
+            if (Directory.Exists(binDir))
+            {
+                var currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+                if (!currentPath.Contains(binDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    Environment.SetEnvironmentVariable("PATH", $"{binDir};{currentPath}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"追加原生组件 PATH 失败：{ex.Message}");
+        }
+
+        NativeLibrary.SetDllImportResolver(typeof(AioInterop).Assembly, (libraryName, assembly, searchPath) =>
+        {
+            if (!string.Equals(libraryName, Lib, StringComparison.OrdinalIgnoreCase))
+                return IntPtr.Zero;
+
+            // 先确保同目录的 nfapi.dll 已加载，再加载 bin\Redirector.bin
+            var nfApi = AppPaths.NfApiDllPath;
+            if (File.Exists(nfApi))
+            {
+                NativeLibrary.TryLoad(nfApi, out _);
+            }
+
+            var redirector = AppPaths.RedirectorDllPath;
+            if (File.Exists(redirector) && NativeLibrary.TryLoad(redirector, out var handle))
+                return handle;
+
+            return NativeLibrary.TryLoad(libraryName, assembly, searchPath, out var fallback) ? fallback : IntPtr.Zero;
+        });
+    }
+
+    public bool Register(string driverName) => aio_register(driverName);
 
     public bool Unregister(string driverName) => aio_unregister(driverName);
 
@@ -78,28 +128,35 @@ public sealed partial class AioInterop : IAioInterop
 
     public ulong GetDownloadedBytes() => aio_getDL();
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_register", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf16)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    [LibraryImport(Lib, EntryPoint = "aio_register", StringMarshalling = StringMarshalling.Utf16)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool aio_register(string name);
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_unregister", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf16)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    [LibraryImport(Lib, EntryPoint = "aio_unregister", StringMarshalling = StringMarshalling.Utf16)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool aio_unregister(string name);
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_dial", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf16)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    [LibraryImport(Lib, EntryPoint = "aio_dial", StringMarshalling = StringMarshalling.Utf16)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool aio_dial(int name, string value);
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_init")]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    [LibraryImport(Lib, EntryPoint = "aio_init")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool aio_init();
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_free")]
+    [LibraryImport(Lib, EntryPoint = "aio_free")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     private static partial void aio_free();
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_getUP")]
+    [LibraryImport(Lib, EntryPoint = "aio_getUP")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     private static partial ulong aio_getUP();
 
-    [System.Runtime.InteropServices.LibraryImport(Lib, EntryPoint = "aio_getDL")]
+    [LibraryImport(Lib, EntryPoint = "aio_getDL")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     private static partial ulong aio_getDL();
 }

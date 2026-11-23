@@ -1,16 +1,26 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.ServiceProcess;
 using Core.Common.Logging;
 using Core.Proxy.Interop;
 
 namespace Core.Proxy.Driver;
 
+/// <summary>内核驱动服务抽象（便于单测隔离，绝不触碰宿主机 System32）。</summary>
+public interface INetFilterDriverService
+{
+    bool EnsureInstalled();
+    void Uninstall();
+    bool IsServiceInstalled();
+}
+
 /// <summary>
 /// netfilter2 驱动管理（对齐 netch NFController.CheckDriver / UninstallDriver）：
 /// 比较 bin\nfdriver.sys 与 %SystemRoot%\System32\drivers\netfilter2.sys 的文件版本，
 /// 缺失/过期/主版本不同则重装，随后 aio_register 注册为内核服务。
 /// </summary>
-public class NetFilterDriverService
+[SupportedOSPlatform("windows")]
+public class NetFilterDriverService : INetFilterDriverService
 {
     private const string ServiceName = "netfilter2";
     private readonly string _bundledSysPath;
@@ -28,13 +38,16 @@ public class NetFilterDriverService
     /// <summary>确保驱动已安装且与内置版本一致。返回 true 表示就绪。</summary>
     public bool EnsureInstalled()
     {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("netfilter2 仅支持 Windows");
         if (!File.Exists(_bundledSysPath))
             throw new FileNotFoundException($"缺少内置驱动文件：{_bundledSysPath}", _bundledSysPath);
 
         var bundledVersion = GetFileVersion(_bundledSysPath);
         var systemVersion = File.Exists(SystemDriverPath) ? GetFileVersion(SystemDriverPath) : null;
 
-        bool needInstall = systemVersion is null
+        bool needInstall = !File.Exists(SystemDriverPath)
+            || systemVersion is null
             || bundledVersion is null
             || bundledVersion != systemVersion;
 
@@ -86,6 +99,7 @@ public class NetFilterDriverService
     /// <summary>卸载驱动服务（菜单「卸载 NF 服务」）。</summary>
     public void Uninstall()
     {
+        if (!OperatingSystem.IsWindows()) return;
         try
         {
             using var sc = new ServiceController(ServiceName);
@@ -104,6 +118,7 @@ public class NetFilterDriverService
     /// <summary>驱动是否就绪（服务存在）。</summary>
     public bool IsServiceInstalled()
     {
+        if (!OperatingSystem.IsWindows()) return false;
         try
         {
             using var sc = new ServiceController(ServiceName);
@@ -116,12 +131,21 @@ public class NetFilterDriverService
         }
     }
 
-    private static Version? GetFileVersion(string path)
+    internal static Version? GetFileVersion(string path)
     {
         try
         {
             var info = FileVersionInfo.GetVersionInfo(path);
-            return info.FileVersion is null ? null : new Version(info.FileVersion);
+            if (info.FileMajorPart != 0 || info.FileMinorPart != 0 || info.FileBuildPart != 0 || info.FilePrivatePart != 0)
+            {
+                return new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+            }
+            if (!string.IsNullOrWhiteSpace(info.FileVersion))
+            {
+                var cleaned = info.FileVersion.Replace(',', '.').Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (Version.TryParse(cleaned, out var parsed)) return parsed;
+            }
+            return null;
         }
         catch
         {

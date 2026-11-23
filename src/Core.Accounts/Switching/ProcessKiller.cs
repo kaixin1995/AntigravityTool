@@ -53,7 +53,7 @@ public static class FileCredentialStore
             }, JsonOpts.Compact);
             AtomicFile.WriteText(OauthCredsPath, creds);
         }
-        catch (Exception ex) { AppLog.Debug($"oauth_creds 写入失败：{ex.Message}"); }
+        catch (Exception ex) { AppLog.Debug($"oauth_creds 写入失败：{ex.Message}"); ok = false; }
         return ok;
     }
 
@@ -76,23 +76,71 @@ public static class FileCredentialStore
     }
 }
 
-/// <summary>进程管理：识别 Antigravity IDE 语言服务子进程并热切重启（照搬 AM process.rs）。</summary>
+/// <summary>进程管理：识别 Antigravity 客户端（排除自身 Manager）与 language_server 子进程热切重启。</summary>
 public static class ProcessKiller
 {
     public record ClientStatus(bool IdeRunning, bool ClassicRunning, string? IdeUserDataDir);
 
+    private static readonly string[] ManagerPatterns =
+    {
+        "antigravitymanager", "antigravity-manager", "antigravity_manager", "antigravity manager",
+        "antigravitytools", "antigravity-tools", "antigravity_tools", "antigravity tools",
+        "antigravitytool",
+    };
+
+    private static readonly string[] IdePatterns =
+    {
+        "antigravity ide", "antigravity-ide", "antigravity_ide", "antigravityide", "antigravity.ide",
+    };
+
+    /// <summary>判断是否为 Manager/Tools 自身进程（绝不误判为客户端）。</summary>
+    public static bool IsManagerProcess(string name, string? exePath = null)
+    {
+        var n = name.ToLowerInvariant();
+        if (ManagerPatterns.Any(p => n.Contains(p))) return true;
+        if ((n.Contains("antigravity") || n.Contains("agy")) && (n.Contains("manager") || n.Contains("tool")))
+            return true;
+        if (!string.IsNullOrEmpty(exePath))
+        {
+            var e = exePath.ToLowerInvariant();
+            if (ManagerPatterns.Any(p => e.Contains(p))) return true;
+        }
+        return false;
+    }
+
+    public static bool IsIdeProcess(string name, string? exePath = null)
+    {
+        var n = name.ToLowerInvariant();
+        if (IdePatterns.Any(p => n.Contains(p))) return true;
+        if (!string.IsNullOrEmpty(exePath))
+        {
+            var e = exePath.ToLowerInvariant();
+            if (IdePatterns.Any(p => e.Contains(p))) return true;
+        }
+        return false;
+    }
+
     public static ClientStatus Detect()
     {
         bool ide = false, classic = false;
+        int selfPid = Environment.ProcessId;
         try
         {
             foreach (var p in Process.GetProcesses())
             {
-                string name;
-                try { name = p.ProcessName; } catch { continue; }
-                if (name.StartsWith("Antigravity", StringComparison.OrdinalIgnoreCase))
+                using (p)
                 {
-                    if (name.Contains("IDE", StringComparison.OrdinalIgnoreCase)) ide = true;
+                    if (p.Id == selfPid) continue;
+                    string name;
+                    try { name = p.ProcessName; } catch { continue; }
+                    if (!name.Contains("antigravity", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    string? exePath = null;
+                    try { exePath = p.MainModule?.FileName; } catch { /* 权限不足时忽略 */ }
+
+                    if (IsManagerProcess(name, exePath)) continue;
+
+                    if (IsIdeProcess(name, exePath)) ide = true;
                     else classic = true;
                 }
             }
@@ -101,33 +149,45 @@ public static class ProcessKiller
         return new ClientStatus(ide, classic, null);
     }
 
-    /// <summary>杀掉 IDE 下的 language_server 子进程（宿主 supervisor 自动拉起挂新凭据）。</summary>
+    /// <summary>杀掉 Antigravity 下的 language_server* 子进程（宿主 supervisor 自动拉起挂新凭据）。</summary>
     public static int RestartLanguageServers()
     {
         int killed = 0;
         try
         {
-            foreach (var p in Process.GetProcessesByName("language_server"))
+            foreach (var p in Process.GetProcesses())
             {
-                try
+                using (p)
                 {
-                    p.Kill(entireProcessTree: false);
-                    killed++;
-                    AppLog.Info($"已重启 language_server (PID {p.Id})，等待 supervisor 拉起");
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Debug($"language_server (PID {p.Id}) 结束失败：{ex.Message}");
-                }
-                finally
-                {
-                    try { p.Dispose(); } catch { }
+                    string name;
+                    try { name = p.ProcessName; } catch { continue; }
+                    if (!name.Contains("language_server", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    // 尽量校验归属路径含 antigravity，避免误杀其他 IDE 的 language_server
+                    try
+                    {
+                        var exe = p.MainModule?.FileName;
+                        if (!string.IsNullOrEmpty(exe)
+                            && !exe.Contains("antigravity", StringComparison.OrdinalIgnoreCase)
+                            && !exe.Contains("agy", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+                    catch { /* 无权读路径时按进程名放行 */ }
+
+                    try
+                    {
+                        p.Kill(entireProcessTree: false);
+                        killed++;
+                        AppLog.Info($"已重启 {name} (PID {p.Id})，等待 supervisor 拉起");
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Debug($"{name} (PID {p.Id}) 结束失败：{ex.Message}");
+                    }
                 }
             }
         }
         catch { /* ignore */ }
         return killed;
     }
-
-    private static string? ExtractUserDataDir(Process p) => null;
 }

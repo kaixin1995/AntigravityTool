@@ -52,15 +52,39 @@ public record TokenResult(bool Success, TokenResponse? Token, int? StatusCode, s
     public bool IsInvalidGrant => Error?.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase) == true;
 }
 
+/// <summary>授权码换 token 结果（保留最终生效的 OAuthClient，以便降级重试后写入正确的 OauthClientKey）。</summary>
+public record ExchangeOutcome(TokenResponse Token, OAuthClient UsedClient);
+
+/// <summary>刷新 token 结果（显式区分确认 invalid_grant 与瞬时网络/服务端故障，避免误杀账号）。</summary>
+public record RefreshOutcome(TokenResponse? Token, bool ConfirmedInvalidGrant, string? Error)
+{
+    public bool Success => Token is not null && !string.IsNullOrEmpty(Token.AccessToken);
+}
+
 /// <summary>
 /// Google OAuth 2.0 流程（授权 URL / code 换 token / 刷新 / userinfo）。
-/// 刷新失败 invalid_grant 需 500ms 二次退避确认（防瞬时误杀，照搬 AM）。
+/// 支持随管理面配置走上游 SOCKS5 代理；刷新失败 invalid_grant 需 500ms 二次退避确认。
 /// </summary>
 public class OAuthService
 {
     public const string AuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
     public const string TokenEndpoint = "https://oauth2.googleapis.com/token";
     public const string UserInfoEndpoint = "https://www.googleapis.com/oauth2/v2/userinfo";
+
+    private readonly string? _proxyHost;
+    private readonly int _proxyPort;
+    private readonly string? _proxyUser;
+    private readonly string? _proxyPass;
+
+    public OAuthService(string? proxyHost = null, int proxyPort = 0, string? proxyUser = null, string? proxyPass = null)
+    {
+        _proxyHost = proxyHost;
+        _proxyPort = proxyPort;
+        _proxyUser = proxyUser;
+        _proxyPass = proxyPass;
+    }
+
+    private HttpClient Client => GoogleApiClientFactory.GetClient(_proxyHost, _proxyPort, _proxyUser, _proxyPass);
 
     private static readonly string[] Scopes =
     {
@@ -93,9 +117,9 @@ public class OAuthService
     }
 
     /// <summary>
-    /// 授权码换 token。客户端不匹配（unauthorized_client / invalid_client）时自动降级到另一个内置客户端。
+    /// 授权码换 token，并返回最终生效的客户端（客户端不匹配时自动降级到另一个内置客户端）。
     /// </summary>
-    public async Task<TokenResponse> ExchangeCodeAsync(string code, string redirectUri, OAuthClient client)
+    public async Task<ExchangeOutcome> ExchangeCodeWithClientAsync(string code, string redirectUri, OAuthClient client)
     {
         var form = new Dictionary<string, string>
         {
@@ -107,11 +131,12 @@ public class OAuthService
         };
 
         var result = await PostFormRawAsync(form);
-        if (result.Success && result.Token is not null) return result.Token;
+        if (result.Success && result.Token is not null)
+            return new ExchangeOutcome(result.Token, client);
 
         bool clientMismatch = result.StatusCode is 400 or 401 or 403
             && result.Error is not null
-            && (result.Error.Contains("client", StringComparison.OrdinalIgnoreCase));
+            && result.Error.Contains("client", StringComparison.OrdinalIgnoreCase);
         if (clientMismatch)
         {
             var fallback = client.Key == OAuthClients.PersonalKey ? OAuthClients.GcpEnterprise : OAuthClients.Personal;
@@ -122,14 +147,20 @@ public class OAuthService
                 ["client_secret"] = fallback.ClientSecret,
             };
             var retry = await PostFormRawAsync(retryForm);
-            if (retry.Success && retry.Token is not null) return retry.Token;
+            if (retry.Success && retry.Token is not null)
+                return new ExchangeOutcome(retry.Token, fallback);
             throw new InvalidOperationException($"授权码换 token 失败（含降级重试）：{retry.Error ?? $"HTTP {retry.StatusCode}"}");
         }
         throw new InvalidOperationException($"授权码换 token 失败：{result.Error ?? $"HTTP {result.StatusCode}"}");
     }
 
-    /// <summary>刷新 access token。invalid_grant 两次确认后返回 null（凭据已死）。</summary>
-    public async Task<TokenResponse?> RefreshTokenAsync(string refreshToken, OAuthClient client)
+    public async Task<TokenResponse> ExchangeCodeAsync(string code, string redirectUri, OAuthClient client)
+        => (await ExchangeCodeWithClientAsync(code, redirectUri, client)).Token;
+
+    /// <summary>
+    /// 刷新 access token，明确区分“二次确认 invalid_grant”与“网络/其他临时失败”。
+    /// </summary>
+    public async Task<RefreshOutcome> RefreshTokenWithStatusAsync(string refreshToken, OAuthClient client)
     {
         var form = new Dictionary<string, string>
         {
@@ -140,33 +171,44 @@ public class OAuthService
         };
 
         var first = await PostFormRawAsync(form);
-        if (first.Success) return first.Token;
-        if (!first.IsInvalidGrant) return null; // 网络错误/其他业务错：不判死，由调用方决定
+        if (first.Success && first.Token is not null)
+            return new RefreshOutcome(first.Token, ConfirmedInvalidGrant: false, Error: null);
+
+        if (!first.IsInvalidGrant)
+        {
+            // 网络错误/限流/5xx 等临时故障：绝不误判凭据死亡
+            return new RefreshOutcome(null, ConfirmedInvalidGrant: false, Error: first.Error ?? $"HTTP {first.StatusCode}");
+        }
 
         // invalid_grant：500ms 二次退避确认
         await Task.Delay(500);
         var second = await PostFormRawAsync(form);
-        if (second.Success) return second.Token;
+        if (second.Success && second.Token is not null)
+            return new RefreshOutcome(second.Token, ConfirmedInvalidGrant: false, Error: null);
+
         if (second.IsInvalidGrant)
         {
-            AppLog.Warn($"refresh_token 确认失效（invalid_grant 两次确认）");
-            return null;
+            AppLog.Warn("refresh_token 确认失效（invalid_grant 两次确认）");
+            return new RefreshOutcome(null, ConfirmedInvalidGrant: true, Error: "invalid_grant");
         }
-        return null;
+        return new RefreshOutcome(null, ConfirmedInvalidGrant: false, Error: second.Error ?? $"HTTP {second.StatusCode}");
     }
+
+    /// <summary>刷新 access token（简化封装）。</summary>
+    public async Task<TokenResponse?> RefreshTokenAsync(string refreshToken, OAuthClient client)
+        => (await RefreshTokenWithStatusAsync(refreshToken, client)).Token;
 
     /// <summary>userinfo 端点取邮箱。</summary>
     public async Task<string?> FetchEmailAsync(string accessToken)
     {
         try
         {
-            var client = GoogleApiClientFactory.GetDirect();
             using var req = new HttpRequestMessage(HttpMethod.Get, UserInfoEndpoint);
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
             req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
-            var res = await client.SendAsync(req);
+            using var res = await Client.SendAsync(req);
             if (!res.IsSuccessStatusCode) return null;
-            var json = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            using var json = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             return json.RootElement.TryGetProperty("email", out var email) ? email.GetString() : null;
         }
         catch (Exception ex)
@@ -178,15 +220,14 @@ public class OAuthService
 
     // ---------- 内部 ----------
 
-    private static async Task<TokenResult> PostFormRawAsync(Dictionary<string, string> form)
+    private async Task<TokenResult> PostFormRawAsync(Dictionary<string, string> form)
     {
         try
         {
-            var client = GoogleApiClientFactory.GetDirect();
             using var content = new FormUrlEncodedContent(form);
             using var req = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint) { Content = content };
             req.Headers.UserAgent.ParseAdd(HubFingerprint.NativeOauthUserAgent);
-            var res = await client.SendAsync(req);
+            using var res = await Client.SendAsync(req);
             var body = await res.Content.ReadAsStringAsync();
             return ParseResult((int)res.StatusCode, body);
         }

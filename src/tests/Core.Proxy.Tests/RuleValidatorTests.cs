@@ -10,10 +10,21 @@ public class RuleValidatorTests
     [InlineData(@"language_server(\.exe)?$", true)]
     [InlineData(@"(^|\\)agy(\.exe)?$", true)]
     [InlineData("node.exe", true)]
+    [InlineData(@"[()]+", true)]
+    [InlineData(@"C:\\Program Files \(x86\)\\[a-z(]+", true)]
     public void ValidatePattern_ValidPatterns(string pattern, bool expectedValid)
     {
         var result = RuleValidator.ValidatePattern(pattern);
         Assert.Equal(expectedValid, result.Valid);
+    }
+
+    [Fact]
+    public void SingleRegexEscape_MatchesWindowsExePath()
+    {
+        var dir = @"D:\Code\AntigravityTool\App";
+        var pattern = "^" + System.Text.RegularExpressions.Regex.Escape(dir);
+        Assert.True(RuleValidator.ValidatePattern(pattern).Valid);
+        Assert.Matches(pattern, @"D:\Code\AntigravityTool\App\AntigravityManager.exe");
     }
 
     [Theory]

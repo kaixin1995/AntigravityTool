@@ -43,10 +43,15 @@ public class VscDbInjector
     public static string? FindExistingDb(string? ideExecutable, string? runningUserDataDir, bool ideTarget)
         => GetCandidateDbPaths(ideExecutable, runningUserDataDir, ideTarget).FirstOrDefault(File.Exists);
 
-    /// <summary>注入 OAuthTokenInfo（新格式 unified-state）。</summary>
+    /// <summary>注入 OAuthTokenInfo（新格式 unified-state；禁用连接池 + 事务保证原子性）。</summary>
     public void InjectToken(string dbPath, TokenData token, string? projectId)
     {
-        var connStr = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWrite }.ToString();
+        var connStr = new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString();
         using var conn = new SqliteConnection(connStr);
         conn.Open();
         using (var cmd = new SqliteCommand("PRAGMA busy_timeout = 2000", conn))
@@ -54,44 +59,54 @@ public class VscDbInjector
 
         bool isGcpTos = token.IsGcpTos;
         if (!string.IsNullOrEmpty(token.OauthClientKey) && token.OauthClientKey.Contains("gcp", StringComparison.OrdinalIgnoreCase))
-            isGcpTos = true; // GCP 企业客户端保留标志位
+            isGcpTos = true;
+        // 统一归一化个人邮箱 GCP 标志，确保 Protobuf 与 onboarding 键完全一致
+        isGcpTos = Protobuf.NormalizeIsGcpTos(isGcpTos, token.Email);
 
         long expirySecs = token.ExpiryTimestamp > 10_000_000_000 ? token.ExpiryTimestamp / 1000 : token.ExpiryTimestamp;
         var oauthInfo = Protobuf.CreateOauthInfo(
             token.AccessToken, token.RefreshToken, expirySecs, isGcpTos, token.IdToken, token.Email);
 
-        UpsertTopicEntry(conn, "antigravityUnifiedStateSync.oauthToken", "oauthTokenInfoSentinelKey", oauthInfo);
-        UpsertFullEntry(conn, "antigravityUnifiedStateSync.userStatus", "userStatusSentinelKey",
+        using var tx = conn.BeginTransaction();
+        UpsertTopicEntry(conn, tx, "antigravityUnifiedStateSync.oauthToken", "oauthTokenInfoSentinelKey", oauthInfo);
+        UpsertFullEntry(conn, tx, "antigravityUnifiedStateSync.userStatus", "userStatusSentinelKey",
             Protobuf.CreateMinimalUserStatusPayload(token.Email));
 
         if (!string.IsNullOrWhiteSpace(projectId))
-            UpsertFullEntry(conn, "antigravityUnifiedStateSync.enterprisePreferences", "enterpriseGcpProjectId",
+            UpsertFullEntry(conn, tx, "antigravityUnifiedStateSync.enterprisePreferences", "enterpriseGcpProjectId",
                 Protobuf.CreateStringValuePayload(projectId));
         else
-            Exec(conn, "DELETE FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.enterprisePreferences'");
+            DeleteKey(conn, tx, "antigravityUnifiedStateSync.enterprisePreferences");
 
-        // onboarding 免弹窗
-        Exec(conn, "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('antigravityOnboarding', 'true')");
-        Exec(conn, $"INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('agy.onboarding.lastLoginUsername', '{Esc(token.Email)}')");
-        Exec(conn, $"INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('agy.onboarding.lastLoginIsGcpTos', '{(isGcpTos ? "true" : "false")}')");
-        Exec(conn, $"INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('jetski.onboarding.lastLoginUsername', '{Esc(token.Email)}')");
-        Exec(conn, $"INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('jetski.onboarding.lastLoginIsGcpTos', '{(isGcpTos ? "true" : "false")}')");
+        // onboarding 免弹窗（全部参数化写入）
+        var gcpStr = isGcpTos ? "true" : "false";
+        UpsertKeyValue(conn, tx, "antigravityOnboarding", "true");
+        UpsertKeyValue(conn, tx, "agy.onboarding.lastLoginUsername", token.Email);
+        UpsertKeyValue(conn, tx, "agy.onboarding.lastLoginIsGcpTos", gcpStr);
+        UpsertKeyValue(conn, tx, "jetski.onboarding.lastLoginUsername", token.Email);
+        UpsertKeyValue(conn, tx, "jetski.onboarding.lastLoginIsGcpTos", gcpStr);
 
         // 删除旧格式状态，防止 IDE 读到过期 UserID 导致历史拉取失败
-        Exec(conn, "DELETE FROM ItemTable WHERE key = 'jetskiStateSync.agentManagerInitState'");
+        DeleteKey(conn, tx, "jetskiStateSync.agentManagerInitState");
 
+        tx.Commit();
         AppLog.Info($"vscdb 凭据注入完成：{dbPath}");
     }
 
     /// <summary>注入 serviceMachineId（VS Code 指纹缓存失效修复）。</summary>
     public void WriteServiceMachineId(string dbPath, string serviceMachineId)
     {
-        var connStr = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWrite }.ToString();
+        var connStr = new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString();
         using var conn = new SqliteConnection(connStr);
         conn.Open();
         using (var cmd = new SqliteCommand("PRAGMA busy_timeout = 2000", conn))
             cmd.ExecuteNonQuery();
-        Exec(conn, $"INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('telemetry.serviceMachineId', '{Esc(serviceMachineId)}')");
+        UpsertKeyValue(conn, null, "telemetry.serviceMachineId", serviceMachineId);
     }
 
     /// <summary>读取 ItemTable 指定 key 的值（探测用）。</summary>
@@ -99,7 +114,12 @@ public class VscDbInjector
     {
         try
         {
-            var connStr = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly }.ToString();
+            var connStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+            }.ToString();
             using var conn = new SqliteConnection(connStr);
             conn.Open();
             using var cmd = new SqliteCommand("SELECT value FROM ItemTable WHERE key = @k", conn);
@@ -113,11 +133,11 @@ public class VscDbInjector
         }
     }
 
-    /// <summary>Topic 条目：保留既有 sentinel row，替换/追加目标 sentinel（照搬 remove + append 语义）。</summary>
-    private static void UpsertTopicEntry(SqliteConnection conn, string itemKey, string sentinelKey, byte[] payload)
+    /// <summary>Topic 条目：保留既有 sentinel row，替换/追加目标 sentinel（损坏时自动重建）。</summary>
+    private static void UpsertTopicEntry(SqliteConnection conn, SqliteTransaction tx, string itemKey, string sentinelKey, byte[] payload)
     {
         byte[] currentTopic = Array.Empty<byte>();
-        using (var cmd = new SqliteCommand("SELECT value FROM ItemTable WHERE key = @k", conn))
+        using (var cmd = new SqliteCommand("SELECT value FROM ItemTable WHERE key = @k", conn, tx))
         {
             cmd.Parameters.AddWithValue("@k", itemKey);
             var existing = cmd.ExecuteScalar() as string;
@@ -128,35 +148,37 @@ public class VscDbInjector
             }
         }
 
-        var topic = Protobuf.RemoveUnifiedTopicEntry(currentTopic, sentinelKey);
-        var newTopic = topic.Concat(Protobuf.CreateUnifiedTopicEntry(sentinelKey, payload)).ToArray();
-        var b64 = Convert.ToBase64String(newTopic);
-
-        using (var cmd = new SqliteCommand("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (@k, @v)", conn))
+        byte[] topic;
+        try
         {
-            cmd.Parameters.AddWithValue("@k", itemKey);
-            cmd.Parameters.AddWithValue("@v", b64);
-            cmd.ExecuteNonQuery();
+            topic = Protobuf.RemoveUnifiedTopicEntry(currentTopic, sentinelKey);
         }
+        catch (FormatException)
+        {
+            AppLog.Warn($"vscdb 既有 {itemKey} Protobuf 损坏，重建条目");
+            topic = Array.Empty<byte>();
+        }
+
+        var newTopic = topic.Concat(Protobuf.CreateUnifiedTopicEntry(sentinelKey, payload)).ToArray();
+        UpsertKeyValue(conn, tx, itemKey, Convert.ToBase64String(newTopic));
     }
 
     /// <summary>完整覆盖式条目（userStatus / enterprisePreferences 用）。</summary>
-    private static void UpsertFullEntry(SqliteConnection conn, string itemKey, string sentinelKey, byte[] payload)
-    {
-        var b64 = Protobuf.CreateUnifiedStateEntry(sentinelKey, payload);
-        using (var cmd = new SqliteCommand("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (@k, @v)", conn))
-        {
-            cmd.Parameters.AddWithValue("@k", itemKey);
-            cmd.Parameters.AddWithValue("@v", b64);
-            cmd.ExecuteNonQuery();
-        }
-    }
+    private static void UpsertFullEntry(SqliteConnection conn, SqliteTransaction tx, string itemKey, string sentinelKey, byte[] payload)
+        => UpsertKeyValue(conn, tx, itemKey, Protobuf.CreateUnifiedStateEntry(sentinelKey, payload));
 
-    private static void Exec(SqliteConnection conn, string sql)
+    private static void UpsertKeyValue(SqliteConnection conn, SqliteTransaction? tx, string key, string value)
     {
-        using var cmd = new SqliteCommand(sql, conn);
+        using var cmd = new SqliteCommand("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (@k, @v)", conn, tx);
+        cmd.Parameters.AddWithValue("@k", key);
+        cmd.Parameters.AddWithValue("@v", value);
         cmd.ExecuteNonQuery();
     }
 
-    private static string Esc(string s) => s.Replace("'", "''");
+    private static void DeleteKey(SqliteConnection conn, SqliteTransaction tx, string key)
+    {
+        using var cmd = new SqliteCommand("DELETE FROM ItemTable WHERE key = @k", conn, tx);
+        cmd.Parameters.AddWithValue("@k", key);
+        cmd.ExecuteNonQuery();
+    }
 }

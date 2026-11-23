@@ -23,7 +23,7 @@ public record FilterSettings(
 public class ProxyController : IDisposable
 {
     private readonly IAioInterop _aio;
-    private readonly NetFilterDriverService _driver;
+    private readonly INetFilterDriverService _driver;
     private readonly object _gate = new();
 
     private ProxyState _state = ProxyState.Stopped;
@@ -33,7 +33,7 @@ public class ProxyController : IDisposable
     }
     public event Action<ProxyState>? StateChanged;
 
-    public ProxyController(IAioInterop aio, NetFilterDriverService driver)
+    public ProxyController(IAioInterop aio, INetFilterDriverService driver)
     {
         _aio = aio;
         _driver = driver;
@@ -48,14 +48,21 @@ public class ProxyController : IDisposable
     /// <summary>启动拦截。失败抛异常并回滚到 Stopped。</summary>
     public void Start(UpstreamSettings upstream, FilterSettings filters, IReadOnlyList<string> handle, IReadOnlyList<string> bypass)
     {
-        if (State is ProxyState.Started or ProxyState.Starting)
-            throw new InvalidOperationException("代理已在运行");
         if (!AdminCheck.IsAdministrator())
             throw new UnauthorizedAccessException("进程代理需要管理员权限（拦截系统网络流量必须提权）");
         if (string.IsNullOrWhiteSpace(upstream.Host))
             throw new ArgumentException("上游代理地址为空");
+        if (upstream.Port is <= 0 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(upstream), "上游代理端口必须在 1~65535 之间");
 
-        SetState(ProxyState.Starting);
+        lock (_gate)
+        {
+            if (_state is ProxyState.Started or ProxyState.Starting or ProxyState.Stopping)
+                throw new InvalidOperationException("代理正在运行或状态切换中");
+            _state = ProxyState.Starting;
+        }
+        StateChanged?.Invoke(ProxyState.Starting);
+
         try
         {
             // 1. 驱动就绪（安装/升级 netfilter2）
@@ -74,22 +81,25 @@ public class ProxyController : IDisposable
             if (filters.FilterIcmp)
                 DialOrThrow(AioType.Icmping, Math.Max(0, filters.IcmpDelayMs).ToString());
 
-            // 4. DNS 出口
+            // 4. DNS 出口（始终显式下发 DnsOnly / DnsHost / DnsPort，避免二次启动残留旧全局值）
+            DialFlag(AioType.DnsOnly, filterValue: false);
             DialFlag(AioType.DnsProx, filters.DnsProxy);
-            if (!filters.DnsProxy && !string.IsNullOrWhiteSpace(filters.DnsHost))
+            if (filters.FilterDns)
             {
-                DialOrThrow(AioType.DnsHost, filters.DnsHost);
-                DialOrThrow(AioType.DnsPort, string.IsNullOrWhiteSpace(filters.DnsPort) ? "53" : filters.DnsPort.Trim());
+                var dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
+                if (!IPAddress.TryParse(dnsHost, out _))
+                    throw new ArgumentException($"DNS 地址必须是有效 IP：{dnsHost}");
+                var dnsPort = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp.ToString() : "53";
+                DialOrThrow(AioType.DnsHost, dnsHost);
+                DialOrThrow(AioType.DnsPort, dnsPort);
             }
 
-            // 5. 上游 SOCKS5（域名先解析为 IP——Redirector SocksHelper 用 WSAConnectByName 其实支持域名，但按 netch 先解析更稳）
+            // 5. 上游 SOCKS5（始终显式下发 TgtUser / TgtPass，空值传 "" 覆盖旧值）
             var upstreamIp = ResolveUpstream(upstream.Host);
             DialOrThrow(AioType.TgtHost, upstreamIp);
             DialOrThrow(AioType.TgtPort, upstream.Port.ToString());
-            if (!string.IsNullOrEmpty(upstream.Username))
-                DialOrThrow(AioType.TgtUser, upstream.Username);
-            if (!string.IsNullOrEmpty(upstream.Password))
-                DialOrThrow(AioType.TgtPass, upstream.Password);
+            DialOrThrow(AioType.TgtUser, upstream.Username ?? "");
+            DialOrThrow(AioType.TgtPass, upstream.Password ?? "");
 
             // 6. 规则名单
             _aio.Dial(AioType.ClrName, "");
@@ -116,8 +126,13 @@ public class ProxyController : IDisposable
 
     public void Stop()
     {
-        if (State is not (ProxyState.Started or ProxyState.Starting)) return;
-        SetState(ProxyState.Stopping);
+        lock (_gate)
+        {
+            if (_state is not (ProxyState.Started or ProxyState.Starting)) return;
+            _state = ProxyState.Stopping;
+        }
+        StateChanged?.Invoke(ProxyState.Stopping);
+
         try
         {
             _aio.Free();
@@ -152,7 +167,10 @@ public class ProxyController : IDisposable
     private void DialOrThrow(AioType type, string value)
     {
         if (!_aio.Dial(type, value))
-            throw new InvalidOperationException($"aio_dial({type}, {value}) 失败");
+        {
+            var safeValue = type == AioType.TgtPass ? "***" : value;
+            throw new InvalidOperationException($"aio_dial({type}, {safeValue}) 失败");
+        }
     }
 
     public void Dispose() => Stop();

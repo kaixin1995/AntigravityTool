@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Core.Accounts.Models;
 using Core.Common.Io;
@@ -16,7 +15,6 @@ public class AccountStore
     private readonly string _accountsDir;
     private readonly string _indexPath;
     private readonly SemaphoreSlim _indexLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _fileLocks = new();
 
     public event Action? Changed;
 
@@ -27,35 +25,29 @@ public class AccountStore
         _indexPath = Path.Combine(dataDirectory, "accounts.json");
     }
 
-    private SemaphoreSlim FileLock(string id) => _fileLocks.GetOrAdd(id, _ => new SemaphoreSlim(1, 1));
-
     private string AccountPath(string id) => Path.Combine(_accountsDir, $"{id}.json");
 
     // ---------- 读取 ----------
 
+    /// <summary>纯读列出全部账号（不改写 accounts.json，避免每次读盘覆盖当前账号索引）。</summary>
     public List<Account> ListAll()
     {
         _indexLock.Wait();
         try
         {
-            var accounts = new List<Account>();
-            foreach (var file in Directory.EnumerateFiles(_accountsDir, "*.json"))
-            {
-                var acc = TryLoadAccount(file);
-                if (acc is not null) accounts.Add(acc);
-            }
-            // last_used 降序（新用过的在前），再按创建时间兜底
-            accounts.Sort((a, b) => b.LastUsed.CompareTo(a.LastUsed));
-            RebuildIndexLocked(accounts);
-            return accounts;
+            return ListAllNoLock();
         }
         finally { _indexLock.Release(); }
     }
 
     public Account? GetById(string id)
     {
-        var path = AccountPath(id);
-        return File.Exists(path) ? TryLoadAccount(path) : null;
+        if (string.IsNullOrWhiteSpace(id)
+            || id.Contains(Path.DirectorySeparatorChar)
+            || id.Contains(Path.AltDirectorySeparatorChar)
+            || id.Contains(".."))
+            return null;
+        return TryLoadAccount(AccountPath(id));
     }
 
     public Account? FindByEmail(string email)
@@ -125,10 +117,10 @@ public class AccountStore
         if (!token.RefreshToken.StartsWith("1//"))
             AppLog.Warn($"refresh_token 未以 1// 开头（{email}），可能不是标准 Google OAuth 凭据");
 
+        Account? existing = null;
         _indexLock.Wait();
         try
         {
-            Account? existing = null;
             var norm = email.Trim().ToLowerInvariant();
             foreach (var file in Directory.EnumerateFiles(_accountsDir, "*.json"))
             {
@@ -161,9 +153,11 @@ public class AccountStore
             }
 
             SaveLocked(existing);
-            return existing;
         }
         finally { _indexLock.Release(); }
+
+        NotifyChanged();
+        return existing;
     }
 
     public void Save(Account account)
@@ -171,6 +165,7 @@ public class AccountStore
         _indexLock.Wait();
         try { SaveLocked(account); }
         finally { _indexLock.Release(); }
+        NotifyChanged();
     }
 
     private void SaveLocked(Account account)
@@ -179,7 +174,6 @@ public class AccountStore
         var json = JsonSerializer.Serialize(account, JsonOpts.Default);
         AtomicFile.WriteText(path, json);
         RebuildIndexLocked(ListAllNoLock());
-        Changed?.Invoke();
     }
 
     private List<Account> ListAllNoLock()
@@ -190,12 +184,18 @@ public class AccountStore
             var acc = TryLoadAccount(file);
             if (acc is not null) accounts.Add(acc);
         }
-        accounts.Sort((a, b) => b.LastUsed.CompareTo(a.LastUsed));
+        // last_used 降序（新用过的在前），再按创建时间兜底
+        accounts.Sort((a, b) =>
+        {
+            int cmp = b.LastUsed.CompareTo(a.LastUsed);
+            return cmp != 0 ? cmp : b.CreatedAt.CompareTo(a.CreatedAt);
+        });
         return accounts;
     }
 
     public bool Delete(string id)
     {
+        bool deleted = false;
         _indexLock.Wait();
         try
         {
@@ -204,21 +204,54 @@ public class AccountStore
             File.Delete(path);
             try { if (File.Exists(path + ".bak")) File.Delete(path + ".bak"); } catch { }
             RebuildIndexLocked(ListAllNoLock());
-            Changed?.Invoke();
-            return true;
+            deleted = true;
         }
         finally { _indexLock.Release(); }
+
+        if (deleted) NotifyChanged();
+        return deleted;
+    }
+
+    private void NotifyChanged()
+    {
+        try { Changed?.Invoke(); }
+        catch (Exception ex) { AppLog.Warn($"AccountStore.Changed 订阅方异常：{ex.Message}"); }
     }
 
     // ---------- 索引 ----------
+
+    private AccountIndex ReadIndexLocked()
+    {
+        foreach (var candidate in new[] { _indexPath, _indexPath + ".bak" })
+        {
+            if (!File.Exists(candidate)) continue;
+            try
+            {
+                var text = File.ReadAllText(candidate);
+                if (string.IsNullOrWhiteSpace(text)) continue;
+                var idx = JsonSerializer.Deserialize<AccountIndex>(text, JsonOpts.Default);
+                if (idx is not null) return idx;
+            }
+            catch { /* 回退下一候选 */ }
+        }
+        return new AccountIndex();
+    }
 
     private void RebuildIndexLocked(List<Account> accounts)
     {
         try
         {
+            // 保留已有的 Current*AccountId 字段，绝不随保存/删除清空
+            var prev = ReadIndexLocked();
+            var ids = accounts.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             var index = new AccountIndex
             {
+                Version = prev.Version > 0 ? prev.Version : 2,
                 Accounts = accounts.Select(AccountSummary.From).ToList(),
+                CurrentAccountId = prev.CurrentAccountId is not null && ids.Contains(prev.CurrentAccountId) ? prev.CurrentAccountId : null,
+                CurrentClassicAccountId = prev.CurrentClassicAccountId is not null && ids.Contains(prev.CurrentClassicAccountId) ? prev.CurrentClassicAccountId : null,
+                CurrentIdeAccountId = prev.CurrentIdeAccountId is not null && ids.Contains(prev.CurrentIdeAccountId) ? prev.CurrentIdeAccountId : null,
+                CurrentAgyAccountId = prev.CurrentAgyAccountId is not null && ids.Contains(prev.CurrentAgyAccountId) ? prev.CurrentAgyAccountId : null,
             };
             AtomicFile.WriteJson(_indexPath, index, JsonOpts.Default);
         }
@@ -228,19 +261,21 @@ public class AccountStore
         }
     }
 
+    public AccountIndex LoadIndex()
+    {
+        _indexLock.Wait();
+        try { return ReadIndexLocked(); }
+        finally { _indexLock.Release(); }
+    }
+
     public void SetCurrentAccount(string? classic, string? ide, string? agy)
     {
         _indexLock.Wait();
         try
         {
-            AccountIndex? index = null;
-            try
-            {
-                if (File.Exists(_indexPath))
-                    index = JsonSerializer.Deserialize<AccountIndex>(File.ReadAllText(_indexPath), JsonOpts.Default);
-            }
-            catch { index = null; }
-            index ??= new AccountIndex { Accounts = ListAllNoLock().Select(AccountSummary.From).ToList() };
+            var index = ReadIndexLocked();
+            if (index.Accounts.Count == 0)
+                index.Accounts = ListAllNoLock().Select(AccountSummary.From).ToList();
 
             if (classic != null) index.CurrentClassicAccountId = classic;
             if (ide != null) index.CurrentIdeAccountId = ide;

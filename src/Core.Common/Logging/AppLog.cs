@@ -28,17 +28,31 @@ public static class AppLog
 
     public static void Initialize(string logDirectory)
     {
-        if (_logger is not null) return;
-        Directory.CreateDirectory(logDirectory);
-        _logger = new LoggerConfiguration()
-            .MinimumLevel.Debug()
-            .WriteTo.File(
-                Path.Combine(logDirectory, "app-.log"),
-                rollingInterval: RollingInterval.Day,
-                retainedFileCountLimit: 14,
-                outputTemplate: "[{Timestamp:HH:mm:ss.fff} {Level:u3}] {Message:lj}{NewLine}{Exception}")
-            .CreateLogger();
+        lock (Gate)
+        {
+            if (_logger is not null) return;
+            Directory.CreateDirectory(logDirectory);
+            _logger = new LoggerConfiguration()
+                .MinimumLevel.Debug()
+                .WriteTo.File(
+                    Path.Combine(logDirectory, "app-.log"),
+                    rollingInterval: RollingInterval.Day,
+                    retainedFileCountLimit: 14,
+                    outputTemplate: "[{Timestamp:HH:mm:ss.fff} {Level:u3}] {Message:lj}{NewLine}{Exception}")
+                .CreateLogger();
+        }
         Info($"日志初始化完成：{logDirectory}");
+    }
+
+    public static void Shutdown()
+    {
+        Logger? logger;
+        lock (Gate)
+        {
+            logger = _logger;
+            _logger = null;
+        }
+        try { logger?.Dispose(); } catch { /* ignore */ }
     }
 
     public static void Debug(string message) => Write(AppLogLevel.Debug, message, null);
@@ -49,13 +63,15 @@ public static class AppLog
     private static void Write(AppLogLevel level, string message, Exception? ex)
     {
         var entry = new AppLogEntry(DateTimeOffset.Now, level, message);
+        Logger? logger;
         lock (Gate)
         {
             Buffer.Enqueue(entry);
             while (Buffer.Count > BufferCapacity) Buffer.Dequeue();
+            logger = _logger;
         }
-        EntryAdded?.Invoke(entry);
-        _logger?.Write(ToSerilog(level), ex, "{Message}", message);
+        try { EntryAdded?.Invoke(entry); } catch { /* 避免日志订阅方异常阻断业务 */ }
+        try { logger?.Write(ToSerilog(level), ex, "{Message}", message); } catch { /* ignore */ }
     }
 
     private static LogEventLevel ToSerilog(AppLogLevel level) => level switch

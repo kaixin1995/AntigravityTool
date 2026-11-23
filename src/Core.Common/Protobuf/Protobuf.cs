@@ -27,6 +27,7 @@ public static class Protobuf
         while (true)
         {
             if (pos >= data.Length) throw new FormatException("incomplete_data");
+            if (shift >= 64) throw new FormatException("varint_overflow");
             byte b = data[pos];
             result |= (ulong)(b & 0x7F) << shift;
             pos++;
@@ -58,11 +59,17 @@ public static class Protobuf
         switch (wireType)
         {
             case 0: return ReadVarint(data, offset).NextOffset;
-            case 1: return offset + 8;
+            case 1:
+                if (offset + 8 > data.Length) throw new FormatException("incomplete_data");
+                return offset + 8;
             case 2:
                 var (length, contentOffset) = ReadVarint(data, offset);
+                if (length > (ulong)(data.Length - contentOffset))
+                    throw new FormatException("incomplete_data");
                 return contentOffset + (int)length;
-            case 5: return offset + 4;
+            case 5:
+                if (offset + 4 > data.Length) throw new FormatException("incomplete_data");
+                return offset + 4;
             default: throw new FormatException($"unknown_wire_type: {wireType}");
         }
     }
@@ -136,6 +143,17 @@ public static class Protobuf
 
     // ---------- Antigravity 专用消息 ----------
 
+    /// <summary>智能纠正 is_gcp_tos：个人邮箱后缀强制关闭 GCP 标志。</summary>
+    public static bool NormalizeIsGcpTos(bool isGcpTos, string? email)
+    {
+        if (!isGcpTos || string.IsNullOrEmpty(email)) return isGcpTos;
+        var lower = email.ToLowerInvariant();
+        bool personal = lower.EndsWith("@gmail.com") || lower.EndsWith("@outlook.com")
+            || lower.EndsWith("@hotmail.com") || lower.EndsWith("@qq.com")
+            || lower.EndsWith("@163.com");
+        return !personal;
+    }
+
     /// <summary>
     /// 创建 OAuthTokenInfo 消息（AM `create_oauth_info`）：
     /// F1 access_token, F2 "Bearer", F3 refresh_token,
@@ -146,15 +164,7 @@ public static class Protobuf
         string accessToken, string refreshToken, long expirySeconds,
         bool isGcpTos, string? idToken, string? email)
     {
-        // 智能纠正：个人邮箱后缀强制关闭 GCP 标志
-        if (!string.IsNullOrEmpty(email) && isGcpTos)
-        {
-            var lower = email.ToLowerInvariant();
-            bool personal = lower.EndsWith("@gmail.com") || lower.EndsWith("@outlook.com")
-                || lower.EndsWith("@hotmail.com") || lower.EndsWith("@qq.com")
-                || lower.EndsWith("@163.com");
-            if (personal) isGcpTos = false;
-        }
+        isGcpTos = NormalizeIsGcpTos(isGcpTos, email);
 
         var msg = new List<byte>();
         msg.AddRange(EncodeStringField(1, accessToken));

@@ -68,19 +68,24 @@ public static class GoogleApiClientFactory
         lock (Gate)
         {
             if (string.IsNullOrWhiteSpace(proxyHost) || proxyPort <= 0) return GetDirect();
-            var key = $"{proxyHost}:{proxyPort}:{username}";
+            var key = $"{proxyHost}:{proxyPort}:{username}:{password}";
             if (_proxied is null || _proxiedKey != key)
             {
                 var proxy = new WebProxy($"socks5://{proxyHost}:{proxyPort}");
                 if (!string.IsNullOrEmpty(username))
                     proxy.Credentials = new NetworkCredential(username, password ?? "");
-                _proxied?.Dispose();
+                // 不主动 Dispose 旧实例，避免并发中的在途请求触发 ObjectDisposedException
                 _proxied = Build(proxy, timeoutSeconds: 15);
                 _proxiedKey = key;
             }
             return _proxied;
         }
     }
+
+    public static HttpClient GetClient(string? proxyHost, int proxyPort, string? username, string? password) =>
+        string.IsNullOrWhiteSpace(proxyHost) || proxyPort <= 0
+            ? GetDirect()
+            : GetProxied(proxyHost, proxyPort, username, password);
 
     private static HttpClient Build(IWebProxy? proxy, int timeoutSeconds)
     {
@@ -90,11 +95,10 @@ public static class GoogleApiClientFactory
             UseProxy = proxy is not null,
             ConnectTimeout = TimeSpan.FromSeconds(10),
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            AutomaticDecompression = System.Net.DecompressionMethods.All,
+            AutomaticDecompression = DecompressionMethods.All,
         };
-        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd(HubFingerprint.Current());
-        return client;
+        // 不设置 DefaultRequestHeaders.UserAgent，由每次请求按需写入，避免多值叠加与 UA 热更新失效
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
     }
 }
 

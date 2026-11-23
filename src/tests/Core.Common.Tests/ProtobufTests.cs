@@ -86,4 +86,19 @@ public class ProtobufTests
         Assert.Equal("u@test.com", System.Text.Encoding.UTF8.GetString(Proto.FindField(bytes, 3)!));
         Assert.Equal("u@test.com", System.Text.Encoding.UTF8.GetString(Proto.FindField(bytes, 7)!));
     }
+
+    [Fact]
+    public void ReadVarint_OverlongVarint_ThrowsFormatException()
+    {
+        var bad = Enumerable.Repeat((byte)0x80, 12).ToArray();
+        Assert.Throws<FormatException>(() => Proto.ReadVarint(bad, 0));
+    }
+
+    [Fact]
+    public void SkipField_TruncatedLengthDelimited_ThrowsFormatException()
+    {
+        // len=100 但实际只有 2 字节
+        var truncated = new byte[] { 100, 0x01, 0x02 };
+        Assert.Throws<FormatException>(() => Proto.SkipField(truncated, 0, 2));
+    }
 }

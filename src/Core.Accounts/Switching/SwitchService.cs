@@ -37,10 +37,15 @@ public class SwitchService
         if (account.IsBanned)
             return new SwitchResult(false, "账号已被封禁，无法切换", target, account.Id);
 
-        // 1. 先刷新 token（失败即中止，绝不破坏当前凭据）
-        var fresh = await _refresher.EnsureFreshTokenAsync(account, acc => Task.Run(() => _store.Save(acc)));
-        if (!fresh)
-            return new SwitchResult(false, "token 刷新失败（refresh_token 已失效），请重新授权该账号", target, account.Id);
+        // 1. 先刷新 token（失败即中止，绝不破坏当前凭据；区分网络临时失败与凭据失效）
+        var tokenState = await _refresher.EnsureFreshTokenWithStatusAsync(account, acc => Task.Run(() => _store.Save(acc)));
+        if (!tokenState.Success)
+        {
+            var reason = tokenState.ConfirmedInvalidGrant
+                ? "token 刷新失败（refresh_token 已失效），请重新授权该账号"
+                : $"token 刷新失败（{tokenState.Error ?? "网络异常"}），未禁用账号，请检查网络或代理设置";
+            return new SwitchResult(false, reason, target, account.Id);
+        }
 
         try
         {
@@ -99,20 +104,32 @@ public class SwitchService
                 {
                     // 经典款：新版本（≥2.0）走凭据管理器；旧版 SQLite 与 IDE 同构（Antigravity 目录）
                     var db = VscDbInjector.FindExistingDb(_config.Paths.ClassicExecutable, null, ideTarget: false);
+                    bool dbOk = false;
                     if (db is not null)
+                    {
                         _injector.InjectToken(db, account.Token, account.Token.ProjectId);
-                    FileCredentialStore.WriteAll(account.Token, keyringPayload);
+                        dbOk = true;
+                    }
+                    bool fileOk = FileCredentialStore.WriteAll(account.Token, keyringPayload);
+                    if (status.ClassicRunning) ProcessKiller.RestartLanguageServers();
+
+                    if (!dbOk && !keyringOk && !fileOk)
+                        return new SwitchResult(false, "经典款 Antigravity 凭据写入全部失败", target, account.Id);
                     break;
                 }
             }
 
-            // 4. 落索引 + last_used
+            // 4. 落索引 + last_used + 配置记忆
             account.LastUsed = Account.NowSec();
             _store.Save(account);
             _store.SetCurrentAccount(
                 classic: target == SwitchTarget.Classic ? account.Id : null,
                 ide: target == SwitchTarget.Ide ? account.Id : null,
                 agy: target == SwitchTarget.Agy ? account.Id : null);
+
+            if (target == SwitchTarget.Classic) _config.Switch.CurrentClassicAccountId = account.Id;
+            else if (target == SwitchTarget.Ide) _config.Switch.CurrentIdeAccountId = account.Id;
+            else if (target == SwitchTarget.Agy) _config.Switch.CurrentAgyAccountId = account.Id;
 
             AppLog.Info($"切号成功：{account.DisplayName} → {target}");
             return new SwitchResult(true, $"已切换 {account.DisplayName} → {TargetName(target)}", target, account.Id);
@@ -124,16 +141,32 @@ public class SwitchService
         }
     }
 
-    /// <summary>客户端状态探测：凭据管理器 / agy CLI 文件中的 refresh_token 反查本地账号。</summary>
+    /// <summary>客户端状态探测：优先按各目标端 state.vscdb / agy 文件与凭据管理器反查本地账号（只读一次列表）。</summary>
     public async Task<(string? Classic, string? Ide, string? Agy)> DetectActiveAccountsAsync()
     {
         return await Task.Run(() =>
         {
-            var keyringRt = KeyringStore.ReadRefreshToken();
-            var agyRt = FileCredentialStore.ReadAgyRefreshToken();
-            string? ByRt(string? rt) => rt is null ? null : _store.ListAll()
-                .FirstOrDefault(a => a.Token.RefreshToken == rt)?.Id;
-            return (ByRt(keyringRt), ByRt(keyringRt), ByRt(agyRt));
+            var all = _store.ListAll();
+            string? ByRt(string? rt) => string.IsNullOrEmpty(rt) ? null
+                : all.FirstOrDefault(a => a.Token.RefreshToken == rt)?.Id;
+            string? ByEmail(string? email) => string.IsNullOrEmpty(email) ? null
+                : all.FirstOrDefault(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase))?.Id;
+
+            var keyringId = ByRt(KeyringStore.ReadRefreshToken());
+            var agyId = ByRt(FileCredentialStore.ReadAgyRefreshToken()) ?? keyringId;
+
+            // IDE 与 Classic 优先查各自 state.vscdb 的 onboarding 用户名，回退系统凭据管理器
+            var ideDb = VscDbInjector.FindExistingDb(_config.Paths.IdeExecutable, null, ideTarget: true);
+            var ideEmail = ideDb is null ? null : (VscDbInjector.ReadKey(ideDb, "agy.onboarding.lastLoginUsername")
+                ?? VscDbInjector.ReadKey(ideDb, "jetski.onboarding.lastLoginUsername"));
+            var ideId = ByEmail(ideEmail) ?? keyringId;
+
+            var classicDb = VscDbInjector.FindExistingDb(_config.Paths.ClassicExecutable, null, ideTarget: false);
+            var classicEmail = classicDb is null ? null : (VscDbInjector.ReadKey(classicDb, "jetski.onboarding.lastLoginUsername")
+                ?? VscDbInjector.ReadKey(classicDb, "agy.onboarding.lastLoginUsername"));
+            var classicId = ByEmail(classicEmail) ?? keyringId;
+
+            return (classicId, ideId, agyId);
         });
     }
 

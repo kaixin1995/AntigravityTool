@@ -41,6 +41,37 @@ public class DeviceFingerprintService
     public static string? FindExistingStorageJson(string? ideExecutable, bool ideTarget)
         => GetStorageJsonPaths(ideExecutable, ideTarget).FirstOrDefault(File.Exists);
 
+    /// <summary>从单个 storage.json 读取设备指纹（同时兼容嵌套 telemetry 对象与根级扁平 telemetry.* 键）。</summary>
+    public static DeviceProfile? ReadFrom(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            var node = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+            if (node is null) return null;
+            var telemetry = node["telemetry"] as JsonObject;
+
+            string? Get(string key)
+            {
+                var v = telemetry?[key]?.ToString();
+                if (string.IsNullOrEmpty(v)) v = node[$"telemetry.{key}"]?.ToString();
+                return string.IsNullOrEmpty(v) ? null : v;
+            }
+
+            var machineId = Get("machineId");
+            var mac = Get("macMachineId");
+            var dev = Get("devDeviceId");
+            var sqm = Get("sqmId");
+            if (machineId is null || mac is null || dev is null || sqm is null) return null;
+            return new DeviceProfile(machineId, mac, dev, sqm);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"读取 storage.json 失败：{ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>读取当前指纹。</summary>
     public DeviceProfile? Capture()
     {
@@ -48,30 +79,8 @@ public class DeviceFingerprintService
         {
             var path = FindExistingStorageJson(null, ideTarget);
             if (path is null) continue;
-            try
-            {
-                var node = JsonNode.Parse(File.ReadAllText(path));
-                var telemetry = node?["telemetry"];
-                if (telemetry is null) continue;
-
-                string? Get(string key)
-                {
-                    var v = telemetry[key]?.ToString();
-                    if (string.IsNullOrEmpty(v)) v = node?[$"telemetry.{key}"]?.ToString();
-                    return string.IsNullOrEmpty(v) ? null : v;
-                }
-
-                var machineId = Get("machineId");
-                var mac = Get("macMachineId");
-                var dev = Get("devDeviceId");
-                var sqm = Get("sqmId");
-                if (machineId is null || mac is null || dev is null || sqm is null) continue;
-                return new DeviceProfile(machineId, mac, dev, sqm);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Warn($"读取 storage.json 失败：{ex.Message}");
-            }
+            var profile = ReadFrom(path);
+            if (profile is not null) return profile;
         }
         return null;
     }
@@ -112,19 +121,21 @@ public class DeviceFingerprintService
         return profile;
     }
 
-    /// <summary>把指纹写入所有 storage.json 候选（存在哪个写哪个），并同步 state.vscdb 的 serviceMachineId。</summary>
+    /// <summary>把指纹写入所有 storage.json 候选（去重，存在哪个写哪个），并同步 state.vscdb 的 serviceMachineId。</summary>
     public bool WriteAll(DeviceProfile profile, VscDbInjector injector, string? ideExecutable)
     {
         bool any = false;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var ideTarget in new[] { false, true })
         {
             foreach (var path in GetStorageJsonPaths(ideExecutable, ideTarget))
             {
-                if (!File.Exists(path)) continue;
-                if (WriteTo(path, profile)) any = true;
+                var full = Path.GetFullPath(path);
+                if (!visited.Add(full) || !File.Exists(full)) continue;
+                if (WriteTo(full, profile)) any = true;
 
                 // 同步 state.vscdb 的 serviceMachineId
-                var db = Path.Combine(Path.GetDirectoryName(path)!, "state.vscdb");
+                var db = Path.Combine(Path.GetDirectoryName(full)!, "state.vscdb");
                 if (File.Exists(db))
                 {
                     try { injector.WriteServiceMachineId(db, profile.DevDeviceId); }
@@ -135,15 +146,16 @@ public class DeviceFingerprintService
         return any;
     }
 
-    /// <summary>写入单个 storage.json（嵌套 telemetry.* + storage.serviceMachineId）。</summary>
+    /// <summary>写入单个 storage.json（同时写嵌套 telemetry.* 与 VS Code/AM 根级扁平 telemetry.* + storage.serviceMachineId）。</summary>
     public static bool WriteTo(string path, DeviceProfile profile)
     {
         try
         {
-            var node = File.Exists(path)
-                ? JsonNode.Parse(File.ReadAllText(path)) ?? new JsonObject()
-                : new JsonObject();
+            var node = (File.Exists(path)
+                ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+                : null) ?? new JsonObject();
 
+            // 1. 嵌套格式
             var telemetry = node["telemetry"] as JsonObject ?? new JsonObject();
             telemetry["machineId"] = profile.MachineId;
             telemetry["macMachineId"] = profile.MacMachineId;
@@ -151,9 +163,12 @@ public class DeviceFingerprintService
             telemetry["sqmId"] = profile.SqmId;
             node["telemetry"] = telemetry;
 
-            var storage = node["storage"] as JsonObject ?? new JsonObject();
-            storage["serviceMachineId"] = profile.DevDeviceId;
-            node["storage"] = storage;
+            // 2. 根级扁平格式（VS Code / Antigravity 真实读取键）
+            node["telemetry.machineId"] = profile.MachineId;
+            node["telemetry.macMachineId"] = profile.MacMachineId;
+            node["telemetry.devDeviceId"] = profile.DevDeviceId;
+            node["telemetry.sqmId"] = profile.SqmId;
+            node["storage.serviceMachineId"] = profile.DevDeviceId;
 
             AtomicFile.WriteText(path, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             AppLog.Info($"设备指纹已写入：{path}");

@@ -22,27 +22,32 @@ public static partial class RuleValidator
         if (pattern.Contains(@"\p{") || pattern.Contains(@"\P{"))
             return new RuleValidationResult(false, "C++ 正则不支持 Unicode 属性类 \\p{...}");
 
-        // 括号配对检查（忽略转义）
-        int paren = 0, bracket = 0, brace = 0;
+        // 括号配对检查（正确区分字符类 [...] 与转义）
+        int paren = 0, brace = 0;
+        bool inCharClass = false;
         for (int i = 0; i < pattern.Length; i++)
         {
             char c = pattern[i];
             if (c == '\\' && i + 1 < pattern.Length) { i++; continue; }
+            if (inCharClass)
+            {
+                if (c == ']') inCharClass = false;
+                continue;
+            }
             switch (c)
             {
+                case '[': inCharClass = true; break;
                 case '(': paren++; break;
                 case ')':
                     paren--;
                     if (paren < 0) return new RuleValidationResult(false, "括号不匹配：多余的 )");
                     break;
-                case '[': bracket++; break;
-                case ']': if (bracket > 0) bracket--; break;
                 case '{': brace++; break;
                 case '}': if (brace > 0) brace--; break;
             }
         }
         if (paren != 0) return new RuleValidationResult(false, "括号不匹配：缺少 )");
-        if (bracket != 0) return new RuleValidationResult(false, "方括号不匹配：缺少 ]");
+        if (inCharClass) return new RuleValidationResult(false, "方括号不匹配：缺少 ]");
         if (brace != 0) return new RuleValidationResult(false, "花括号不匹配：缺少 }");
 
         // 用 .NET 正则做一次粗略可编译性检查（二者语法交集很大；不匹配项给警告级通过）

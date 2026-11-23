@@ -27,8 +27,11 @@ public static class AppPaths
     {
         get
         {
-            var exe = System.Reflection.Assembly.GetEntryAssembly()?.Location;
-            return string.IsNullOrEmpty(exe) ? AppContext.BaseDirectory : Path.GetDirectoryName(exe)!;
+            var baseDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrEmpty(baseDir))
+                return baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var exe = Environment.ProcessPath;
+            return string.IsNullOrEmpty(exe) ? Environment.CurrentDirectory : Path.GetDirectoryName(exe)!;
         }
     }
 

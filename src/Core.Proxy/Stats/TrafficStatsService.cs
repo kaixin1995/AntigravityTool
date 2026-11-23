@@ -5,14 +5,17 @@ namespace Core.Proxy.Stats;
 
 public record TrafficSample(double UpBps, double DownBps, ulong TotalUp, ulong TotalDown);
 
-/// <summary>轮询 aio_getUP/getDL 做差分得到实时速率。</summary>
+/// <summary>轮询 aio_getUP/getDL 做差分得到实时速率（防重启计数器归零下溢 + 防重入）。</summary>
 public sealed class TrafficStatsService : IDisposable
 {
     private readonly IAioInterop _aio;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly System.Timers.Timer _timer;
+    private readonly object _gate = new();
     private ulong _lastUp, _lastDown;
     private double _lastTime;
+    private bool _hasBaseline;
+    private int _polling;
 
     public event Action<TrafficSample>? Sampled;
 
@@ -24,31 +27,79 @@ public sealed class TrafficStatsService : IDisposable
         _timer.Elapsed += (_, _) => Poll();
     }
 
-    public void Start() => _timer.Start();
-    public void Stop() => _timer.Stop();
-
-    private void Poll()
+    public void Start()
     {
+        lock (_gate)
+        {
+            _lastUp = 0;
+            _lastDown = 0;
+            _lastTime = _clock.Elapsed.TotalSeconds;
+            _hasBaseline = false;
+        }
+        _timer.Start();
+    }
+
+    public void Stop()
+    {
+        _timer.Stop();
+        ulong totalUp, totalDown;
+        lock (_gate)
+        {
+            totalUp = _lastUp;
+            totalDown = _lastDown;
+            _hasBaseline = false;
+        }
+        Sampled?.Invoke(new TrafficSample(0, 0, totalUp, totalDown));
+    }
+
+    /// <summary>执行单次采样（同时供单测直接调用验证无符号差值安全）。</summary>
+    public TrafficSample? SampleOnce()
+    {
+        if (Interlocked.Exchange(ref _polling, 1) != 0) return null;
         try
         {
             ulong up = _aio.GetUploadedBytes();
             ulong down = _aio.GetDownloadedBytes();
             double now = _clock.Elapsed.TotalSeconds;
-            double dt = now - _lastTime;
-            if (dt <= 0) return;
 
-            var sample = new TrafficSample(
-                (up - _lastUp) / dt,
-                (down - _lastDown) / dt,
-                up, down);
-            _lastUp = up; _lastDown = down; _lastTime = now;
+            TrafficSample sample;
+            lock (_gate)
+            {
+                double dt = now - _lastTime;
+                if (!_hasBaseline || dt <= 0)
+                {
+                    _lastUp = up;
+                    _lastDown = down;
+                    _lastTime = now;
+                    _hasBaseline = true;
+                    sample = new TrafficSample(0, 0, up, down);
+                }
+                else
+                {
+                    // 代理重启会清零原生计数器（up < _lastUp），防止 ulong 无符号下溢
+                    ulong deltaUp = up >= _lastUp ? up - _lastUp : up;
+                    ulong deltaDown = down >= _lastDown ? down - _lastDown : down;
+                    sample = new TrafficSample(deltaUp / dt, deltaDown / dt, up, down);
+                    _lastUp = up;
+                    _lastDown = down;
+                    _lastTime = now;
+                }
+            }
             Sampled?.Invoke(sample);
+            return sample;
         }
         catch
         {
             // DLL 已卸载等情况，静默
+            return null;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _polling, 0);
         }
     }
+
+    private void Poll() => SampleOnce();
 
     public static string FormatBytes(double bytes)
     {
