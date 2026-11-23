@@ -87,6 +87,20 @@ public static class GoogleApiClientFactory
             ? GetDirect()
             : GetProxied(proxyHost, proxyPort, username, password);
 
+    /// <summary>应用退出时取消在途 HTTP 请求并释放连接池资源。</summary>
+    public static void Shutdown()
+    {
+        HttpClient? d, p;
+        lock (Gate)
+        {
+            d = _direct; _direct = null;
+            p = _proxied; _proxied = null;
+            _proxiedKey = null;
+        }
+        try { d?.CancelPendingRequests(); d?.Dispose(); } catch { }
+        try { p?.CancelPendingRequests(); p?.Dispose(); } catch { }
+    }
+
     private static HttpClient Build(IWebProxy? proxy, int timeoutSeconds)
     {
         var handler = new SocketsHttpHandler

@@ -99,7 +99,14 @@ public partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     public void OpenDataFolder()
     {
-        try { System.Diagnostics.Process.Start("explorer.exe", DataDirectory); }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = DataDirectory,
+                UseShellExecute = true,
+            });
+        }
         catch (Exception ex) { Toast?.Invoke(ex.Message); }
     }
 

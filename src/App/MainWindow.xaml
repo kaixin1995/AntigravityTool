@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:AntigravityManager.App.Views"
         Title="Antigravity Account Manager"
+        Icon="pack://application:,,,/AntigravityManager;component/app.ico"
         Height="820" Width="1260"
         MinHeight="680" MinWidth="1040"
         WindowStartupLocation="CenterScreen"
@@ -42,10 +43,12 @@
                             MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="36" Height="36" CornerRadius="10"
-                                    Background="{DynamicResource Brush.PrimaryGradient}">
-                                <Path Data="M12,2 L19.5,20 L16.2,20 L14.4,15.5 L9.6,15.5 L7.8,20 L4.5,20 Z M10.6,12.8 L13.4,12.8 L12,9.2 Z"
-                                      Fill="#FFFFFF" Width="19" Height="19" Stretch="Uniform"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    Background="{DynamicResource Brush.Base3}"
+                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                    Padding="4">
+                                <Image Source="pack://application:,,,/AntigravityManager;component/app.ico"
+                                       RenderOptions.BitmapScalingMode="HighQuality"
+                                       Stretch="Uniform"/>
                             </Border>
                             <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Text="Antigravity" FontSize="15.5" FontWeight="Bold"

@@ -16,6 +16,7 @@ public sealed class TrafficStatsService : IDisposable
     private double _lastTime;
     private bool _hasBaseline;
     private int _polling;
+    private int _disposed;
 
     public event Action<TrafficSample>? Sampled;
 
@@ -29,6 +30,7 @@ public sealed class TrafficStatsService : IDisposable
 
     public void Start()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         lock (_gate)
         {
             _lastUp = 0;
@@ -36,12 +38,12 @@ public sealed class TrafficStatsService : IDisposable
             _lastTime = _clock.Elapsed.TotalSeconds;
             _hasBaseline = false;
         }
-        _timer.Start();
+        try { _timer.Start(); } catch (ObjectDisposedException) { }
     }
 
     public void Stop()
     {
-        _timer.Stop();
+        try { _timer.Stop(); } catch (ObjectDisposedException) { }
         ulong totalUp, totalDown;
         lock (_gate)
         {
@@ -49,12 +51,16 @@ public sealed class TrafficStatsService : IDisposable
             totalDown = _lastDown;
             _hasBaseline = false;
         }
-        Sampled?.Invoke(new TrafficSample(0, 0, totalUp, totalDown));
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { Sampled?.Invoke(new TrafficSample(0, 0, totalUp, totalDown)); } catch { }
+        }
     }
 
     /// <summary>执行单次采样（同时供单测直接调用验证无符号差值安全）。</summary>
     public TrafficSample? SampleOnce()
     {
+        if (Volatile.Read(ref _disposed) != 0) return null;
         if (Interlocked.Exchange(ref _polling, 1) != 0) return null;
         try
         {
@@ -85,7 +91,8 @@ public sealed class TrafficStatsService : IDisposable
                     _lastTime = now;
                 }
             }
-            Sampled?.Invoke(sample);
+            if (Volatile.Read(ref _disposed) == 0)
+                Sampled?.Invoke(sample);
             return sample;
         }
         catch
@@ -121,7 +128,9 @@ public sealed class TrafficStatsService : IDisposable
 
     public void Dispose()
     {
-        _timer.Stop();
-        _timer.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Sampled = null;
+        try { _timer.Stop(); } catch { }
+        try { _timer.Dispose(); } catch { }
     }
 }

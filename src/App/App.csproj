@@ -19,6 +19,8 @@
     <AssemblyName>AntigravityManager</AssemblyName>
     <RootNamespace>AntigravityManager.App</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <Version>1.0.0.1</Version>
     <AssemblyVersion>1.0.0.1</AssemblyVersion>
     <FileVersion>1.0.0.1</FileVersion>

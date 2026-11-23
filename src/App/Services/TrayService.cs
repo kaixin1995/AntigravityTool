@@ -4,14 +4,20 @@ using WinForms = System.Windows.Forms;
 
 namespace AntigravityManager.App.Services;
 
-/// <summary>系统托盘（WinForms NotifyIcon）：显示/快速启停代理/按账号 ID 快速切号/退出。</summary>
+/// <summary>
+/// 系统托盘（WinForms NotifyIcon）：
+/// 使用嵌入资源 app.ico（多尺寸官方图标），退出时完整释放 NotifyIcon / ContextMenuStrip / GDI Icon 句柄，绝不留残留。
+/// </summary>
 public sealed class TrayService : IDisposable
 {
     private readonly WinForms.NotifyIcon _icon;
+    private readonly WinForms.ContextMenuStrip _menu;
+    private readonly System.Drawing.Icon? _ownedIcon;
     private readonly Window _mainWindow;
     private readonly Func<string, Task> _quickSwitchById;
     private readonly WinForms.ToolStripMenuItem _accountsMenu;
     private readonly WinForms.ToolStripMenuItem _proxyItem;
+    private int _disposed;
 
     public event Action? ExitRequested;
 
@@ -23,65 +29,86 @@ public sealed class TrayService : IDisposable
         _mainWindow = mainWindow;
         _quickSwitchById = quickSwitchById;
 
+        _ownedIcon = LoadTrayIcon();
         _icon = new WinForms.NotifyIcon
         {
             Text = "Antigravity Account Manager",
-            Icon = TryExtractIcon() ?? System.Drawing.SystemIcons.Application,
+            Icon = _ownedIcon ?? System.Drawing.SystemIcons.Application,
             Visible = true,
         };
         _icon.DoubleClick += (_, _) => ShowMain();
 
-        var menu = new WinForms.ContextMenuStrip();
-        menu.Items.Add("显示主窗口", null, (_, _) => ShowMain());
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        var proxyItem = new WinForms.ToolStripMenuItem("启动进程代理");
-        proxyItem.Click += (_, _) =>
+        _menu = new WinForms.ContextMenuStrip();
+        _menu.Items.Add("显示主窗口", null, (_, _) => ShowMain());
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        _proxyItem = new WinForms.ToolStripMenuItem("启动进程代理");
+        _proxyItem.Click += (_, _) =>
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             try { toggleProxy(); }
             catch (Exception ex) { AppLog.Error($"托盘切换代理异常：{ex.Message}", ex); }
         };
-        menu.Items.Add(proxyItem);
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        var accountsMenu = new WinForms.ToolStripMenuItem("快速切号（agy CLI）");
-        accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
-        menu.Items.Add(accountsMenu);
-        menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add("退出", null, (_, _) => ExitRequested?.Invoke());
+        _menu.Items.Add(_proxyItem);
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
 
-        _icon.ContextMenuStrip = menu;
-        _accountsMenu = accountsMenu;
-        _proxyItem = proxyItem;
+        _accountsMenu = new WinForms.ToolStripMenuItem("快速切号（agy CLI）");
+        _accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
+        _menu.Items.Add(_accountsMenu);
+        _menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        _menu.Items.Add("退出", null, (_, _) =>
+        {
+            // 先让菜单闭合再通过 Dispatcher 异步触发退出，避免在 Click 回调内直接 Dispose 菜单引发假死
+            try { _menu.Close(); } catch { }
+            _mainWindow.Dispatcher.BeginInvoke(() => ExitRequested?.Invoke());
+        });
+
+        _icon.ContextMenuStrip = _menu;
     }
 
     public void RefreshAccounts(IReadOnlyList<(string Id, string Email, string Label)> accounts)
     {
-        _accountsMenu.DropDownItems.Clear();
-        int idx = 1;
-        foreach (var (id, email, label) in accounts.Take(9))
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try
         {
-            var capturedId = id;
-            var text = $"{idx}. {label} ({email})";
-            _accountsMenu.DropDownItems.Add(text, null, async (_, _) =>
+            _accountsMenu.DropDownItems.Clear();
+            int idx = 1;
+            foreach (var (id, email, label) in accounts.Take(9))
             {
-                try { await _quickSwitchById(capturedId); }
-                catch (Exception ex) { AppLog.Error($"托盘快速切号异常：{ex.Message}", ex); }
-            });
-            idx++;
+                var capturedId = id;
+                var text = $"{idx}. {label} ({email})";
+                _accountsMenu.DropDownItems.Add(text, null, async (_, _) =>
+                {
+                    if (Volatile.Read(ref _disposed) != 0) return;
+                    try { await _quickSwitchById(capturedId); }
+                    catch (Exception ex) { AppLog.Error($"托盘快速切号异常：{ex.Message}", ex); }
+                });
+                idx++;
+            }
+            if (idx == 1)
+                _accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
         }
-        if (idx == 1)
-            _accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
+        catch (ObjectDisposedException) { /* 退出竞态忽略 */ }
     }
 
     public void UpdateProxyText(bool running)
     {
-        _proxyItem.Text = running ? "停止进程代理" : "启动进程代理";
-        _icon.Text = running ? "Antigravity Manager · 代理运行中" : "Antigravity Manager";
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            _proxyItem.Text = running ? "停止进程代理" : "启动进程代理";
+            _icon.Text = running ? "Antigravity Manager · 代理运行中" : "Antigravity Manager";
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private void ShowMain()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         _mainWindow.Dispatcher.BeginInvoke(() =>
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             _mainWindow.Show();
             if (_mainWindow.WindowState == WindowState.Minimized)
                 _mainWindow.WindowState = WindowState.Normal;
@@ -89,24 +116,47 @@ public sealed class TrayService : IDisposable
         });
     }
 
-    private static System.Drawing.Icon? TryExtractIcon()
+    /// <summary>
+    /// 优先直接从嵌入的 WPF 资源 pack://application:,,,/AntigravityManager;component/app.ico 加载 32x32 清晰托盘图标，
+    /// 单文件发布下 100% 稳定，回退到 ExtractAssociatedIcon。
+    /// </summary>
+    private static System.Drawing.Icon? LoadTrayIcon()
     {
+        try
+        {
+            var uri = new Uri("pack://application:,,,/AntigravityManager;component/app.ico", UriKind.Absolute);
+            var res = Application.GetResourceStream(uri);
+            if (res?.Stream is not null)
+            {
+                using var stream = res.Stream;
+                return new System.Drawing.Icon(stream, new System.Drawing.Size(32, 32));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"从资源流加载托盘图标失败，尝试回退：{ex.Message}");
+        }
+
         try
         {
             var exe = Environment.ProcessPath;
             if (!string.IsNullOrEmpty(exe) && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 return System.Drawing.Icon.ExtractAssociatedIcon(exe);
-            return null;
         }
-        catch
-        {
-            return null;
-        }
+        catch { /* ignore */ }
+
+        return null;
     }
 
     public void Dispose()
     {
-        _icon.Visible = false;
-        _icon.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        ExitRequested = null;
+        try { _icon.Visible = false; } catch { }
+        try { _icon.ContextMenuStrip = null; } catch { }
+        try { _menu.Close(); } catch { }
+        try { _menu.Dispose(); } catch { }
+        try { _icon.Dispose(); } catch { }
+        try { _ownedIcon?.Dispose(); } catch { }
     }
 }

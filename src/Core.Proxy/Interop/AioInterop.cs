@@ -77,17 +77,26 @@ public sealed partial class AioInterop : IAioInterop
     {
         if (Interlocked.Exchange(ref _resolverRegistered, 1) != 0) return;
 
-        var binDir = AppPaths.NativeBinDirectory;
+        // 兼容常规发布与单文件自解压：将所有候选 bin 目录加入 PATH
+        var candidateDirs = new[]
+        {
+            AppPaths.NativeBinDirectory,
+            Path.Combine(AppPaths.ExecutableDirectory, "bin"),
+            Path.Combine(AppContext.BaseDirectory, "bin"),
+        }
+        .Where(d => !string.IsNullOrWhiteSpace(d))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
         try
         {
-            if (Directory.Exists(binDir))
+            var currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (var dir in candidateDirs)
             {
-                var currentPath = Environment.GetEnvironmentVariable("PATH") ?? "";
-                if (!currentPath.Contains(binDir, StringComparison.OrdinalIgnoreCase))
-                {
-                    Environment.SetEnvironmentVariable("PATH", $"{binDir};{currentPath}");
-                }
+                if (Directory.Exists(dir) && !currentPath.Contains(dir, StringComparison.OrdinalIgnoreCase))
+                    currentPath = $"{dir};{currentPath}";
             }
+            Environment.SetEnvironmentVariable("PATH", currentPath);
         }
         catch (Exception ex)
         {
@@ -99,12 +108,9 @@ public sealed partial class AioInterop : IAioInterop
             if (!string.Equals(libraryName, Lib, StringComparison.OrdinalIgnoreCase))
                 return IntPtr.Zero;
 
-            // 先确保同目录的 nfapi.dll 已加载，再加载 bin\Redirector.bin
             var nfApi = AppPaths.NfApiDllPath;
             if (File.Exists(nfApi))
-            {
                 NativeLibrary.TryLoad(nfApi, out _);
-            }
 
             var redirector = AppPaths.RedirectorDllPath;
             if (File.Exists(redirector) && NativeLibrary.TryLoad(redirector, out var handle))

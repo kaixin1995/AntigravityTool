@@ -81,6 +81,29 @@ public static class AppServices
             : new OAuthService();
     }
 
+    /// <summary>退出前统一释放代理、统计定时器与 HTTP 连接池（带超时保护，绝不卡死退出）。</summary>
+    public static void ShutdownAll(int proxyStopTimeoutMs = 3000)
+    {
+        try { TrafficStats?.Dispose(); } catch { }
+
+        if (Proxy is not null && Proxy.State != ProxyState.Stopped)
+        {
+            try
+            {
+                var stopTask = Task.Run(() =>
+                {
+                    try { Proxy.Stop(); }
+                    catch (Exception ex) { AppLog.Warn($"退出停止代理异常：{ex.Message}"); }
+                });
+                if (!stopTask.Wait(proxyStopTimeoutMs))
+                    AppLog.Warn($"停止进程代理超过 {proxyStopTimeoutMs}ms，继续退出流程");
+            }
+            catch { /* ignore */ }
+        }
+
+        try { GoogleApiClientFactory.Shutdown(); } catch { }
+    }
+
     private static QuotaRefresher BuildRefresher()
     {
         var up = Config.Proxy.Upstream;

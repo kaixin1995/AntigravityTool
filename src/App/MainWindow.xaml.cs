@@ -22,8 +22,10 @@ public partial class MainWindow : Window
 
     private TrayService? _tray;
     private System.Timers.Timer? _autoRefreshTimer;
+    private CancellationTokenSource _lifetimeCts = new();
     private bool _runtimeInitialized;
     private bool _reallyExit;
+    private bool _preparedForExit;
 
     public MainWindow()
     {
@@ -56,7 +58,6 @@ public partial class MainWindow : Window
 
         Loaded += (_, _) => InitializeRuntime();
         Closing += OnClosing;
-        Closed += OnClosed;
 
         _vm.PropertyChanged += (_, ev) =>
         {
@@ -100,11 +101,14 @@ public partial class MainWindow : Window
             });
         _tray.ExitRequested += () =>
         {
-            Dispatcher.BeginInvoke(() =>
+            if (Application.Current is App app)
+                app.BeginCleanExit();
+            else
             {
-                _reallyExit = true;
-                Close();
-            });
+                PrepareForExit();
+                ForceCloseForExit();
+                Application.Current?.Shutdown(0);
+            }
         };
         _tray.UpdateProxyText(AppServices.Proxy.State == ProxyState.Started);
 
@@ -142,15 +146,19 @@ public partial class MainWindow : Window
         var cfg = AppServices.Config.AutoRefresh;
         if (!cfg.Enabled) return;
 
+        var ct = _lifetimeCts.Token;
         _autoRefreshTimer = new System.Timers.Timer(TimeSpan.FromMinutes(Math.Max(1, cfg.IntervalMinutes)));
         _autoRefreshTimer.AutoReset = true;
         _autoRefreshTimer.Elapsed += (_, _) =>
         {
+            if (ct.IsCancellationRequested || _preparedForExit) return;
             _ = Dispatcher.InvokeAsync(async () =>
             {
+                if (ct.IsCancellationRequested || _preparedForExit) return;
                 try
                 {
                     await _vm.Accounts.RefreshAllSilentlyAsync();
+                    if (ct.IsCancellationRequested || _preparedForExit) return;
                     await _vm.Dashboard.RefreshAsync();
                     RefreshTrayAccounts();
                 }
@@ -165,7 +173,7 @@ public partial class MainWindow : Window
 
     private void RefreshTrayAccounts()
     {
-        if (_tray is null || AppServices.AccountStore is null) return;
+        if (_preparedForExit || _tray is null || AppServices.AccountStore is null) return;
         try
         {
             var accounts = AppServices.AccountStore.ListAll()
@@ -180,7 +188,49 @@ public partial class MainWindow : Window
     }
 
     private void OnProxyStateChanged(ProxyState s)
-        => Dispatcher.BeginInvoke(() => _tray?.UpdateProxyText(s == ProxyState.Started));
+    {
+        if (_preparedForExit) return;
+        Dispatcher.BeginInvoke(() => _tray?.UpdateProxyText(s == ProxyState.Started));
+    }
+
+    /// <summary>在 UI 线程立即执行的快速清理（零阻塞）：隐藏窗口、释放托盘与全部定时器并解绑事件。</summary>
+    public void PrepareForExit()
+    {
+        if (_preparedForExit) return;
+        _preparedForExit = true;
+        _reallyExit = true;
+
+        try { _lifetimeCts.Cancel(); } catch { }
+        try { _lifetimeCts.Dispose(); } catch { }
+
+        if (AppServices.Proxy is not null) AppServices.Proxy.StateChanged -= OnProxyStateChanged;
+        if (AppServices.AccountStore is not null) AppServices.AccountStore.Changed -= OnAccountsChanged;
+        AppServices.ConfigSaved -= OnConfigSaved;
+
+        try { _toastTimer.Stop(); } catch { }
+        if (_autoRefreshTimer is not null)
+        {
+            try { _autoRefreshTimer.Stop(); } catch { }
+            try { _autoRefreshTimer.Dispose(); } catch { }
+            _autoRefreshTimer = null;
+        }
+
+        try { _tray?.Dispose(); } catch { }
+        _tray = null;
+
+        try { Hide(); } catch { }
+    }
+
+    /// <summary>资源释放完成后关闭主窗口（若窗口未曾 Show 过则直接跳过，绝不抛异常）。</summary>
+    public void ForceCloseForExit()
+    {
+        _reallyExit = true;
+        try
+        {
+            if (IsLoaded) Close();
+        }
+        catch { /* ignore */ }
+    }
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
@@ -190,33 +240,15 @@ public partial class MainWindow : Window
             Hide();
             return;
         }
-
-        if (AppServices.Proxy is not null) AppServices.Proxy.StateChanged -= OnProxyStateChanged;
-        if (AppServices.AccountStore is not null) AppServices.AccountStore.Changed -= OnAccountsChanged;
-        AppServices.ConfigSaved -= OnConfigSaved;
-
-        _autoRefreshTimer?.Stop();
-        _autoRefreshTimer?.Dispose();
-        _autoRefreshTimer = null;
-        try { AppServices.Proxy?.Stop(); } catch { }
-        try { AppServices.TrafficStats?.Stop(); } catch { }
-        _tray?.Dispose();
-        _tray = null;
-    }
-
-    private void OnClosed(object? sender, EventArgs e)
-    {
-        // ShutdownMode="OnExplicitShutdown" 下必须显式退出进程，防止僵尸进程锁死单实例互斥体
-        if (_reallyExit)
-        {
-            Application.Current?.Shutdown(0);
-        }
+        PrepareForExit();
     }
 
     private void ShowToast(string message)
     {
+        if (_preparedForExit) return;
         Dispatcher.BeginInvoke(() =>
         {
+            if (_preparedForExit) return;
             ToastText.Text = message;
             ToastBorder.Visibility = Visibility.Visible;
             _toastTimer.Stop();
@@ -240,6 +272,9 @@ public partial class MainWindow : Window
             OnMaximizeClick(sender, e);
             return;
         }
-        try { DragMove(); } catch { /* ignore */ }
+        if (e.ButtonState == MouseButtonState.Pressed)
+        {
+            try { DragMove(); } catch { /* ignore */ }
+        }
     }
 }

@@ -23,19 +23,51 @@ public static class AppPaths
         }
     }
 
-    public static string AppBaseDirectory
+    /// <summary>实际可执行文件（.exe）所在目录——单文件发布时始终指向真实 .exe 目录而非 %TEMP% 解压目录。</summary>
+    public static string ExecutableDirectory
     {
         get
         {
-            var baseDir = AppContext.BaseDirectory;
-            if (!string.IsNullOrEmpty(baseDir))
-                return baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var exe = Environment.ProcessPath;
-            return string.IsNullOrEmpty(exe) ? Environment.CurrentDirectory : Path.GetDirectoryName(exe)!;
+            if (!string.IsNullOrEmpty(exe))
+            {
+                var dir = Path.GetDirectoryName(exe);
+                if (!string.IsNullOrEmpty(dir)) return dir;
+            }
+            var baseDir = AppContext.BaseDirectory;
+            return string.IsNullOrEmpty(baseDir)
+                ? Environment.CurrentDirectory
+                : baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
     }
 
-    public static string NativeBinDirectory => Path.Combine(AppBaseDirectory, "bin");
+    /// <summary>应用基目录（用于 portable.flag、便携数据与自身绕过规则）。</summary>
+    public static string AppBaseDirectory => ExecutableDirectory;
+
+    /// <summary>
+    /// 原生二进制目录（兼容常规发布与单文件自解压发布）：
+    /// 依次探测 &lt;ExeDir&gt;\bin、&lt;AppContext.BaseDirectory&gt;\bin、&lt;ExeDir&gt;。
+    /// </summary>
+    public static string NativeBinDirectory
+    {
+        get
+        {
+            var exeBin = Path.Combine(ExecutableDirectory, "bin");
+            if (File.Exists(Path.Combine(exeBin, "Redirector.bin"))) return exeBin;
+
+            var extractBase = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!string.IsNullOrEmpty(extractBase))
+            {
+                var extractBin = Path.Combine(extractBase, "bin");
+                if (File.Exists(Path.Combine(extractBin, "Redirector.bin"))) return extractBin;
+            }
+
+            if (File.Exists(Path.Combine(ExecutableDirectory, "Redirector.bin")))
+                return ExecutableDirectory;
+
+            return exeBin;
+        }
+    }
     public static string LogsDirectory => Path.Combine(DataDirectory, "logs");
     public static string AccountsDirectory => Path.Combine(DataDirectory, "accounts");
     public static string AccountsIndexPath => Path.Combine(DataDirectory, "accounts.json");

@@ -42,7 +42,7 @@ public class ProxyController : IDisposable
     private void SetState(ProxyState s)
     {
         lock (_gate) _state = s;
-        StateChanged?.Invoke(s);
+        try { StateChanged?.Invoke(s); } catch { /* 避免 UI 关闭阶段订阅方异常中断释放流程 */ }
     }
 
     /// <summary>启动拦截。失败抛异常并回滚到 Stopped。</summary>
