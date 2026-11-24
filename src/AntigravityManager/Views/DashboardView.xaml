@@ -7,6 +7,111 @@
         <views:InverseBoolConverter x:Key="InverseBoolConverter"/>
         <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
         <views:StringEqualsConverter x:Key="StrEq"/>
+
+        <!-- 客户端卡片 5H + 周配额 2x2 迷你进度条矩阵模板 -->
+        <DataTemplate x:Key="ClientQuotaMiniMatrixTemplate">
+            <StackPanel Margin="0,8,0,0">
+                <!-- 第 1 行：5H 窗口双列进度条（带重置倒计时） -->
+                <Grid Margin="0,0,0,7" Visibility="{Binding HasFiveHourBuckets, Converter={StaticResource BoolToVis}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" ToolTip="{Binding Gemini5hTip}">
+                        <Grid Margin="0,0,0,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Gemini 5H" FontSize="10.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.ContentSub}"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBlock Text="{Binding Gemini5hCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"
+                                           Visibility="{Binding Gemini5hCountdown, Converter={StaticResource StrToVis}}"/>
+                                <TextBlock Text="{Binding Gemini5hDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{Binding Gemini5hBarColor}"/>
+                            </StackPanel>
+                        </Grid>
+                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                     Value="{Binding Gemini5hBar, Mode=OneWay}"
+                                     Foreground="{Binding Gemini5hBarColor}"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" ToolTip="{Binding Claude5hTip}">
+                        <Grid Margin="0,0,0,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Claude 5H" FontSize="10.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.ContentSub}"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBlock Text="{Binding Claude5hCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"
+                                           Visibility="{Binding Claude5hCountdown, Converter={StaticResource StrToVis}}"/>
+                                <TextBlock Text="{Binding Claude5hDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{Binding Claude5hBarColor}"/>
+                            </StackPanel>
+                        </Grid>
+                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                     Value="{Binding Claude5hBar, Mode=OneWay}"
+                                     Foreground="{Binding Claude5hBarColor}"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 第 2 行：周配额双列进度条 -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" ToolTip="{Binding GeminiWeeklyTip}">
+                        <Grid Margin="0,0,0,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Gemini 周" FontSize="10.5"
+                                       Foreground="{DynamicResource Brush.ContentMuted}"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBlock Text="{Binding GeminiWeeklyCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"
+                                           Visibility="{Binding GeminiWeeklyCountdown, Converter={StaticResource StrToVis}}"/>
+                                <TextBlock Text="{Binding GeminiWeeklyDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="SemiBold"
+                                           Foreground="{Binding GeminiWeeklyBarColor}"/>
+                            </StackPanel>
+                        </Grid>
+                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                     Value="{Binding GeminiWeeklyBar, Mode=OneWay}"
+                                     Foreground="{Binding GeminiWeeklyBarColor}"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" ToolTip="{Binding ClaudeWeeklyTip}">
+                        <Grid Margin="0,0,0,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Claude 周" FontSize="10.5"
+                                       Foreground="{DynamicResource Brush.ContentMuted}"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBlock Text="{Binding ClaudeWeeklyCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"
+                                           Visibility="{Binding ClaudeWeeklyCountdown, Converter={StaticResource StrToVis}}"/>
+                                <TextBlock Text="{Binding ClaudeWeeklyDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="SemiBold"
+                                           Foreground="{Binding ClaudeWeeklyBarColor}"/>
+                            </StackPanel>
+                        </Grid>
+                        <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                     Value="{Binding ClaudeWeeklyBar, Mode=OneWay}"
+                                     Foreground="{Binding ClaudeWeeklyBarColor}"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </DataTemplate>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="30,10,30,30" MaxWidth="1100">
@@ -134,17 +239,23 @@
                                     <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
                                 </TextBlock>
                             </Border>
-                            <Border Style="{DynamicResource BadgeWarning}">
+                            <Border Style="{DynamicResource BadgeWarning}" Margin="0,0,6,0">
                                 <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}">
                                     <Run Text="异常 "/>
                                     <Run Text="{Binding AbnormalCount, Mode=OneWay}"/>
+                                </TextBlock>
+                            </Border>
+                            <Border CornerRadius="6" Padding="7,2" Background="#22a855f7" BorderBrush="#4da855f7" BorderThickness="1">
+                                <TextBlock Style="{DynamicResource BadgeText}" Foreground="#a855f7">
+                                    <Run Text="✦ 新模型 "/>
+                                    <Run Text="{Binding NextGenCount, Mode=OneWay}"/>
                                 </TextBlock>
                             </Border>
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <!-- Gemini 算力池 -->
+                <!-- Gemini 算力池（双进度条：5H 窗口实时进度 + 加权周配额进度） -->
                 <Border Grid.Column="2" Style="{DynamicResource Card}">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -165,29 +276,44 @@
                                       Data="M12,2 L14.8,9.2 L22,12 L14.8,14.8 L12,22 L9.2,14.8 L2,12 L9.2,9.2 Z"/>
                             </Border>
                         </Grid>
-                        <StackPanel Grid.Row="1" Margin="0,12,0,10" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding GeminiPool.WeeklyText}" FontSize="30" FontWeight="Bold"
-                                       Style="{DynamicResource TextBase}" Margin="0,0,0,8"/>
-                            <ProgressBar Style="{DynamicResource QuotaProgressBar}"
+
+                        <!-- 5H 窗口进度条（主高亮） -->
+                        <StackPanel Grid.Row="1" Margin="0,10,0,8" VerticalAlignment="Center">
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="5H 窗口均值" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Bottom"/>
+                                <TextBlock Grid.Column="1" Text="{Binding GeminiPool.FiveHourText}" FontSize="20" FontWeight="Bold"
+                                           FontFamily="{StaticResource Font.Mono}" Style="{DynamicResource TextBase}"/>
+                            </Grid>
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="6"
+                                         Foreground="{Binding GeminiPool.FiveHourBarColor}"
+                                         Value="{Binding GeminiPool.FiveHourPct, Mode=OneWay}"/>
+                        </StackPanel>
+
+                        <!-- 加权周配额进度条 -->
+                        <StackPanel Grid.Row="2" VerticalAlignment="Center">
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="加权周配额均值" FontSize="11.5"
+                                           Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="{Binding GeminiPool.WeeklyText}" FontSize="13.5" FontWeight="Bold"
+                                           FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Info}"/>
+                            </Grid>
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="5"
                                          Foreground="{DynamicResource Brush.Info}"
                                          Value="{Binding GeminiPool.WeeklyPct, Mode=OneWay}"/>
                         </StackPanel>
-                        <Grid Grid.Row="2" VerticalAlignment="Center">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="加权周配额均值" Style="{DynamicResource TextMuted}"/>
-                            <TextBlock Grid.Column="1" Style="{DynamicResource TextMuted}">
-                                <Run Text="5h 窗口 "/>
-                                <Run Text="{Binding GeminiPool.FiveHourText, Mode=OneWay}" FontWeight="SemiBold"
-                                     Foreground="{DynamicResource Brush.ContentSub}"/>
-                            </TextBlock>
-                        </Grid>
                     </Grid>
                 </Border>
 
-                <!-- Claude & GPT 算力池 -->
+                <!-- Claude & GPT 算力池（双进度条：5H 窗口实时进度 + 加权周配额进度） -->
                 <Border Grid.Column="4" Style="{DynamicResource Card}">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -208,25 +334,40 @@
                                       Data="M13,2 L3,14 H12 L11,22 L21,10 H12 Z"/>
                             </Border>
                         </Grid>
-                        <StackPanel Grid.Row="1" Margin="0,12,0,10" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding ClaudePool.WeeklyText}" FontSize="30" FontWeight="Bold"
-                                       Style="{DynamicResource TextBase}" Margin="0,0,0,8"/>
-                            <ProgressBar Style="{DynamicResource QuotaProgressBar}"
+
+                        <!-- 5H 窗口进度条（主高亮） -->
+                        <StackPanel Grid.Row="1" Margin="0,10,0,8" VerticalAlignment="Center">
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="5H 窗口均值" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Bottom"/>
+                                <TextBlock Grid.Column="1" Text="{Binding ClaudePool.FiveHourText}" FontSize="20" FontWeight="Bold"
+                                           FontFamily="{StaticResource Font.Mono}" Style="{DynamicResource TextBase}"/>
+                            </Grid>
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="6"
+                                         Foreground="{Binding ClaudePool.FiveHourBarColor}"
+                                         Value="{Binding ClaudePool.FiveHourPct, Mode=OneWay}"/>
+                        </StackPanel>
+
+                        <!-- 加权周配额进度条 -->
+                        <StackPanel Grid.Row="2" VerticalAlignment="Center">
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="加权周配额均值" FontSize="11.5"
+                                           Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="{Binding ClaudePool.WeeklyText}" FontSize="13.5" FontWeight="Bold"
+                                           FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Primary}"/>
+                            </Grid>
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="5"
                                          Foreground="{DynamicResource Brush.Primary}"
                                          Value="{Binding ClaudePool.WeeklyPct, Mode=OneWay}"/>
                         </StackPanel>
-                        <Grid Grid.Row="2" VerticalAlignment="Center">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="加权周配额均值" Style="{DynamicResource TextMuted}"/>
-                            <TextBlock Grid.Column="1" Style="{DynamicResource TextMuted}">
-                                <Run Text="5h 窗口 "/>
-                                <Run Text="{Binding ClaudePool.FiveHourText, Mode=OneWay}" FontWeight="SemiBold"
-                                     Foreground="{DynamicResource Brush.ContentSub}"/>
-                            </TextBlock>
-                        </Grid>
                     </Grid>
                 </Border>
             </Grid>
@@ -263,11 +404,14 @@
                                 </Border>
                             </Grid>
 
-                            <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,0,0,16">
-                                <TextBlock Text="{Binding BestAccountText}" FontSize="22" FontWeight="Bold"
+                            <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,0,0,12">
+                                <TextBlock Text="{Binding BestAccountText}" FontSize="20" FontWeight="Bold"
                                            Style="{DynamicResource TextBase}" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{Binding BestAccountSubtitle}" Style="{DynamicResource TextMuted}"
-                                           Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/>
+                                           Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                <ContentControl Content="{Binding BestAccountRow}"
+                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
+                                                Visibility="{Binding HasBestAccount, Converter={StaticResource BoolToVis}}"/>
                             </StackPanel>
 
                             <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center">
@@ -500,10 +644,9 @@
                                         </Style>
                                     </TextBlock.Style>
                                 </TextBlock>
-                                <TextBlock Grid.Row="2" Text="{Binding ClassicQuotaText}" Style="{DynamicResource TextMuted}"
-                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding ClassicQuotaText, Converter={StaticResource StrToVis}}"/>
+                                <ContentControl Grid.Row="2" Content="{Binding ClassicAccountRow}"
+                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
+                                                Visibility="{Binding ClassicActive, Converter={StaticResource BoolToVis}}"/>
                             </Grid>
                         </Border>
 
@@ -559,10 +702,9 @@
                                         </Style>
                                     </TextBlock.Style>
                                 </TextBlock>
-                                <TextBlock Grid.Row="2" Text="{Binding IdeQuotaText}" Style="{DynamicResource TextMuted}"
-                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding IdeQuotaText, Converter={StaticResource StrToVis}}"/>
+                                <ContentControl Grid.Row="2" Content="{Binding IdeAccountRow}"
+                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
+                                                Visibility="{Binding IdeActive, Converter={StaticResource BoolToVis}}"/>
                             </Grid>
                         </Border>
 
@@ -618,10 +760,9 @@
                                         </Style>
                                     </TextBlock.Style>
                                 </TextBlock>
-                                <TextBlock Grid.Row="2" Text="{Binding AgyQuotaText}" Style="{DynamicResource TextMuted}"
-                                           FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,4,0,0"
-                                           TextTrimming="CharacterEllipsis"
-                                           Visibility="{Binding AgyQuotaText, Converter={StaticResource StrToVis}}"/>
+                                <ContentControl Grid.Row="2" Content="{Binding AgyAccountRow}"
+                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
+                                                Visibility="{Binding AgyActive, Converter={StaticResource BoolToVis}}"/>
                             </Grid>
                         </Border>
                     </Grid>

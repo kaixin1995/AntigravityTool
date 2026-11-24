@@ -10,11 +10,23 @@ using Core.Proxy.Stats;
 
 namespace AntigravityManager.App.ViewModels;
 
-/// <summary>模型组池指标（含双向木桶约束，照搬 AM Dashboard.computeMetrics）。</summary>
+/// <summary>模型组池指标（含双向木桶约束，同时暴露 5H 窗口均值与加权周配额均值进度条）。</summary>
 public record PoolMetric(string Name, double WeeklyPct, double FiveHourPct, bool HasData)
 {
     public string WeeklyText => HasData ? $"{WeeklyPct:0}%" : "—";
     public string FiveHourText => HasData ? $"{FiveHourPct:0}%" : "—";
+    public string FiveHourBarColor => !HasData ? "#475569" : FiveHourPct switch
+    {
+        <= 15 => "#ef4444",
+        <= 49 => "#f59e0b",
+        _ => "#10b981",
+    };
+    public string WeeklyBarColor => !HasData ? "#475569" : WeeklyPct switch
+    {
+        <= 15 => "#ef4444",
+        <= 49 => "#f59e0b",
+        _ => "#10b981",
+    };
 }
 
 public partial class DashboardViewModel : ObservableObject, IDisposable
@@ -27,6 +39,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _totalCount;
     [ObservableProperty] private int _healthyCount;
     [ObservableProperty] private int _abnormalCount;
+    [ObservableProperty] private int _nextGenCount;
     [ObservableProperty] private PoolMetric _geminiPool = new("Gemini 算力池", 0, 0, false);
     [ObservableProperty] private PoolMetric _claudePool = new("Claude & GPT 算力池", 0, 0, false);
     [ObservableProperty] private string _bestAccountText = "暂无可用账号";
@@ -34,6 +47,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _bestAccountTier = "";
     [ObservableProperty] private bool _hasBestAccount;
     [ObservableProperty] private Account? _bestAccount;
+    [ObservableProperty] private AccountRowVm? _bestAccountRow;
 
     [ObservableProperty] private string _ideAccountText = "检测中…";
     [ObservableProperty] private string _agyAccountText = "检测中…";
@@ -47,6 +61,9 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private Account? _classicAccount;
     [ObservableProperty] private Account? _ideAccount;
     [ObservableProperty] private Account? _agyAccount;
+    [ObservableProperty] private AccountRowVm? _classicAccountRow;
+    [ObservableProperty] private AccountRowVm? _ideAccountRow;
+    [ObservableProperty] private AccountRowVm? _agyAccountRow;
     [ObservableProperty] private bool _hasCurrentAccount;
     [ObservableProperty] private string _currentAccountRefreshTooltip = "立即刷新当前登录客户端账号的最新配额";
 
@@ -166,14 +183,16 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         try
         {
             var accounts = await Task.Run(() => AppServices.AccountStore.ListAll());
+            var rowMap = accounts.ToDictionary(a => a.Id, a => new AccountRowVm(a));
             TotalCount = accounts.Count;
-            HealthyCount = accounts.Count(a => new AccountRowVm(a).StatusKind == "success");
+            HealthyCount = rowMap.Values.Count(r => r.StatusKind == "success");
             AbnormalCount = TotalCount - HealthyCount;
+            NextGenCount = rowMap.Values.Count(r => r.IsNextGenPlan);
 
             GeminiPool = ComputePool(accounts, isClaude: false);
             ClaudePool = ComputePool(accounts, isClaude: true);
 
-            // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 平均配额 + LRU）
+            // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 5H与周配额综合余量 + LRU）
             Account? best = null; double bestScore = double.MinValue;
             foreach (var a in accounts)
             {
@@ -181,15 +200,18 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                 var caps = AccountCapabilityExtractor.Analyze(a);
                 var effTier = caps.EffectiveTier;
                 double tierScore = effTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
-                double quota = AveragePoolPct(a);
-                // 同为 PRO/ULTRA 时，优先推荐已解锁新一代模型（Gemini 4 / Claude 5.5）且配额健康的账号
-                double modelGenBonus = (caps.HasNextGenModels && quota > 15) ? 400 : 0;
+                double weeklyQuota = AveragePoolPct(a);
+                double fiveHourQuota = AverageFiveHourPct(a, weeklyQuota);
+                double effectiveQuota = (fiveHourQuota * 0.6) + (weeklyQuota * 0.4);
+                // 同为 PRO/ULTRA 时，优先推荐已解锁新一代模型（Gemini 4 / Claude 5.5）且 5H 与周配额均健康的账号
+                double modelGenBonus = (caps.HasNextGenModels && fiveHourQuota > 15 && weeklyQuota > 15) ? 400 : 0;
                 double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
                 double lruHours = Math.Min(100, Math.Max(0, (Account.NowSec() - a.LastUsed) / 3600.0));
-                double score = tierScore + modelGenBonus + priorityBonus + quota + lruHours;
+                double score = tierScore + modelGenBonus + priorityBonus + effectiveQuota + lruHours;
                 if (score > bestScore) { bestScore = score; best = a; }
             }
             BestAccount = best;
+            BestAccountRow = best is not null && rowMap.TryGetValue(best.Id, out var bestRow) ? bestRow : null;
             HasBestAccount = best is not null;
             if (best is null)
             {
@@ -200,12 +222,14 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             else
             {
                 var bestCaps = AccountCapabilityExtractor.Analyze(best);
+                double wAvg = AveragePoolPct(best);
+                double fAvg = AverageFiveHourPct(best, wAvg);
                 BestAccountText = best.DisplayName;
                 BestAccountTier = string.IsNullOrEmpty(bestCaps.PlanGenerationLabel)
                     ? bestCaps.EffectiveTier
                     : $"{bestCaps.EffectiveTier} · {bestCaps.PlanGenerationLabel}";
                 var capTag = bestCaps.Badges.Count > 0 ? $"  ·  {string.Join(" / ", bestCaps.Badges.Select(b => b.Label))}" : "";
-                BestAccountSubtitle = $"{best.Email}  ·  周池均值 {AveragePoolPct(best):0}%{capTag}";
+                BestAccountSubtitle = $"{best.Email}  ·  5H 均值 {fAvg:0}% / 周池均值 {wAvg:0}%{capTag}";
             }
 
             // 客户端安装状态 + 当前账号配额快照（未安装端不误读共享凭据库）
@@ -217,6 +241,10 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             ClassicAccount = IsClassicInstalled && classic is not null && map.TryGetValue(classic, out var cAcc) ? cAcc : null;
             IdeAccount = IsIdeInstalled && ide is not null && map.TryGetValue(ide, out var iAcc) ? iAcc : null;
             AgyAccount = IsAgyInstalled && agy is not null && map.TryGetValue(agy, out var gAcc) ? gAcc : null;
+
+            ClassicAccountRow = ClassicAccount is not null && rowMap.TryGetValue(ClassicAccount.Id, out var cRow) ? cRow : null;
+            IdeAccountRow = IdeAccount is not null && rowMap.TryGetValue(IdeAccount.Id, out var iRow) ? iRow : null;
+            AgyAccountRow = AgyAccount is not null && rowMap.TryGetValue(AgyAccount.Id, out var gRow) ? gRow : null;
 
             ClassicActive = ClassicAccount is not null;
             IdeActive = IdeAccount is not null;
@@ -469,7 +497,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     {
         var row = new AccountRowVm(account);
         if (row.GeminiWeeklyPct < 0 && row.ClaudeWeeklyPct < 0) return "暂无配额数据";
-        return $"Gemini {row.GeminiWeeklyDisplay}/{row.Gemini5hDisplay}  ·  Claude {row.ClaudeWeeklyDisplay}/{row.Claude5hDisplay}";
+        return $"Gemini 5H {row.Gemini5hDisplay} / 周 {row.GeminiWeeklyDisplay}  ·  Claude 5H {row.Claude5hDisplay} / 周 {row.ClaudeWeeklyDisplay}";
     }
 
     [RelayCommand]
@@ -537,5 +565,20 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             if (weekly is not null) { sum += weekly.Percentage; n++; }
         }
         return n == 0 ? 0 : sum / n;
+    }
+
+    private static double AverageFiveHourPct(Account a, double fallbackWeekly)
+    {
+        double sum = 0; int n = 0;
+        foreach (var g in a.QuotaGroups)
+        {
+            var fiveH = g.Buckets.FirstOrDefault(b =>
+                b.Window.Contains("5h", StringComparison.OrdinalIgnoreCase)
+                || b.BucketId.Contains("5h", StringComparison.OrdinalIgnoreCase)
+                || b.Window.Contains("hour", StringComparison.OrdinalIgnoreCase)
+                || b.BucketId.Contains("hour", StringComparison.OrdinalIgnoreCase));
+            if (fiveH is not null) { sum += fiveH.Percentage; n++; }
+        }
+        return n == 0 ? fallbackWeekly : sum / n;
     }
 }
