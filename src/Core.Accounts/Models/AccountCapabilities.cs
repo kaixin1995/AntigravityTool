@@ -2,11 +2,12 @@ using System.Text.RegularExpressions;
 
 namespace Core.Accounts.Models;
 
-/// <summary>账号可拉取模型的能力徽章（如 ✦ Hydrogen、Claude 5.5、Claude 4.6、GPT-120B）。</summary>
+/// <summary>账号可拉取模型的能力徽章（如 ✦ Carbon、✦ Argon/Neon/H、Claude 5.5、Claude 4.6、GPT-120B、Gemini 3.8）。</summary>
 public record ModelCapabilityBadge(string Label, string Kind, string Tooltip)
 {
     public string BgColor => Kind switch
     {
+        "rose" => "#28f43f5e",
         "purple" => "#24a855f7",
         "amber" => "#24f59e0b",
         "teal" => "#2210b981",
@@ -16,6 +17,7 @@ public record ModelCapabilityBadge(string Label, string Kind, string Tooltip)
 
     public string FgColor => Kind switch
     {
+        "rose" => "#fb7185",
         "purple" => "#c084fc",
         "amber" => "#f59e0b",
         "teal" => "#10b981",
@@ -25,6 +27,7 @@ public record ModelCapabilityBadge(string Label, string Kind, string Tooltip)
 
     public string BorderColor => Kind switch
     {
+        "rose" => "#50f43f5e",
         "purple" => "#44a855f7",
         "amber" => "#44f59e0b",
         "teal" => "#4010b981",
@@ -33,12 +36,24 @@ public record ModelCapabilityBadge(string Label, string Kind, string Tooltip)
     };
 }
 
-/// <summary>Argon / Neon 独立档位小标签（High / Med / Low）。</summary>
+/// <summary>独立 Argon 配额组档位小标签（仅当服务端仍返回独立 Argon 分组时启用）。</summary>
 public record EffortChip(string Label, string BgColor, string FgColor);
 
-/// <summary>账号模型能力与配额分组的完整解析结果（供账号列表、仪表盘与单元测试共用）。</summary>
+/// <summary>
+/// 账号模型能力、新老套餐代际标准与配额分组的完整解析结果：
+/// - 新模型套餐标准（HasNextGenModels = true）：已解锁 Gemini 4 系列（Carbon / Argon / Neon / Hydrogen）或 Claude 5.5；
+/// - 旧模型套餐标准（IsLegacyModelPlan = true）：已拉取模型目录，但仅含上一代 Gemini 3.8 / 3.5 与 Claude 4.6；
+/// - 配额池合并策略：Google 已将 Gemini 4 全系（Carbon/Argon/Neon/Hydrogen）与 3.8 合并进统一 [Gemini Models] 双桶池，
+///   仅当服务端显式返回独立 Argon QuotaGroup 时才开启 HasArgonQuota，彻底消除重复的假第 3 条配额栏。
+/// </summary>
 public sealed record AccountCapabilitySummary(
     string EffectiveTier,
+    bool HasNextGenModels,
+    bool IsLegacyModelPlan,
+    string PlanGenerationLabel,
+    string PlanGenerationKind,
+    string PlanGenerationTooltip,
+    IReadOnlyList<string> Gemini4Elements,
     IReadOnlyList<ModelCapabilityBadge> Badges,
     string ModelsTooltip,
     string GeminiVersionTitle,
@@ -49,7 +64,7 @@ public sealed record AccountCapabilitySummary(
     int ArgonPct,
     string ArgonResetTime);
 
-/// <summary>从 Account.Models 与 Account.QuotaGroups 动态提取可拉取模型标签、版本标题与 Argon/Neon 独立配额。</summary>
+/// <summary>从 Account.Models 与 Account.QuotaGroups 动态提取新老模型套餐代际、模型徽章与双池版本标题。</summary>
 public static class AccountCapabilityExtractor
 {
     private static readonly Regex ClaudeIdRegex = new(@"claude-(?:opus|sonnet|haiku)-(\d+)[-.](\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -64,37 +79,42 @@ public static class AccountCapabilityExtractor
             account.Token.IsGcpTos);
 
         var models = account.Models ?? new List<ModelQuota>();
+        var groups = account.QuotaGroups ?? new List<QuotaGroup>();
         var badges = new List<ModelCapabilityBadge>();
 
-        // 1. Hydrogen / Gemini 4 能力徽章
+        // 1. 识别 Gemini 4 各元素代号模型（Carbon / Argon / Neon / Hydrogen）
+        var carbonModels = models.Where(m =>
+            ContainsCI(m.Name, "carbon") || ContainsCI(m.DisplayName, "carbon")
+            || string.Equals(m.Name, "gemini-pro-orchestrator", StringComparison.OrdinalIgnoreCase)).ToList();
+        var argonModels = models.Where(m =>
+            ContainsCI(m.Name, "argon") || ContainsCI(m.DisplayName, "argon")
+            || ContainsCI(m.Name, "orchestrator-g1-pro")).ToList();
+        var neonModels = models.Where(m =>
+            ContainsCI(m.Name, "neon") || ContainsCI(m.DisplayName, "neon")).ToList();
         var hydrogenModels = models.Where(m =>
             ContainsCI(m.Name, "hydrogen") || ContainsCI(m.DisplayName, "hydrogen")).ToList();
         var gemini4Models = models.Where(m =>
-            ContainsCI(m.Name, "gemini-4") || ContainsCI(m.DisplayName, "gemini 4")).ToList();
+            ContainsCI(m.Name, "gemini-4") || ContainsCI(m.DisplayName, "gemini 4")
+            || ContainsCI(m.Name, "orchestrator")).ToList();
 
-        if (hydrogenModels.Count > 0)
-        {
-            badges.Add(new ModelCapabilityBadge(
-                "✦ Hydrogen",
-                "purple",
-                "已解锁 Gemini 4 Hydrogen 系列：" + FormatModelNames(hydrogenModels)));
-        }
-        else if (gemini4Models.Count > 0)
-        {
-            badges.Add(new ModelCapabilityBadge(
-                "✦ Gemini 4",
-                "purple",
-                "已解锁 Gemini 4 系列：" + FormatModelNames(gemini4Models)));
-        }
+        var g4Elements = new List<string>();
+        if (carbonModels.Count > 0) g4Elements.Add("Carbon");
+        if (argonModels.Count > 0) g4Elements.Add("Argon");
+        if (neonModels.Count > 0) g4Elements.Add("Neon");
+        if (hydrogenModels.Count > 0) g4Elements.Add("Hydrogen");
 
-        // 2. Claude 版本徽章（如 Claude 5.5 / Claude 4.6）
+        bool groupMentionsG4 = groups.Any(g => ContainsCI(g.DisplayName, "gemini 4") || ContainsCI(g.Description, "gemini 4"));
+        bool hasGemini4 = g4Elements.Count > 0 || gemini4Models.Count > 0 || groupMentionsG4;
+
+        // 2. 识别 Claude 模型与最高版本号（如 Claude 5.5 vs Claude 4.6）
         var claudeModels = models.Where(m =>
             m.Name.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
             || ContainsCI(m.DisplayName, "claude")).ToList();
+        (int Major, int Minor) bestClaudeVer = default;
         string? claudeVerLabel = null;
         if (claudeModels.Count > 0)
         {
-            var bestVer = claudeModels
+            bestClaudeVer = claudeModels
                 .Select(ExtractClaudeVersion)
                 .Where(v => v.HasValue)
                 .Select(v => v!.Value)
@@ -102,14 +122,103 @@ public static class AccountCapabilityExtractor
                 .ThenByDescending(v => v.Minor)
                 .FirstOrDefault();
 
-            claudeVerLabel = bestVer.Major > 0 ? $"Claude {bestVer.Major}.{bestVer.Minor}" : "Claude";
+            claudeVerLabel = bestClaudeVer.Major > 0 ? $"Claude {bestClaudeVer.Major}.{bestClaudeVer.Minor}" : "Claude";
+        }
+        bool hasClaude5Plus = bestClaudeVer.Major >= 5
+            || groups.Any(g => ContainsCI(g.Description, "claude opus 5") || ContainsCI(g.Description, "claude sonnet 5"));
+
+        // 3. 新老套餐是否有新模型的核心判定标准
+        bool hasNextGenModels = hasGemini4 || hasClaude5Plus;
+        bool isLegacyModelPlan = !hasNextGenModels && models.Count > 0;
+
+        string planGenLabel = "";
+        string planGenKind = "muted";
+        string planGenTooltip = "尚未拉取该账号的模型目录，请点击「刷新」获取";
+        if (hasNextGenModels)
+        {
+            planGenLabel = "✦ 新模型";
+            planGenKind = "nextgen";
+            var g4Desc = g4Elements.Count > 0 ? $"Gemini 4（{string.Join(" / ", g4Elements)}）" : "Gemini 4";
+            var cDesc = claudeVerLabel is not null ? $" + {claudeVerLabel}" : "";
+            planGenTooltip = $"新一代模型套餐：已解锁 {g4Desc}{cDesc}（共 {models.Count} 个可用模型）";
+        }
+        else if (isLegacyModelPlan)
+        {
+            planGenLabel = "旧模型";
+            planGenKind = "legacy";
+            var cDesc = claudeVerLabel is not null ? $" + {claudeVerLabel}" : "";
+            planGenTooltip = $"旧版模型套餐：当前仅开放上一代基础模型（Gemini 3.8 / 3.5{cDesc}，共 {models.Count} 个模型），未开放 Gemini 4 与 Claude 5.5";
+        }
+
+        // 4. 提取 Gemini 版本号列表（如 ["4", "3.8"] 或 ["3.8", "3.5"]）
+        var geminiVersions = models
+            .Where(m => m.Name.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)
+                        && !ContainsCI(m.Name, "image"))
+            .Select(m => GeminiVerRegex.Match(m.Name))
+            .Where(m => m.Success)
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(ParseVersionNumber)
+            .Take(2)
+            .ToList();
+        if (hasGemini4 && !geminiVersions.Contains("4"))
+            geminiVersions.Insert(0, "4");
+
+        // 5. 构建能力徽章（始终包含 Gemini 代际徽章，使新老套餐一眼区分且保持单行紧凑对齐）
+        if (hasGemini4)
+        {
+            var otherG4 = argonModels.Concat(neonModels).Concat(hydrogenModels).Distinct().ToList();
+            if (carbonModels.Count > 0 && otherG4.Count > 0)
+            {
+                badges.Add(new ModelCapabilityBadge(
+                    "✦ Carbon · G4",
+                    "rose",
+                    $"已解锁 Gemini 4 全系模型（{string.Join(" / ", g4Elements)}，统一共享 Gemini 主配额池）：" + FormatModelNames(gemini4Models)));
+            }
+            else if (carbonModels.Count > 0)
+            {
+                badges.Add(new ModelCapabilityBadge(
+                    "✦ Carbon",
+                    "rose",
+                    "已解锁旗舰 Gemini 4 Carbon：" + FormatModelNames(carbonModels)));
+            }
+            else if (hydrogenModels.Count > 0)
+            {
+                var extra = g4Elements.Where(e => e != "Hydrogen").ToList();
+                var tipPrefix = extra.Count > 0
+                    ? $"已解锁 Gemini 4（含 {string.Join(" / ", g4Elements)}）："
+                    : "已解锁 Gemini 4 Hydrogen 系列：";
+                badges.Add(new ModelCapabilityBadge(
+                    "✦ Hydrogen",
+                    "purple",
+                    tipPrefix + FormatModelNames(otherG4)));
+            }
+            else
+            {
+                badges.Add(new ModelCapabilityBadge(
+                    g4Elements.Count > 0 ? $"✦ G4 {string.Join("/", g4Elements)}" : "✦ Gemini 4",
+                    "purple",
+                    "已解锁 Gemini 4 系列：" + FormatModelNames(gemini4Models)));
+            }
+        }
+        else if (geminiVersions.Count > 0)
+        {
+            var g3Models = models.Where(m => m.Name.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)).ToList();
+            badges.Add(new ModelCapabilityBadge(
+                $"Gemini {geminiVersions[0]}",
+                "muted",
+                "仅开放上一代 Gemini 基础模型（无 Gemini 4）：" + FormatModelNames(g3Models)));
+        }
+
+        if (claudeVerLabel is not null)
+        {
             badges.Add(new ModelCapabilityBadge(
                 claudeVerLabel,
-                "amber",
+                hasClaude5Plus ? "amber" : "muted",
                 "可用 Claude 模型：" + FormatModelNames(claudeModels)));
         }
 
-        // 3. GPT 徽章（如 GPT-120B）
+        // 6. GPT 徽章（如 GPT-120B）
         var gptModels = models.Where(m =>
             m.Name.StartsWith("gpt", StringComparison.OrdinalIgnoreCase)
             || ContainsCI(m.DisplayName, "gpt")).ToList();
@@ -133,18 +242,7 @@ public static class AccountCapabilityExtractor
                 "可用 GPT 模型：" + FormatModelNames(gptModels)));
         }
 
-        // 4. 动态提取 Gemini / Claude 配额栏版本标题
-        var geminiVersions = models
-            .Where(m => m.Name.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)
-                        && !ContainsCI(m.Name, "image"))
-            .Select(m => GeminiVerRegex.Match(m.Name))
-            .Where(m => m.Success)
-            .Select(m => m.Groups[1].Value)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(ParseVersionNumber)
-            .Take(2)
-            .ToList();
-
+        // 7. 动态生成 Gemini / Claude 双池版本标题
         var geminiTitle = geminiVersions.Count switch
         {
             >= 2 => $"Gemini {geminiVersions[0]} / {geminiVersions[1]}",
@@ -160,57 +258,48 @@ public static class AccountCapabilityExtractor
             _ => "Claude / GPT",
         };
 
-        // 5. 若无高级徽章但有 Gemini 模型，给一个清晰的基础模型徽章
-        if (badges.Count == 0 && geminiVersions.Count > 0)
-        {
-            badges.Add(new ModelCapabilityBadge(
-                $"Gemini {geminiVersions[0]}",
-                "info",
-                "可用 Gemini 模型：" + FormatModelNames(models)));
-        }
-
-        // 6. 独立 Argon / Neon 周配额组识别
-        var argonGroup = account.QuotaGroups.FirstOrDefault(g =>
+        // 8. 独立 Argon 配额组：仅当服务端真实返回了独立的 Argon QuotaGroup 时才启用！
+        //    Google 新政策下 Argon / Carbon / Neon / Hydrogen 已全部合入 [Gemini Models]，此时 argonGroup 为 null，不再显示重复的第 3 条。
+        var argonGroup = groups.FirstOrDefault(g =>
             ContainsCI(g.DisplayName, "argon")
             || ContainsCI(g.DisplayName, "neon")
             || g.Buckets.Any(b => ContainsCI(b.BucketId, "argon") || ContainsCI(b.BucketId, "neon")));
 
-        var argonModels = models.Where(m => ContainsCI(m.Name, "argon") || ContainsCI(m.DisplayName, "argon")).ToList();
-        var neonModels = models.Where(m => ContainsCI(m.Name, "neon") || ContainsCI(m.DisplayName, "neon")).ToList();
-        bool hasArgon = argonGroup is not null || argonModels.Count > 0 || neonModels.Count > 0;
-
-        string argonTitle = (argonModels.Count > 0 || (argonGroup is not null && ContainsCI(argonGroup.DisplayName, "argon")), neonModels.Count > 0) switch
-        {
-            (true, true) => "Gemini 4 Argon / Neon 周配额",
-            (false, true) => "Gemini 4 Neon 周配额",
-            _ => "Gemini 4 Argon 周配额",
-        };
-
-        var effortSource = argonModels.Count > 0 ? argonModels : neonModels;
+        bool hasSeparateArgonQuota = argonGroup is not null;
+        string argonTitle = "";
         var effortChips = new List<EffortChip>();
-        if (effortSource.Any(m => ContainsCI(m.Name, "-high") || ContainsCI(m.DisplayName, "(High)")))
-            effortChips.Add(new EffortChip("High", "#28a855f7", "#c084fc"));
-        if (effortSource.Any(m => ContainsCI(m.Name, "-medium") || ContainsCI(m.DisplayName, "(Medium)")))
-            effortChips.Add(new EffortChip("Med", "#286366f1", "#818cf8"));
-        if (effortSource.Any(m => ContainsCI(m.Name, "-low") || ContainsCI(m.DisplayName, "(Low)")))
-            effortChips.Add(new EffortChip("Low", "#283b82f6", "#60a5fa"));
+        int argonPct = -1;
+        string argonReset = "";
 
-        var argonBucket = argonGroup?.Buckets.FirstOrDefault(b =>
-                ContainsCI(b.Window, "week") || ContainsCI(b.BucketId, "week"))
-            ?? argonGroup?.Buckets.FirstOrDefault();
+        if (hasSeparateArgonQuota && argonGroup is not null)
+        {
+            argonTitle = (argonModels.Count > 0 || ContainsCI(argonGroup.DisplayName, "argon"), neonModels.Count > 0) switch
+            {
+                (true, true) => "Gemini 4 Argon / Neon 周配额",
+                (false, true) => "Gemini 4 Neon 周配额",
+                _ => "Gemini 4 Argon 周配额",
+            };
 
-        int argonPct = argonBucket?.Percentage
-            ?? (argonModels.Count > 0 ? argonModels.Min(m => m.Percentage)
-                : neonModels.Count > 0 ? neonModels.Min(m => m.Percentage) : -1);
-        string argonReset = argonBucket?.ResetTime
-            ?? argonModels.FirstOrDefault(m => !string.IsNullOrWhiteSpace(m.ResetTime))?.ResetTime
-            ?? neonModels.FirstOrDefault(m => !string.IsNullOrWhiteSpace(m.ResetTime))?.ResetTime
-            ?? "";
+            var effortSource = argonModels.Count > 0 ? argonModels : neonModels;
+            if (effortSource.Any(m => ContainsCI(m.Name, "-high") || ContainsCI(m.DisplayName, "(High)")))
+                effortChips.Add(new EffortChip("High", "#28a855f7", "#c084fc"));
+            if (effortSource.Any(m => ContainsCI(m.Name, "-medium") || ContainsCI(m.DisplayName, "(Medium)")))
+                effortChips.Add(new EffortChip("Med", "#286366f1", "#818cf8"));
+            if (effortSource.Any(m => ContainsCI(m.Name, "-low") || ContainsCI(m.DisplayName, "(Low)")))
+                effortChips.Add(new EffortChip("Low", "#283b82f6", "#60a5fa"));
 
-        // 7. 完整模型悬浮清单
+            var argonBucket = argonGroup.Buckets.FirstOrDefault(b =>
+                    ContainsCI(b.Window, "week") || ContainsCI(b.BucketId, "week"))
+                ?? argonGroup.Buckets.FirstOrDefault();
+
+            argonPct = argonBucket?.Percentage ?? -1;
+            argonReset = argonBucket?.ResetTime ?? "";
+        }
+
+        // 9. 完整模型悬浮清单（顶部注明新/老套餐代际）
         string modelsTooltip = models.Count == 0
             ? "暂无已拉取的模型目录，请点击「刷新额度」拉取"
-            : $"共 {models.Count} 个可用模型：\n" + string.Join("\n",
+            : $"{planGenTooltip}\n\n全部可用模型清单（{models.Count} 个）：\n" + string.Join("\n",
                 models
                     .OrderBy(m => m.DisplayName ?? m.Name, StringComparer.OrdinalIgnoreCase)
                     .Select(m => $"• {(string.IsNullOrWhiteSpace(m.DisplayName) ? m.Name : m.DisplayName)}（{m.Percentage}%）")
@@ -218,11 +307,17 @@ public static class AccountCapabilityExtractor
 
         return new AccountCapabilitySummary(
             effectiveTier,
+            hasNextGenModels,
+            isLegacyModelPlan,
+            planGenLabel,
+            planGenKind,
+            planGenTooltip,
+            g4Elements,
             badges,
             modelsTooltip,
             geminiTitle,
             claudeTitle,
-            hasArgon,
+            hasSeparateArgonQuota,
             argonTitle,
             effortChips,
             argonPct,

@@ -173,17 +173,20 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             GeminiPool = ComputePool(accounts, isClaude: false);
             ClaudePool = ComputePool(accounts, isClaude: true);
 
-            // 最优账号推荐（tier 权重 + 账号优先级 + 平均配额 + LRU）
+            // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 平均配额 + LRU）
             Account? best = null; double bestScore = double.MinValue;
             foreach (var a in accounts)
             {
                 if (a.Disabled || a.HasSystemLock) continue;
-                var effTier = AccountCapabilityExtractor.Analyze(a).EffectiveTier;
+                var caps = AccountCapabilityExtractor.Analyze(a);
+                var effTier = caps.EffectiveTier;
                 double tierScore = effTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
-                double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
                 double quota = AveragePoolPct(a);
+                // 同为 PRO/ULTRA 时，优先推荐已解锁新一代模型（Gemini 4 / Claude 5.5）且配额健康的账号
+                double modelGenBonus = (caps.HasNextGenModels && quota > 15) ? 400 : 0;
+                double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
                 double lruHours = Math.Min(100, Math.Max(0, (Account.NowSec() - a.LastUsed) / 3600.0));
-                double score = tierScore + priorityBonus + quota + lruHours;
+                double score = tierScore + modelGenBonus + priorityBonus + quota + lruHours;
                 if (score > bestScore) { bestScore = score; best = a; }
             }
             BestAccount = best;
@@ -198,7 +201,9 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             {
                 var bestCaps = AccountCapabilityExtractor.Analyze(best);
                 BestAccountText = best.DisplayName;
-                BestAccountTier = bestCaps.EffectiveTier;
+                BestAccountTier = string.IsNullOrEmpty(bestCaps.PlanGenerationLabel)
+                    ? bestCaps.EffectiveTier
+                    : $"{bestCaps.EffectiveTier} · {bestCaps.PlanGenerationLabel}";
                 var capTag = bestCaps.Badges.Count > 0 ? $"  ·  {string.Join(" / ", bestCaps.Badges.Select(b => b.Label))}" : "";
                 BestAccountSubtitle = $"{best.Email}  ·  周池均值 {AveragePoolPct(best):0}%{capTag}";
             }
@@ -235,7 +240,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             static string FormatClientLabel(Account a)
             {
                 var caps = AccountCapabilityExtractor.Analyze(a);
-                return $"{a.DisplayName}（{caps.EffectiveTier}）";
+                var genSuffix = string.IsNullOrEmpty(caps.PlanGenerationLabel) ? "" : $" · {caps.PlanGenerationLabel}";
+                return $"{a.DisplayName}（{caps.EffectiveTier}{genSuffix}）";
             }
 
             ClassicAccountText = !IsClassicInstalled

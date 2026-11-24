@@ -335,11 +335,130 @@ public class OAuthDiagnosticsTests
 
         var caps = AccountCapabilityExtractor.Analyze(acc);
         Assert.Equal("FREE", caps.EffectiveTier);
-        Assert.DoesNotContain(caps.Badges, b => b.Label.Contains("Hydrogen"));
+        Assert.False(caps.HasNextGenModels);
+        Assert.True(caps.IsLegacyModelPlan);
+        Assert.Equal("旧模型", caps.PlanGenerationLabel);
+        Assert.Equal("legacy", caps.PlanGenerationKind);
+        Assert.DoesNotContain(caps.Badges, b => b.Label.Contains("Hydrogen") || b.Label.Contains("Carbon"));
+        Assert.Contains(caps.Badges, b => b.Label == "Gemini 3.8");
         Assert.Contains(caps.Badges, b => b.Label == "Claude 4.6");
         Assert.Contains(caps.Badges, b => b.Label == "GPT-120B");
         Assert.Equal("Gemini 3.8 / 3.5", caps.GeminiVersionTitle);
         Assert.Equal("Claude 4.6 / GPT", caps.ClaudeVersionTitle);
         Assert.False(caps.HasArgonQuota);
+    }
+
+    [Fact]
+    public void AccountCapabilityExtractor_UnifiedGeminiPoolAndDistinguishesNewVsLegacyProPlans()
+    {
+        var resetWk = DateTimeOffset.UtcNow.AddDays(6).AddHours(20).ToString("O");
+        var reset5h = DateTimeOffset.UtcNow.AddHours(1).AddMinutes(26).ToString("O");
+
+        // 1. 新模型 PRO 套餐（Google 2026-11 统一双池政策：Carbon/Argon/Neon/Hydrogen/Orchestrator/3.8 全部归入 Gemini Models）
+        var newPro = new Account
+        {
+            Email = "yiling@gmail.com",
+            RawTier = "g1-pro-tier",
+            SubscriptionTier = "PRO",
+            QuotaGroups = new List<QuotaGroup>
+            {
+                new()
+                {
+                    DisplayName = "Gemini Models",
+                    Description = "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon), Gemini 3.8 Flash",
+                    Buckets =
+                    {
+                        new QuotaBucket { BucketId = "gemini-weekly", Window = "weekly", RemainingFraction = 0.93, ResetTime = resetWk },
+                        new QuotaBucket { BucketId = "gemini-5h", Window = "5h", RemainingFraction = 0.74, ResetTime = reset5h },
+                    },
+                },
+                new()
+                {
+                    DisplayName = "Claude and GPT models",
+                    Description = "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B",
+                    Buckets =
+                    {
+                        new QuotaBucket { BucketId = "3p-weekly", Window = "weekly", RemainingFraction = 0.43, ResetTime = resetWk },
+                        new QuotaBucket { BucketId = "3p-5h", Window = "5h", RemainingFraction = 1.0, ResetTime = reset5h },
+                    },
+                },
+            },
+            Models = new List<ModelQuota>
+            {
+                new() { Name = "gemini-4-carbon-high", DisplayName = "Gemini 4 Carbon (High)", Percentage = 74, ResetTime = reset5h },
+                new() { Name = "gemini-pro-orchestrator", DisplayName = "Orchestrator (Carbon)", Percentage = 74, ResetTime = reset5h },
+                new() { Name = "gemini-4-argon-high", DisplayName = "Gemini 4 Argon (High)", Percentage = 74, ResetTime = reset5h },
+                new() { Name = "gemini-4-neon-xhigh", DisplayName = "Gemini 4 Neon (Extra High)", Percentage = 74, ResetTime = reset5h },
+                new() { Name = "gemini-4-hydrogen-xhigh", DisplayName = "Gemini 4 Hydrogen (Extra High)", Percentage = 74, ResetTime = reset5h },
+                new() { Name = "gemini-3.8-flash-high", DisplayName = "Gemini 3.8 Flash (High)", Percentage = 74, ResetTime = reset5h },
+                new() { Name = "claude-opus-5-5-high", DisplayName = "Claude Opus 5.5 (High)", Percentage = 43, ResetTime = resetWk },
+                new() { Name = "claude-sonnet-5-5-high", DisplayName = "Claude Sonnet 5.5 (High)", Percentage = 43, ResetTime = resetWk },
+                new() { Name = "gpt-oss-120b-medium", DisplayName = "GPT-OSS 120B (Medium)", Percentage = 43, ResetTime = resetWk },
+            },
+        };
+
+        var newCaps = AccountCapabilityExtractor.Analyze(newPro);
+        Assert.Equal("PRO", newCaps.EffectiveTier);
+        Assert.True(newCaps.HasNextGenModels);
+        Assert.False(newCaps.IsLegacyModelPlan);
+        Assert.Equal("✦ 新模型", newCaps.PlanGenerationLabel);
+        Assert.Equal("nextgen", newCaps.PlanGenerationKind);
+        Assert.Equal(new[] { "Carbon", "Argon", "Neon", "Hydrogen" }, newCaps.Gemini4Elements);
+        Assert.Contains(newCaps.Badges, b => b.Label == "✦ Carbon · G4");
+        Assert.Contains(newCaps.Badges, b => b.Label == "Claude 5.5");
+        Assert.Contains(newCaps.Badges, b => b.Label == "GPT-120B");
+        // 统一双池政策下不再渲染重复的第 3 条 Argon 进度条
+        Assert.False(newCaps.HasArgonQuota);
+
+        // 2. 旧模型 PRO 套餐（同为 g1-pro-tier，但无 Gemini 4 且无 Claude 5.5，仅含 Gemini 3.8 与 Claude 4.6）
+        var legacyPro = new Account
+        {
+            Email = "kaixin@gmail.com",
+            RawTier = "g1-pro-tier",
+            SubscriptionTier = "PRO",
+            QuotaGroups = new List<QuotaGroup>
+            {
+                new()
+                {
+                    DisplayName = "Gemini Models",
+                    Description = "Models within this group: Gemini 3.8 Flash",
+                    Buckets =
+                    {
+                        new QuotaBucket { BucketId = "gemini-weekly", Window = "weekly", RemainingFraction = 1.0, ResetTime = resetWk },
+                        new QuotaBucket { BucketId = "gemini-5h", Window = "5h", RemainingFraction = 1.0, ResetTime = reset5h },
+                    },
+                },
+                new()
+                {
+                    DisplayName = "Claude and GPT models",
+                    Description = "Models within this group: Claude Sonnet 4.6, Claude Opus 4.6, GPT-OSS 120B",
+                    Buckets =
+                    {
+                        new QuotaBucket { BucketId = "3p-weekly", Window = "weekly", RemainingFraction = 1.0, ResetTime = resetWk },
+                        new QuotaBucket { BucketId = "3p-5h", Window = "5h", RemainingFraction = 1.0, ResetTime = reset5h },
+                    },
+                },
+            },
+            Models = new List<ModelQuota>
+            {
+                new() { Name = "gemini-3.8-flash-high", DisplayName = "Gemini 3.8 Flash (High)", Percentage = 100, ResetTime = resetWk },
+                new() { Name = "gemini-3.5-flash-lite", DisplayName = "Gemini 3.5 Flash Lite", Percentage = 100, ResetTime = reset5h },
+                new() { Name = "claude-opus-4-6-thinking", DisplayName = "Claude Opus 4.6 (Thinking)", Percentage = 100, ResetTime = resetWk },
+                new() { Name = "claude-sonnet-4-6", DisplayName = "Claude Sonnet 4.6 (Thinking)", Percentage = 100, ResetTime = resetWk },
+                new() { Name = "gpt-oss-120b-medium", DisplayName = "GPT-OSS 120B (Medium)", Percentage = 100, ResetTime = resetWk },
+            },
+        };
+
+        var legacyCaps = AccountCapabilityExtractor.Analyze(legacyPro);
+        Assert.Equal("PRO", legacyCaps.EffectiveTier);
+        Assert.False(legacyCaps.HasNextGenModels);
+        Assert.True(legacyCaps.IsLegacyModelPlan);
+        Assert.Equal("旧模型", legacyCaps.PlanGenerationLabel);
+        Assert.Equal("legacy", legacyCaps.PlanGenerationKind);
+        Assert.Empty(legacyCaps.Gemini4Elements);
+        Assert.Contains(legacyCaps.Badges, b => b.Label == "Gemini 3.8");
+        Assert.Contains(legacyCaps.Badges, b => b.Label == "Claude 4.6");
+        Assert.Contains(legacyCaps.Badges, b => b.Label == "GPT-120B");
+        Assert.False(legacyCaps.HasArgonQuota);
     }
 }

@@ -25,7 +25,11 @@ public partial class AccountDetailDialog : Window
     private void LoadAccountView()
     {
         EmailTitle.Text = _account.Email;
-        TierText.Text = AccountCapabilityExtractor.Analyze(_account).EffectiveTier;
+        var caps = AccountCapabilityExtractor.Analyze(_account);
+        TierText.Text = string.IsNullOrEmpty(caps.PlanGenerationLabel)
+            ? caps.EffectiveTier
+            : $"{caps.EffectiveTier} · {caps.PlanGenerationLabel}";
+        TierBadge.ToolTip = caps.PlanGenerationTooltip;
 
         var clientLabel = OAuthClients.Get(_account.Token.OauthClientKey).Label;
         var projectPart = string.IsNullOrWhiteSpace(_account.Token.ProjectId) ? "未分配" : _account.Token.ProjectId;

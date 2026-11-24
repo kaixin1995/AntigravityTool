@@ -156,12 +156,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         var caps = AccountCapabilityExtractor.Analyze(account);
+        var tierDisplay = string.IsNullOrEmpty(caps.PlanGenerationLabel)
+            ? caps.EffectiveTier
+            : $"{caps.EffectiveTier} · {caps.PlanGenerationLabel}";
         HasActiveAccount = true;
         ActiveAccountName = account.DisplayName;
         ActiveAccountEmail = account.Email;
-        ActiveAccountTier = caps.EffectiveTier;
+        ActiveAccountTier = tierDisplay;
         ActiveAccountClients = string.IsNullOrWhiteSpace(clientsText) ? "已生效" : clientsText;
-        ActiveAccountTooltip = $"当前登录账号：{account.DisplayName} ({account.Email})\n套餐：{caps.EffectiveTier}\n已生效客户端：{ActiveAccountClients}";
+        ActiveAccountTooltip = string.IsNullOrEmpty(caps.PlanGenerationTooltip)
+            ? $"当前登录账号：{account.DisplayName} ({account.Email})\n套餐：{tierDisplay}\n已生效客户端：{ActiveAccountClients}"
+            : $"当前登录账号：{account.DisplayName} ({account.Email})\n套餐：{tierDisplay}\n{caps.PlanGenerationTooltip}\n已生效客户端：{ActiveAccountClients}";
     }
 
     public async Task RefreshInstalledClientsAsync(bool forceRefresh = false)

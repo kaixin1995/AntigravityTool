@@ -92,7 +92,32 @@ public partial class AccountRowVm : ObservableObject
         _ => "#2094a3b8",
     };
 
-    // 可拉取模型能力徽章（✦ Hydrogen / Claude 5.5 / Claude 4.6 / GPT-120B）
+    // 新老模型套餐代际标识（✦ 新模型：已解锁 Gemini 4 / Claude 5.5 vs 旧模型：仅 Gemini 3.8 / Claude 4.6）
+    public bool IsNextGenPlan => _caps.HasNextGenModels;
+    public bool IsLegacyPlan => _caps.IsLegacyModelPlan;
+    public bool HasPlanGenerationBadge => !string.IsNullOrEmpty(_caps.PlanGenerationLabel);
+    public string PlanGenerationLabel => _caps.PlanGenerationLabel;
+    public string PlanGenerationTooltip => _caps.PlanGenerationTooltip;
+    public string PlanGenerationFgColor => _caps.PlanGenerationKind switch
+    {
+        "nextgen" => "#a855f7",
+        "legacy" => "#64748b",
+        _ => "#64748b",
+    };
+    public string PlanGenerationBgColor => _caps.PlanGenerationKind switch
+    {
+        "nextgen" => "#22a855f7",
+        "legacy" => "#1f64748b",
+        _ => "#1864748b",
+    };
+    public string PlanGenerationBorderColor => _caps.PlanGenerationKind switch
+    {
+        "nextgen" => "#4da855f7",
+        "legacy" => "#3864748b",
+        _ => "#2864748b",
+    };
+
+    // 可拉取模型能力徽章（✦ Carbon / ✦ Argon/Neon/H / Claude 5.5 / Claude 4.6 / Gemini 3.8 / GPT-120B）
     public IReadOnlyList<ModelCapabilityBadge> CapabilityBadges => _caps.Badges;
     public bool HasCapabilityBadges => _caps.Badges.Count > 0;
     public string ModelsTooltip => _caps.ModelsTooltip;
@@ -141,8 +166,8 @@ public partial class AccountRowVm : ObservableObject
 
     public string Gemini5hLabel => $"{_caps.GeminiVersionTitle} 5H";
     public string Claude5hLabel => $"{_caps.ClaudeVersionTitle} 5H";
-    public string GeminiWeeklyLabel => HasFiveHourBuckets ? "Gemini 周配额" : $"{_caps.GeminiVersionTitle} 周配额";
-    public string ClaudeWeeklyLabel => HasFiveHourBuckets ? "Claude 周配额" : $"{_caps.ClaudeVersionTitle} 周配额";
+    public string GeminiWeeklyLabel => $"{_caps.GeminiVersionTitle} 周配额";
+    public string ClaudeWeeklyLabel => $"{_caps.ClaudeVersionTitle} 周配额";
 
     public int GeminiWeeklyPct => _geminiWeeklyPct;
     public int Gemini5hPct => _gemini5hPct;
@@ -208,6 +233,17 @@ public partial class AccountRowVm : ObservableObject
 
     private string? FallbackModelResetTime(bool isClaude)
     {
+        if (!isClaude)
+        {
+            var primaryGemini = Model.Models.FirstOrDefault(m =>
+                !string.IsNullOrWhiteSpace(m.ResetTime)
+                && m.Name.StartsWith("gemini", StringComparison.OrdinalIgnoreCase)
+                && !m.Name.Contains("lite", StringComparison.OrdinalIgnoreCase)
+                && !m.Name.Contains("image", StringComparison.OrdinalIgnoreCase));
+            if (primaryGemini is not null)
+                return primaryGemini.ResetTime;
+        }
+
         var matched = Model.Models.FirstOrDefault(m =>
             !string.IsNullOrWhiteSpace(m.ResetTime)
             && (isClaude
@@ -327,6 +363,8 @@ public partial class AccountsViewModel : ObservableObject
                 {
                     "ok" => a.StatusKind == "success",
                     "abnormal" => a.StatusKind != "success",
+                    "nextgen" => a.IsNextGenPlan,
+                    "legacy" => a.IsLegacyPlan,
                     "ultra" => string.Equals(a.Tier, "ULTRA", StringComparison.OrdinalIgnoreCase),
                     "pro" => string.Equals(a.Tier, "PRO", StringComparison.OrdinalIgnoreCase)
                           || string.Equals(a.Tier, "ENTERPRISE", StringComparison.OrdinalIgnoreCase),
@@ -339,6 +377,8 @@ public partial class AccountsViewModel : ObservableObject
 
     public int TotalCount => Accounts.Count;
     public int HealthyCount => Accounts.Count(a => a.StatusKind == "success");
+    public int NextGenCount => Accounts.Count(a => a.IsNextGenPlan);
+    public int LegacyCount => Accounts.Count(a => a.IsLegacyPlan);
     public int AbnormalCount => TotalCount - HealthyCount;
     public bool IsEmpty => TotalCount == 0;
     public bool HasFilteredResults => FilteredAccounts.Count > 0;
@@ -442,6 +482,8 @@ public partial class AccountsViewModel : ObservableObject
             SyncAutoRefreshPresetFromConfig();
             OnPropertyChanged(nameof(TotalCount));
             OnPropertyChanged(nameof(HealthyCount));
+            OnPropertyChanged(nameof(NextGenCount));
+            OnPropertyChanged(nameof(LegacyCount));
             OnPropertyChanged(nameof(AbnormalCount));
             OnPropertyChanged(nameof(IsEmpty));
             NotifyFilterProperties();

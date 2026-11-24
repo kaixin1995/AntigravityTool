@@ -520,23 +520,22 @@ public class QuotaRefresher
 
     private static QuotaGroup? MatchGroupForModel(List<QuotaGroup> groups, string modelName)
     {
-        bool isArgon = modelName.Contains("argon", StringComparison.OrdinalIgnoreCase)
+        bool isArgonOrNeon = modelName.Contains("argon", StringComparison.OrdinalIgnoreCase)
             || modelName.Contains("neon", StringComparison.OrdinalIgnoreCase);
-        bool isClaudeOrGpt = !isArgon && (modelName.StartsWith("claude") || modelName.StartsWith("gpt"));
-        bool isGemini = !isArgon && modelName.StartsWith("gemini");
+        bool hasSeparateArgonGroup = groups.Any(IsSeparateArgonGroup);
+
+        // 仅当服务端仍返回独立 Argon 分组时才走独立分组；Google 新政策合并后 Argon/Neon/Carbon/Hydrogen 均归属主 Gemini 分组
+        if (isArgonOrNeon && hasSeparateArgonGroup)
+            return groups.FirstOrDefault(IsSeparateArgonGroup);
+
+        bool isClaudeOrGpt = modelName.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
+            || modelName.StartsWith("gpt", StringComparison.OrdinalIgnoreCase);
+        bool isGemini = modelName.StartsWith("gemini", StringComparison.OrdinalIgnoreCase);
 
         foreach (var g in groups)
         {
+            if (IsSeparateArgonGroup(g)) continue;
             var gname = g.DisplayName ?? "";
-            bool groupArgon = gname.Contains("argon", StringComparison.OrdinalIgnoreCase)
-                || gname.Contains("neon", StringComparison.OrdinalIgnoreCase)
-                || g.Buckets.Any(b => b.BucketId.Contains("argon", StringComparison.OrdinalIgnoreCase));
-            if (isArgon)
-            {
-                if (groupArgon) return g;
-                continue;
-            }
-            if (groupArgon) continue;
 
             bool groupThirdParty = gname.Contains("claude", StringComparison.OrdinalIgnoreCase)
                 || gname.Contains("gpt", StringComparison.OrdinalIgnoreCase)
@@ -549,6 +548,15 @@ public class QuotaRefresher
                 return g;
         }
         return null;
+    }
+
+    private static bool IsSeparateArgonGroup(QuotaGroup g)
+    {
+        var gname = g.DisplayName ?? "";
+        return gname.Contains("argon", StringComparison.OrdinalIgnoreCase)
+            || gname.Contains("neon", StringComparison.OrdinalIgnoreCase)
+            || g.Buckets.Any(b => b.BucketId.Contains("argon", StringComparison.OrdinalIgnoreCase)
+                               || b.BucketId.Contains("neon", StringComparison.OrdinalIgnoreCase));
     }
 
     private static QuotaBucket? ChooseStrictestBucket(QuotaGroup group)

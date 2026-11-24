@@ -41,9 +41,17 @@
                             <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
                         </TextBlock>
                     </Border>
+                    <Border CornerRadius="6" Padding="8,2.5" Margin="6,2,0,0" VerticalAlignment="Center"
+                            Background="#22a855f7" BorderBrush="#4da855f7" BorderThickness="1"
+                            ToolTip="已解锁新一代模型（Gemini 4 Carbon / Argon / Neon / Hydrogen 或 Claude 5.5）的账号数量">
+                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="#a855f7">
+                            <Run Text="✦ 新模型 "/>
+                            <Run Text="{Binding NextGenCount, Mode=OneWay}"/>
+                        </TextBlock>
+                    </Border>
                 </StackPanel>
                 <TextBlock Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
-                           Text="模型能力标签 · 双桶与 Argon 独立配额 · 一键全端切号（自动闭启运行中程序）"/>
+                           Text="新老模型套餐代际识别 · Gemini 4 与 Claude 统一双池配额 · 一键全端切号（自动闭启运行中程序）"/>
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -119,6 +127,14 @@
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="异常"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=abnormal, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="abnormal"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="✦ 新模型"
+                                 ToolTip="仅显示已解锁 Gemini 4 系列或 Claude 5.5 系列的新模型套餐账号"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=nextgen, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="nextgen"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="旧模型"
+                                 ToolTip="仅显示未包含 Gemini 4 / Claude 5.5（仅含 Gemini 3.8 / Claude 4.6）的旧模型套餐账号"
+                                 IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=legacy, Mode=OneWay}"
+                                 Command="{Binding SetFilterCommand}" CommandParameter="legacy"/>
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="ULTRA"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=ultra, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="ultra"/>
@@ -231,11 +247,11 @@
 
                                     <Grid Grid.Column="1" Margin="18,14,18,14">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" MinWidth="248"/>
-                                            <ColumnDefinition Width="18"/>
-                                            <ColumnDefinition Width="430"/>
-                                            <ColumnDefinition Width="18"/>
-                                            <ColumnDefinition Width="168"/>
+                                            <ColumnDefinition Width="*" MinWidth="268"/>
+                                            <ColumnDefinition Width="14"/>
+                                            <ColumnDefinition Width="404"/>
+                                            <ColumnDefinition Width="14"/>
+                                            <ColumnDefinition Width="162"/>
                                         </Grid.ColumnDefinitions>
 
                                         <!-- ===== 左列：账号身份 + 生效端 + 套餐 + 优先级 + 可拉取模型能力徽章 ===== -->
@@ -272,17 +288,26 @@
                                                 </Border>
                                             </StackPanel>
 
-                                            <!-- 第 2 行：邮箱 + 套餐 + 优先级 + 最近使用 -->
+                                            <!-- 第 2 行：套餐级别 + 新老模型代际标识 + 优先级 + 邮箱 -->
                                             <StackPanel Orientation="Horizontal" Margin="0,5,0,0" VerticalAlignment="Center">
                                                 <Border CornerRadius="5" Padding="6,1.5" Background="{Binding TierBgColor}" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Tier}" FontSize="10.5" FontWeight="Bold"
                                                                Foreground="{Binding TierColor}"/>
                                                 </Border>
+                                                <Border CornerRadius="5" Padding="6,1.5" Margin="5,0,0,0"
+                                                        Background="{Binding PlanGenerationBgColor}"
+                                                        BorderBrush="{Binding PlanGenerationBorderColor}" BorderThickness="1"
+                                                        VerticalAlignment="Center"
+                                                        ToolTip="{Binding PlanGenerationTooltip}"
+                                                        Visibility="{Binding HasPlanGenerationBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding PlanGenerationLabel}" FontSize="10" FontWeight="Bold"
+                                                               Foreground="{Binding PlanGenerationFgColor}"/>
+                                                </Border>
                                                 <TextBlock Text="{Binding PriorityText}" Style="{DynamicResource TextMuted}"
                                                            FontSize="11" Margin="7,0,0,0" VerticalAlignment="Center"/>
                                                 <TextBlock Text=" · " Style="{DynamicResource TextMuted}" FontSize="11" Opacity="0.5" VerticalAlignment="Center"/>
                                                 <TextBlock Text="{Binding Email}" Style="{DynamicResource TextMuted}" FontSize="11.5"
-                                                           TextTrimming="CharacterEllipsis" MaxWidth="158" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" MaxWidth="195" VerticalAlignment="Center"
                                                            ToolTip="{Binding Email}"/>
                                             </StackPanel>
 

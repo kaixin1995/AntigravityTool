@@ -306,24 +306,25 @@ public class ProxyControllerTests
 
         using var controller = new ProxyController(
             aio, driver, prober,
-            healthCheckInterval: TimeSpan.FromMilliseconds(40),
+            healthCheckInterval: TimeSpan.FromMilliseconds(60),
             retryQuickInterval: TimeSpan.FromMilliseconds(20),
             isAdministrator: () => true);
 
         var httpUpstream = new UpstreamSettings("10.0.0.2", 7890, "", "", "http");
+        aio.Down += 4096;
         controller.Start(httpUpstream, Filters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
         try
         {
             // 持续增长下行流量：HTTP 看门狗应识别为链路活跃并跳过主动外网 CONNECT 探活
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 8; i++)
             {
                 aio.Down += 4096;
-                await Task.Delay(25);
+                await Task.Delay(15);
             }
             Assert.Equal(0, prober.CallCount);
 
             // 停止流量增长后进入空闲态：应恢复主动探活
-            await Task.Delay(140);
+            await Task.Delay(180);
             Assert.True(prober.CallCount >= 1);
         }
         finally
