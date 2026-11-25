@@ -29,6 +29,20 @@ public record PoolMetric(string Name, double WeeklyPct, double FiveHourPct, bool
     };
 }
 
+/// <summary>单个客户端（Desktop / IDE / CLI）的专属运行态、透明代理纳管态、凭据存储介质与可执行路径遥测。</summary>
+public sealed record ClientCardTelemetry(
+    bool IsInstalled,
+    bool IsProcessRunning,
+    string ProcessBadgeText,
+    string ProcessBadgeFg,
+    string ProcessBadgeBg,
+    string ProxyBadgeText,
+    string ProxyBadgeFg,
+    string ProxyBadgeBg,
+    string CredentialStoreText,
+    string PathSummaryText,
+    string FullPathTooltip);
+
 public partial class DashboardViewModel : ObservableObject, IDisposable
 {
     private readonly Action<ProxyState>? _proxyStateHandler;
@@ -64,8 +78,15 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private AccountRowVm? _classicAccountRow;
     [ObservableProperty] private AccountRowVm? _ideAccountRow;
     [ObservableProperty] private AccountRowVm? _agyAccountRow;
+    [ObservableProperty] private AccountRowVm? _currentAccountRow;
+    [ObservableProperty] private string _currentAccountClientsBadge = "";
     [ObservableProperty] private bool _hasCurrentAccount;
+    [ObservableProperty] private bool _showDistinctCurrentAccountBanner;
     [ObservableProperty] private string _currentAccountRefreshTooltip = "立即刷新当前登录客户端账号的最新配额";
+
+    [ObservableProperty] private ClientCardTelemetry _classicTelemetry = DefaultClientTelemetry("Antigravity Desktop");
+    [ObservableProperty] private ClientCardTelemetry _ideTelemetry = DefaultClientTelemetry("Antigravity IDE");
+    [ObservableProperty] private ClientCardTelemetry _agyTelemetry = DefaultClientTelemetry("agy CLI");
 
     // 自动刷新快捷档位（"0"关闭 | "3" | "5" | "10" | "30" | "custom"）
     [ObservableProperty] private string _autoRefreshPresetKey = "5";
@@ -153,6 +174,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         };
         if (state == ProxyState.Stopped)
             ProxyHealthText = "";
+        RefreshClientTelemetries();
     }
 
     public void ApplyInstalledClients(InstalledClientsDiscovery installed)
@@ -252,6 +274,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
 
             var primaryCurrent = ClassicAccount ?? IdeAccount ?? AgyAccount;
             HasCurrentAccount = primaryCurrent is not null;
+            CurrentAccountRow = primaryCurrent is not null && rowMap.TryGetValue(primaryCurrent.Id, out var curRow) ? curRow : null;
+            ShowDistinctCurrentAccountBanner = primaryCurrent is not null && primaryCurrent.Id != BestAccount?.Id;
             CurrentAccountRefreshTooltip = primaryCurrent is not null
                 ? $"仅刷新当前登录账号（{primaryCurrent.DisplayName}）的最新配额"
                 : "尚未识别到当前登录客户端账号，请先切换账号或点击「刷新全部账号」";
@@ -263,6 +287,9 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                 if (IdeAccount?.Id == primaryCurrent.Id) primaryClientLabels.Add("IDE");
                 if (AgyAccount?.Id == primaryCurrent.Id) primaryClientLabels.Add("CLI");
             }
+            CurrentAccountClientsBadge = primaryClientLabels.Count > 0
+                ? $"已同步：{string.Join(" / ", primaryClientLabels)}"
+                : "已同步";
             ActiveAccountDetected?.Invoke(primaryCurrent, string.Join(" / ", primaryClientLabels));
 
             static string FormatClientLabel(Account a)
@@ -285,6 +312,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             ClassicQuotaText = ClassicAccount is not null ? FormatAccountQuotaSnapshot(ClassicAccount) : "";
             IdeQuotaText = IdeAccount is not null ? FormatAccountQuotaSnapshot(IdeAccount) : "";
             AgyQuotaText = AgyAccount is not null ? FormatAccountQuotaSnapshot(AgyAccount) : "";
+
+            await RefreshClientTelemetriesAsync();
 
             // 代理摘要、自身出站出口与自动刷新档位
             RefreshProxySummary();
@@ -491,6 +520,264 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     {
         if (!IsAgyInstalled || LaunchClientRequested is null) return;
         await LaunchClientRequested.Invoke(SwitchTarget.Agy, AgyExePath);
+    }
+
+    [RelayCommand]
+    public void OpenClassicFolder() => OpenExecutableDirectory(ClassicExePath);
+
+    [RelayCommand]
+    public void OpenIdeFolder() => OpenExecutableDirectory(IdeExePath);
+
+    [RelayCommand]
+    public void OpenAgyFolder() => OpenExecutableDirectory(AgyExePath);
+
+    private void OpenExecutableDirectory(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return;
+        try
+        {
+            var trimmed = exePath.Trim().Trim('"');
+            if (System.IO.File.Exists(trimmed))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{trimmed}\"",
+                    UseShellExecute = true,
+                });
+                return;
+            }
+            var dir = System.IO.Path.GetDirectoryName(trimmed);
+            if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = dir,
+                    UseShellExecute = true,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast?.Invoke($"打开目录失败：{ex.Message}");
+        }
+    }
+
+    private (int DesktopCount, int DesktopPid, int LanguageServerCount, int IdeCount, int IdePid, int CliCount, int CliPid) _lastProcessSnapshot;
+
+    private async Task RefreshClientTelemetriesAsync()
+    {
+        _lastProcessSnapshot = await Task.Run(ProbeRunningClientProcesses);
+        RefreshClientTelemetries();
+    }
+
+    private void RefreshClientTelemetries()
+    {
+        var snap = _lastProcessSnapshot;
+        bool proxyRunning = IsProxyRunning;
+        bool proxyDesktopEnabled = AppServices.Config?.Proxy?.Targets?.ProxyDesktop ?? true;
+        bool proxyCliEnabled = AppServices.Config?.Proxy?.Targets?.ProxyCli ?? true;
+
+        ClassicTelemetry = BuildClientTelemetry(
+            kind: "desktop",
+            isInstalled: IsClassicInstalled,
+            exePath: ClassicExePath,
+            account: ClassicAccount,
+            procCount: snap.DesktopCount,
+            primaryPid: snap.DesktopPid,
+            lsCount: snap.LanguageServerCount,
+            proxyTargetEnabled: proxyDesktopEnabled,
+            proxyRunning: proxyRunning,
+            storeName: "state.vscdb + Keyring + 指纹");
+
+        IdeTelemetry = BuildClientTelemetry(
+            kind: "ide",
+            isInstalled: IsIdeInstalled,
+            exePath: IdeExePath,
+            account: IdeAccount,
+            procCount: snap.IdeCount,
+            primaryPid: snap.IdePid,
+            lsCount: 0,
+            proxyTargetEnabled: proxyDesktopEnabled,
+            proxyRunning: proxyRunning,
+            storeName: "IDE 独立 state.vscdb + 指纹");
+
+        AgyTelemetry = BuildClientTelemetry(
+            kind: "cli",
+            isInstalled: IsAgyInstalled,
+            exePath: AgyExePath,
+            account: AgyAccount,
+            procCount: snap.CliCount,
+            primaryPid: snap.CliPid,
+            lsCount: 0,
+            proxyTargetEnabled: proxyCliEnabled,
+            proxyRunning: proxyRunning,
+            storeName: "OAuth 凭据库 + CLI 会话令牌");
+    }
+
+    private static ClientCardTelemetry DefaultClientTelemetry(string name) => new(
+        IsInstalled: false,
+        IsProcessRunning: false,
+        ProcessBadgeText: "检测中…",
+        ProcessBadgeFg: "#64748b",
+        ProcessBadgeBg: "#1a64748b",
+        ProxyBadgeText: "检测中",
+        ProxyBadgeFg: "#64748b",
+        ProxyBadgeBg: "#1a64748b",
+        CredentialStoreText: $"{name} 凭据检测中…",
+        PathSummaryText: "正在扫描本机安装路径…",
+        FullPathTooltip: "");
+
+    private static ClientCardTelemetry BuildClientTelemetry(
+        string kind,
+        bool isInstalled,
+        string? exePath,
+        Account? account,
+        int procCount,
+        int primaryPid,
+        int lsCount,
+        bool proxyTargetEnabled,
+        bool proxyRunning,
+        string storeName)
+    {
+        if (!isInstalled)
+        {
+            return new ClientCardTelemetry(
+                IsInstalled: false,
+                IsProcessRunning: false,
+                ProcessBadgeText: "未检测到安装",
+                ProcessBadgeFg: "#64748b",
+                ProcessBadgeBg: "#1a64748b",
+                ProxyBadgeText: "自动跳过切号与分流",
+                ProxyBadgeFg: "#64748b",
+                ProxyBadgeBg: "#1a64748b",
+                CredentialStoreText: "凭据库：未安装（不误读共享凭据库）",
+                PathSummaryText: "路径：可在「进程代理」或「系统设置」手动指定",
+                FullPathTooltip: "本机未发现该客户端，可在设置页手动指定路径");
+        }
+
+        bool isRunning = procCount > 0;
+        string procText;
+        string procFg;
+        string procBg;
+        if (isRunning)
+        {
+            int totalProcs = procCount + lsCount;
+            procText = $"● 运行中 · {totalProcs} 进程 (PID {primaryPid})";
+            procFg = "#10b981";
+            procBg = "#2010b981";
+        }
+        else if (kind == "cli")
+        {
+            procText = "⌘ 终端就绪";
+            procFg = "#0ea5e9";
+            procBg = "#200ea5e9";
+        }
+        else
+        {
+            procText = "○ 未运行";
+            procFg = "#64748b";
+            procBg = "#1d64748b";
+        }
+
+        string proxyText;
+        string proxyFg;
+        string proxyBg;
+        if (proxyRunning && proxyTargetEnabled)
+        {
+            proxyText = "⚡ 透明代理分流中";
+            proxyFg = "#0ea5e9";
+            proxyBg = "#220ea5e9";
+        }
+        else if (proxyTargetEnabled)
+        {
+            proxyText = "🛡 已纳入代理规则";
+            proxyFg = "#6366f1";
+            proxyBg = "#206366f1";
+        }
+        else
+        {
+            proxyText = "直连未分流";
+            proxyFg = "#64748b";
+            proxyBg = "#1d64748b";
+        }
+
+        string syncStatus = account is not null
+            ? $"✓ 凭据：{storeName}（已同步 {account.DisplayName}）"
+            : $"凭据：{storeName}（待同步）";
+
+        string displayPath = ShortenExecutablePath(exePath);
+        return new ClientCardTelemetry(
+            IsInstalled: true,
+            IsProcessRunning: isRunning,
+            ProcessBadgeText: procText,
+            ProcessBadgeFg: procFg,
+            ProcessBadgeBg: procBg,
+            ProxyBadgeText: proxyText,
+            ProxyBadgeFg: proxyFg,
+            ProxyBadgeBg: proxyBg,
+            CredentialStoreText: syncStatus,
+            PathSummaryText: $"路径：{displayPath}",
+            FullPathTooltip: exePath ?? "");
+    }
+
+    private static string ShortenExecutablePath(string? fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return "自动扫描发现";
+        var norm = fullPath.Trim().Trim('"').Replace('/', '\\');
+        var parts = norm.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length <= 4) return norm;
+        return $"{parts[0]}\\…\\{parts[^3]}\\{parts[^2]}\\{parts[^1]}";
+    }
+
+    private static (int DesktopCount, int DesktopPid, int LanguageServerCount, int IdeCount, int IdePid, int CliCount, int CliPid) ProbeRunningClientProcesses()
+    {
+        int desktopCount = 0, desktopPid = 0, lsCount = 0, ideCount = 0, idePid = 0, cliCount = 0, cliPid = 0;
+        try
+        {
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+            {
+                using (p)
+                {
+                    string name;
+                    try { name = p.ProcessName; }
+                    catch { continue; }
+
+                    if (string.Equals(name, "AntigravityManager", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (name.StartsWith("language_server", StringComparison.OrdinalIgnoreCase))
+                    {
+                        lsCount++;
+                        continue;
+                    }
+
+                    if (string.Equals(name, "agy", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, "antigravity-cli", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cliCount++;
+                        if (cliPid == 0) cliPid = p.Id;
+                        continue;
+                    }
+
+                    if (name.Contains("Antigravity", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (name.Contains("IDE", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ideCount++;
+                            if (idePid == 0) idePid = p.Id;
+                        }
+                        else
+                        {
+                            desktopCount++;
+                            if (desktopPid == 0) desktopPid = p.Id;
+                        }
+                    }
+                }
+            }
+        }
+        catch { /* ignore */ }
+        return (desktopCount, desktopPid, lsCount, ideCount, idePid, cliCount, cliPid);
     }
 
     private static string FormatAccountQuotaSnapshot(Account account)

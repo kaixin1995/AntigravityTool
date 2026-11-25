@@ -112,12 +112,41 @@
                 </Grid>
             </StackPanel>
         </DataTemplate>
+
+        <!-- 客户端卡片专属运行态、透明代理分流态、凭据存储库与安装路径模板（零重复配额） -->
+        <DataTemplate x:Key="ClientCardTelemetryTemplate">
+            <StackPanel ToolTip="{Binding FullPathTooltip}">
+                <!-- 第 1 行：进程运行态徽章 + 内核代理分流态徽章（单行紧凑并列） -->
+                <StackPanel Orientation="Horizontal" Margin="0,1,0,5">
+                    <Border CornerRadius="5" Padding="6,2" Margin="0,0,6,0"
+                            Background="{Binding ProcessBadgeBg}">
+                        <TextBlock Text="{Binding ProcessBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{Binding ProcessBadgeFg}"/>
+                    </Border>
+                    <Border CornerRadius="5" Padding="6,2"
+                            Background="{Binding ProxyBadgeBg}">
+                        <TextBlock Text="{Binding ProxyBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{Binding ProxyBadgeFg}"/>
+                    </Border>
+                </StackPanel>
+
+                <!-- 第 2 行：专属凭据存储介质同步状态 -->
+                <TextBlock Text="{Binding CredentialStoreText}" FontSize="11"
+                           Foreground="{DynamicResource Brush.ContentSub}"
+                           TextTrimming="CharacterEllipsis" Margin="0,0,0,3"/>
+
+                <!-- 第 3 行：真实可执行程序路径 -->
+                <TextBlock Text="{Binding PathSummaryText}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5"
+                           Foreground="{DynamicResource Brush.ContentMuted}"
+                           TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </DataTemplate>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="30,10,30,30" MaxWidth="1100">
+        <StackPanel Margin="30,8,30,18" MaxWidth="1100">
 
             <!-- ========== 页面头部：标题 + 明确区分「刷新当前账号 / 刷新全部账号」 ========== -->
-            <Grid Margin="0,0,0,14">
+            <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -154,7 +183,7 @@
             </Grid>
 
             <!-- ========== 自动刷新频率快捷控制条（关闭 / 3分 / 5分 / 10分 / 30分） ========== -->
-            <Border Style="{DynamicResource CardInset}" Padding="14,8" Margin="0,0,0,16">
+            <Border Style="{DynamicResource CardInset}" Padding="14,7" Margin="0,0,0,12">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -194,7 +223,7 @@
             </Border>
 
             <!-- ========== 第一行：三大等宽 KPI 指标卡（严格等宽列 + 固定 14px 间距） ========== -->
-            <Grid Margin="0,0,0,16">
+            <Grid Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="14"/>
@@ -373,7 +402,7 @@
             </Grid>
 
             <!-- ========== 第二行：最优账号推荐 + 进程代理实况（严格等宽 2 列 + 同基线对齐） ========== -->
-            <Grid Margin="0,0,0,16">
+            <Grid Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="14"/>
@@ -570,18 +599,151 @@
                 </Border>
             </Grid>
 
-            <!-- ========== 第三行：客户端状态与快速启动（严格等宽 3 列 + 每端独立刷新与启动按钮） ========== -->
+            <!-- ========== 第三行：客户端状态与快速启动（顶部单条当前账号配额总览 + 下方三端独立运行/代理/凭据/路径实况） ========== -->
             <Border Style="{DynamicResource Card}">
                 <StackPanel>
-                    <Grid Margin="0,0,0,14">
+                    <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="客户端状态与快速启动" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="未安装客户端自动跳过切号并置灰 · 点击启动前自动检测进程代理"
+                        <TextBlock Grid.Column="1" Text="实时探测各端进程 PID、透明代理纳管状态、凭据存储介质与安装路径"
                                    Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                     </Grid>
+
+                    <!-- 当前全端生效账号单条横向总览（仅当「当前生效账号」与上方「最优推荐账号」不同时展示，彻底杜绝同一账号配额重复出现） -->
+                    <Border Style="{DynamicResource CardInset}" Padding="14,9" Margin="0,0,0,10"
+                            Visibility="{Binding ShowDistinctCurrentAccountBanner, Converter={StaticResource BoolToVis}}">
+                        <Grid DataContext="{Binding CurrentAccountRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="18"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- 左：当前生效账号身份与套餐代际 -->
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" MinWidth="215">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Success}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="当前生效：" FontSize="11.5" Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding DisplayName}" FontSize="13.5" FontWeight="Bold"
+                                               Style="{DynamicResource TextBase}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <Border CornerRadius="5" Padding="5.5,1" Background="{Binding TierBgColor}" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Tier}" FontSize="10" FontWeight="Bold" Foreground="{Binding TierColor}"/>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="5.5,1" Margin="4,0,0,0"
+                                            Background="{Binding PlanGenerationBgColor}"
+                                            BorderBrush="{Binding PlanGenerationBorderColor}" BorderThickness="1"
+                                            VerticalAlignment="Center"
+                                            Visibility="{Binding HasPlanGenerationBadge, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding PlanGenerationLabel}" FontSize="10" FontWeight="Bold"
+                                                   Foreground="{Binding PlanGenerationFgColor}"/>
+                                    </Border>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="13,4,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Email}" FontSize="11" Style="{DynamicResource TextMuted}"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="165" ToolTip="{Binding Email}"/>
+                                    <TextBlock Text=" · " FontSize="11" Style="{DynamicResource TextMuted}" Opacity="0.6"/>
+                                    <TextBlock Text="{Binding DataContext.CurrentAccountClientsBadge, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                               FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Success}"/>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- 右：单行 4 列横向配额条（Gemini 5H | Gemini 周 | Claude 5H | Claude 周） -->
+                            <Grid Grid.Column="2" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Gemini 5H -->
+                                <StackPanel Grid.Column="0" ToolTip="{Binding Gemini5hTip}">
+                                    <Grid Margin="0,0,0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Gemini 5H" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Gemini5hCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"/>
+                                            <TextBlock Text="{Binding Gemini5hDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="Bold"
+                                                       Foreground="{Binding Gemini5hBarColor}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                                 Value="{Binding Gemini5hBar, Mode=OneWay}" Foreground="{Binding Gemini5hBarColor}"/>
+                                </StackPanel>
+
+                                <!-- Gemini 周 -->
+                                <StackPanel Grid.Column="2" ToolTip="{Binding GeminiWeeklyTip}">
+                                    <Grid Margin="0,0,0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Gemini 周" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <TextBlock Text="{Binding GeminiWeeklyCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"/>
+                                            <TextBlock Text="{Binding GeminiWeeklyDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="Bold"
+                                                       Foreground="{Binding GeminiWeeklyBarColor}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                                 Value="{Binding GeminiWeeklyBar, Mode=OneWay}" Foreground="{Binding GeminiWeeklyBarColor}"/>
+                                </StackPanel>
+
+                                <!-- Claude 5H -->
+                                <StackPanel Grid.Column="4" ToolTip="{Binding Claude5hTip}">
+                                    <Grid Margin="0,0,0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Claude 5H" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Claude5hCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"/>
+                                            <TextBlock Text="{Binding Claude5hDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="Bold"
+                                                       Foreground="{Binding Claude5hBarColor}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                                 Value="{Binding Claude5hBar, Mode=OneWay}" Foreground="{Binding Claude5hBarColor}"/>
+                                </StackPanel>
+
+                                <!-- Claude 周 -->
+                                <StackPanel Grid.Column="6" ToolTip="{Binding ClaudeWeeklyTip}">
+                                    <Grid Margin="0,0,0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Claude 周" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"/>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <TextBlock Text="{Binding ClaudeWeeklyCountdown}" FontFamily="{StaticResource Font.Mono}" FontSize="10"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,4,0"/>
+                                            <TextBlock Text="{Binding ClaudeWeeklyDisplay}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5" FontWeight="Bold"
+                                                       Foreground="{Binding ClaudeWeeklyBarColor}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4.5"
+                                                 Value="{Binding ClaudeWeeklyBar, Mode=OneWay}" Foreground="{Binding ClaudeWeeklyBarColor}"/>
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
 
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -593,14 +755,13 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Antigravity Desktop -->
-                        <Border Grid.Column="0" Style="{DynamicResource CardInset}" MinHeight="88">
+                        <Border Grid.Column="0" Style="{DynamicResource CardInset}" MinHeight="96">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
-                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                <Grid Grid.Row="0" Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -611,7 +772,10 @@
                                                 <Style TargetType="Ellipse">
                                                     <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding ClassicActive}" Value="True">
+                                                        <DataTrigger Binding="{Binding IsClassicInstalled}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Info}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding ClassicTelemetry.IsProcessRunning}" Value="True">
                                                             <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
@@ -622,43 +786,29 @@
                                                    Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" FontSize="11.5" Padding="7,4" Margin="0,0,4,0"
-                                                ToolTip="立即刷新 Antigravity Desktop 当前账号的额度"
-                                                Visibility="{Binding ClassicActive, Converter={StaticResource BoolToVis}}"
-                                                Command="{Binding RefreshClassicAccountCommand}"/>
+                                        <Button Style="{DynamicResource BtnGhost}" Content="打开目录" FontSize="11" Padding="7,4" Margin="0,0,4,0"
+                                                ToolTip="在资源管理器中定位 Antigravity Desktop 安装目录"
+                                                Visibility="{Binding IsClassicInstalled, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding OpenClassicFolderCommand}"/>
                                         <Button Style="{DynamicResource BtnQuickLaunch}" Content="启动" Padding="10,4"
                                                 IsEnabled="{Binding IsClassicInstalled}"
                                                 ToolTip="{Binding ClassicLaunchTooltip}"
                                                 Command="{Binding LaunchClassicCommand}"/>
                                     </StackPanel>
                                 </Grid>
-                                <TextBlock Grid.Row="1" Text="{Binding ClassicAccountText}" FontWeight="Medium"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsClassicInstalled}" Value="False">
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                                <ContentControl Grid.Row="2" Content="{Binding ClassicAccountRow}"
-                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
-                                                Visibility="{Binding ClassicActive, Converter={StaticResource BoolToVis}}"/>
+                                <ContentControl Grid.Row="1" Content="{Binding ClassicTelemetry}"
+                                                ContentTemplate="{StaticResource ClientCardTelemetryTemplate}"/>
                             </Grid>
                         </Border>
 
                         <!-- Antigravity IDE -->
-                        <Border Grid.Column="2" Style="{DynamicResource CardInset}" MinHeight="88">
+                        <Border Grid.Column="2" Style="{DynamicResource CardInset}" MinHeight="96">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
-                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                <Grid Grid.Row="0" Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -669,7 +819,10 @@
                                                 <Style TargetType="Ellipse">
                                                     <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding IdeActive}" Value="True">
+                                                        <DataTrigger Binding="{Binding IsIdeInstalled}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Info}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IdeTelemetry.IsProcessRunning}" Value="True">
                                                             <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
@@ -680,43 +833,29 @@
                                                    Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" FontSize="11.5" Padding="7,4" Margin="0,0,4,0"
-                                                ToolTip="立即刷新 Antigravity IDE 当前账号的额度"
-                                                Visibility="{Binding IdeActive, Converter={StaticResource BoolToVis}}"
-                                                Command="{Binding RefreshIdeAccountCommand}"/>
+                                        <Button Style="{DynamicResource BtnGhost}" Content="打开目录" FontSize="11" Padding="7,4" Margin="0,0,4,0"
+                                                ToolTip="在资源管理器中定位 Antigravity IDE 安装目录"
+                                                Visibility="{Binding IsIdeInstalled, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding OpenIdeFolderCommand}"/>
                                         <Button Style="{DynamicResource BtnQuickLaunch}" Content="启动" Padding="10,4"
                                                 IsEnabled="{Binding IsIdeInstalled}"
                                                 ToolTip="{Binding IdeLaunchTooltip}"
                                                 Command="{Binding LaunchIdeCommand}"/>
                                     </StackPanel>
                                 </Grid>
-                                <TextBlock Grid.Row="1" Text="{Binding IdeAccountText}" FontWeight="Medium"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsIdeInstalled}" Value="False">
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                                <ContentControl Grid.Row="2" Content="{Binding IdeAccountRow}"
-                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
-                                                Visibility="{Binding IdeActive, Converter={StaticResource BoolToVis}}"/>
+                                <ContentControl Grid.Row="1" Content="{Binding IdeTelemetry}"
+                                                ContentTemplate="{StaticResource ClientCardTelemetryTemplate}"/>
                             </Grid>
                         </Border>
 
                         <!-- Google Antigravity CLI -->
-                        <Border Grid.Column="4" Style="{DynamicResource CardInset}" MinHeight="88">
+                        <Border Grid.Column="4" Style="{DynamicResource CardInset}" MinHeight="96">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
-                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                <Grid Grid.Row="0" Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -727,7 +866,10 @@
                                                 <Style TargetType="Ellipse">
                                                     <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding AgyActive}" Value="True">
+                                                        <DataTrigger Binding="{Binding IsAgyInstalled}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Info}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding AgyTelemetry.IsProcessRunning}" Value="True">
                                                             <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
@@ -738,31 +880,18 @@
                                                    Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" FontSize="11.5" Padding="7,4" Margin="0,0,4,0"
-                                                ToolTip="立即刷新 agy CLI 当前账号的额度"
-                                                Visibility="{Binding AgyActive, Converter={StaticResource BoolToVis}}"
-                                                Command="{Binding RefreshAgyAccountCommand}"/>
+                                        <Button Style="{DynamicResource BtnGhost}" Content="打开目录" FontSize="11" Padding="7,4" Margin="0,0,4,0"
+                                                ToolTip="在资源管理器中定位 agy CLI 所在目录"
+                                                Visibility="{Binding IsAgyInstalled, Converter={StaticResource BoolToVis}}"
+                                                Command="{Binding OpenAgyFolderCommand}"/>
                                         <Button Style="{DynamicResource BtnQuickLaunch}" Content="启动" Padding="10,4"
                                                 IsEnabled="{Binding IsAgyInstalled}"
                                                 ToolTip="{Binding AgyLaunchTooltip}"
                                                 Command="{Binding LaunchAgyCommand}"/>
                                     </StackPanel>
                                 </Grid>
-                                <TextBlock Grid.Row="1" Text="{Binding AgyAccountText}" FontWeight="Medium"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsAgyInstalled}" Value="False">
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                                <ContentControl Grid.Row="2" Content="{Binding AgyAccountRow}"
-                                                ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
-                                                Visibility="{Binding AgyActive, Converter={StaticResource BoolToVis}}"/>
+                                <ContentControl Grid.Row="1" Content="{Binding AgyTelemetry}"
+                                                ContentTemplate="{StaticResource ClientCardTelemetryTemplate}"/>
                             </Grid>
                         </Border>
                     </Grid>
