@@ -242,6 +242,7 @@ public class ProxyController : IDisposable
     private volatile bool _networkChangedFlag;
     private bool _networkEventsHooked;
     private int _reconnectCount;
+    private long _lastNetworkEventUtcTicks;
     private DateTimeOffset? _lastStartedAt;
     private LocalSocks5RelayBridge? _relayBridge;
 
@@ -499,10 +500,23 @@ public class ProxyController : IDisposable
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
-        => NotifyNetworkOrPowerResume("本机网络地址变更");
+    {
+        long now = DateTimeOffset.UtcNow.UtcTicks;
+        long prev = Interlocked.Read(ref _lastNetworkEventUtcTicks);
+        if (now - prev < TimeSpan.FromSeconds(6).Ticks)
+            return;
+        Interlocked.Exchange(ref _lastNetworkEventUtcTicks, now);
+        NotifyNetworkOrPowerResume("本机网络地址变更");
+    }
 
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
         => NotifyNetworkOrPowerResume(e.IsAvailable ? "网络连接已恢复" : "本机网络暂时断开");
+
+    private ulong SafeGetUploadedBytes()
+    {
+        try { return _aio.GetUploadedBytes(); }
+        catch { return 0; }
+    }
 
     private ulong SafeGetDownloadedBytes()
     {
@@ -510,10 +524,44 @@ public class ProxyController : IDisposable
         catch { return 0; }
     }
 
+    private async Task<(bool Healthy, string Reason)> VerifyLocalRelayHealthyAsync(CancellationToken ct)
+    {
+        LocalSocks5RelayBridge? bridge;
+        lock (_engineGate) bridge = _relayBridge;
+        if (bridge is null) return (true, "OK");
+        if (!bridge.IsAcceptLoopAlive)
+            return (false, "本地中转桥监听已中断");
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+        try
+        {
+            using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            await sock.ConnectAsync(IPAddress.Loopback, bridge.ListenPort, cts.Token).ConfigureAwait(false);
+            using var stream = new NetworkStream(sock, ownsSocket: false);
+            await stream.WriteAsync(new byte[] { 0x05, 0x01, 0x00 }, cts.Token).ConfigureAwait(false);
+            var resp = new byte[2];
+            await stream.ReadExactlyAsync(resp, cts.Token).ConfigureAwait(false);
+            return resp[0] == 0x05 && resp[1] == 0x00
+                ? (true, "OK")
+                : (false, "本地中转桥握手应答异常");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "本地中转桥握手超时");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"本地中转桥连接异常：{ex.Message}");
+        }
+    }
+
     private async Task RunWatchdogLoopAsync(ActiveProfile profile, SemaphoreSlim wake, CancellationToken ct)
     {
         int consecutiveFailures = 0;
+        int zeroDownlinkStallCycles = 0;
         var currentProfile = profile;
+        ulong lastUploadedBytes = SafeGetUploadedBytes();
         ulong lastDownloadedBytes = SafeGetDownloadedBytes();
 
         try
@@ -536,11 +584,41 @@ public class ProxyController : IDisposable
                 bool driverRunning = false;
                 try { driverRunning = _driver.IsServiceRunning(); } catch { driverRunning = false; }
 
-                // HTTP 上游在驱动正常、无网络切换且本周期有真实下行响应流量回传时，跳过主动外网 CONNECT 探活
+                // 统计本周期真实上下行增量：
+                // 1) 若有真实下行流量，说明端到端隧道正在正常回传数据；
+                // 2) 若连续 2 个周期持续有上行请求（deltaUp >= 1024 B）但下行恒为 0 B（有上传无下载黑洞），自动触发全量停启自愈！
+                ulong nowUploadedBytes = SafeGetUploadedBytes();
                 ulong nowDownloadedBytes = SafeGetDownloadedBytes();
-                bool hasFreshDownload = nowDownloadedBytes > lastDownloadedBytes;
+                ulong deltaUp = nowUploadedBytes >= lastUploadedBytes ? nowUploadedBytes - lastUploadedBytes : 0;
+                ulong deltaDown = nowDownloadedBytes >= lastDownloadedBytes ? nowDownloadedBytes - lastDownloadedBytes : 0;
+                lastUploadedBytes = nowUploadedBytes;
                 lastDownloadedBytes = nowDownloadedBytes;
-                if (driverRunning && !forceRecycle && consecutiveFailures == 0
+
+                bool hasFreshDownload = deltaDown > 0;
+                bool trafficBlackhole = false;
+                if (hasFreshDownload)
+                {
+                    zeroDownlinkStallCycles = 0;
+                }
+                else if (deltaUp >= 1024)
+                {
+                    zeroDownlinkStallCycles++;
+                    if (zeroDownlinkStallCycles >= 2)
+                    {
+                        trafficBlackhole = true;
+                        zeroDownlinkStallCycles = 0;
+                    }
+                }
+                else
+                {
+                    zeroDownlinkStallCycles = 0;
+                }
+
+                var (localRelayHealthy, localRelayReason) = await VerifyLocalRelayHealthyAsync(ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) break;
+
+                // HTTP 上游在驱动正常、本地中转桥正常、无网络切换且本周期有真实下行响应流量回传时，跳过主动外网 CONNECT 探活
+                if (driverRunning && localRelayHealthy && !trafficBlackhole && !forceRecycle && consecutiveFailures == 0
                     && currentProfile.Upstream.IsHttp && hasFreshDownload)
                 {
                     continue;
@@ -553,14 +631,14 @@ public class ProxyController : IDisposable
                     && !string.IsNullOrEmpty(probe.ResolvedIp)
                     && !string.Equals(probe.ResolvedIp, currentProfile.ResolvedUpstreamIp, StringComparison.OrdinalIgnoreCase);
 
-                if (driverRunning && probe.Healthy && !forceRecycle && !upstreamIpChanged)
+                if (driverRunning && localRelayHealthy && !trafficBlackhole && probe.Healthy && !forceRecycle && !upstreamIpChanged)
                 {
                     consecutiveFailures = 0;
                     continue;
                 }
 
-                // 仅上游偶发抖动 1 次且驱动仍在运行：2 秒后快速复检，避免 1 秒闪断触发不必要重连
-                if (driverRunning && !probe.Healthy && !forceRecycle && consecutiveFailures == 0)
+                // 仅上游偶发抖动 1 次且驱动与本地中转桥均正常：2 秒后快速复检，避免 1 秒闪断触发不必要重连
+                if (driverRunning && localRelayHealthy && !trafficBlackhole && !probe.Healthy && !forceRecycle && consecutiveFailures == 0)
                 {
                     consecutiveFailures = 1;
                     AppLog.Debug($"[代理看门狗] 上游探活首次异常（{probe.Reason}），{_retryQuickInterval.TotalSeconds:0.#}s 后复检");
@@ -568,6 +646,8 @@ public class ProxyController : IDisposable
                 }
 
                 var triggerReason = !driverRunning ? "netfilter2 驱动未运行"
+                    : !localRelayHealthy ? localRelayReason
+                    : trafficBlackhole ? "检测到有上行无下行假死黑洞，自动执行全量停启恢复"
                     : upstreamIpChanged ? $"上游域名解析 IP 变更为 {probe.ResolvedIp}"
                     : forceRecycle ? "系统网络变更或休眠唤醒"
                     : probe.Reason;
@@ -590,12 +670,24 @@ public class ProxyController : IDisposable
                         SetHealthMessage($"上游已恢复，正在重建拦截引擎（第 {attempt} 次）…");
                         try
                         {
-                            string newIp;
+                            // 先彻底释放旧中转桥与原生拦截器（等同于手动点击「停止代理」）
                             lock (_engineGate)
                             {
                                 if (ct.IsCancellationRequested || State != ProxyState.Reconnecting) break;
                                 DisposeBridgesLocked();
                                 try { _aio.Free(); } catch { /* ignore */ }
+                            }
+
+                            // 生产环境下留出 200ms 供内核驱动与回环套接字彻底排空，再执行全新 aio_init（等同于手动再点「启动代理」）
+                            if (_retryQuickInterval >= TimeSpan.FromSeconds(1))
+                            {
+                                await Task.Delay(200, ct).ConfigureAwait(false);
+                            }
+
+                            string newIp;
+                            lock (_engineGate)
+                            {
+                                if (ct.IsCancellationRequested || State != ProxyState.Reconnecting) break;
                                 newIp = InitializeEngineLocked(
                                     currentProfile.Upstream,
                                     currentProfile.Filters,
@@ -615,6 +707,9 @@ public class ProxyController : IDisposable
                             }
 
                             consecutiveFailures = 0;
+                            zeroDownlinkStallCycles = 0;
+                            lastUploadedBytes = SafeGetUploadedBytes();
+                            lastDownloadedBytes = SafeGetDownloadedBytes();
                             _networkChangedFlag = false;
                             var okMsg = $"已于 {DateTime.Now:HH:mm:ss} 自动重连恢复（累计恢复 {totalReconnects} 次）";
                             SetState(ProxyState.Started, okMsg);

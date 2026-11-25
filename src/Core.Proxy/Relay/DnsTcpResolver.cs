@@ -24,7 +24,7 @@ public sealed class DnsTcpResolver : IDisposable
         "https://8.8.8.8/dns-query",
     };
 
-    private sealed record CacheEntry(byte[] ResponsePayload, DateTimeOffset ExpiresAt);
+    private sealed record CacheEntry(byte[] ResponsePayload, DateTimeOffset FreshUntil, DateTimeOffset StaleUntil);
 
     private readonly UpstreamSettings _upstream;
     private readonly IReadOnlyList<(string Host, int Port)> _dnsServers;
@@ -34,7 +34,9 @@ public sealed class DnsTcpResolver : IDisposable
     private readonly bool _ownsDohClient;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<byte[]?>> _inFlight = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _upstreamConcurrencyGate = new(12, 12);
     private long _preferDohUntilUtcTicks;
+    private int _tcp53Probing;
     private int _loggedFirstSuccess;
     private int _disposed;
 
@@ -127,23 +129,48 @@ public sealed class DnsTcpResolver : IDisposable
         if (resp is { Length: >= 12 })
         {
             int rcode = resp[3] & 0x0F;
-            // NOERROR(0) 缓存 60s，NXDOMAIN(3) 缓存 15s；SERVFAIL 等不缓存
+            // NOERROR(0) 正常缓存 300s（5 分钟）+ 故障兜底保留 60 分钟；NXDOMAIN(3) 缓存 20s；SERVFAIL 等不缓存
             if (rcode is 0 or 3)
             {
-                var ttl = rcode == 0 ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(15);
+                var now = DateTimeOffset.UtcNow;
+                var freshTtl = rcode == 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(20);
+                var staleTtl = rcode == 0 ? TimeSpan.FromMinutes(60) : TimeSpan.FromSeconds(20);
                 if (_cache.Count > 2048)
                     PruneExpiredCache();
-                _cache[cacheKey] = new CacheEntry(resp, DateTimeOffset.UtcNow.Add(ttl));
+                _cache[cacheKey] = new CacheEntry(resp, now.Add(freshTtl), now.Add(staleTtl));
             }
+            return resp;
         }
-        return resp;
+
+        // Stale-If-Error：上游短暂闪断或超时期间，若本地仍有历史有效解析记录，优先返回过期缓存防止客户端报 no such host
+        if (TryGetStaleCached(cacheKey, out var stalePayload))
+        {
+            AppLog.Debug($"[DNS中转] 上游解析超时，已启用 Stale-If-Error 历史缓存兜底：{cacheKey}");
+            return stalePayload;
+        }
+
+        return null;
     }
 
     private async Task<byte[]?> ResolveUpstreamAsync(byte[] query, string label, CancellationToken ct)
     {
+        await _upstreamConcurrencyGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await ResolveUpstreamCoreAsync(query, label, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _upstreamConcurrencyGate.Release();
+        }
+    }
+
+    private async Task<byte[]?> ResolveUpstreamCoreAsync(byte[] query, string label, CancellationToken ct)
+    {
         var sw = Stopwatch.StartNew();
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
         bool preferDoh = _enableDohFallback && _dohClient is not null
-            && DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _preferDohUntilUtcTicks);
+            && nowTicks < Interlocked.Read(ref _preferDohUntilUtcTicks);
 
         // 近期已确认 53 端口受限并成功切到 DoH：直接走 DoH 池化连接
         if (preferDoh)
@@ -157,32 +184,58 @@ public sealed class DnsTcpResolver : IDisposable
             Interlocked.Exchange(ref _preferDohUntilUtcTicks, 0);
         }
 
-        // 策略 1：优先走用户配置的主 TCP DNS 服务器
-        if (_dnsServers.Count > 0 && !ct.IsCancellationRequested)
+        // 策略 1：优先走用户配置的主 TCP DNS 服务器。
+        // 单飞探测保护：当开启 DoH 回退时，同一时刻最多只允许 1 条请求去探测 TCP:53，
+        // 其余并发查询直接走 DoH (TCP 443)，彻底杜绝 50 路并发连接同时卡在不可用的 TCP:53 上打死上游代理。
+        bool canProbeTcp53 = _dnsServers.Count > 0 && !ct.IsCancellationRequested;
+        bool acquiredSingleProbe = false;
+        if (canProbeTcp53 && _enableDohFallback && _dohClient is not null)
         {
-            var (h0, p0) = _dnsServers[0];
-            var primaryResp = await QueryDnsOverTcpViaProxyAsync(query, h0, p0, ct).ConfigureAwait(false);
-            if (primaryResp is { Length: >= 12 })
+            acquiredSingleProbe = Interlocked.CompareExchange(ref _tcp53Probing, 1, 0) == 0;
+            canProbeTcp53 = acquiredSingleProbe;
+        }
+
+        if (canProbeTcp53)
+        {
+            try
             {
-                LogFirstSuccess(label, $"TCP {h0}:{p0}", sw.ElapsedMilliseconds);
-                return primaryResp;
+                var (h0, p0) = _dnsServers[0];
+                var primaryResp = await QueryDnsOverTcpViaProxyAsync(query, h0, p0, ct).ConfigureAwait(false);
+                if (primaryResp is { Length: >= 12 })
+                {
+                    LogFirstSuccess(label, $"TCP {h0}:{p0}", sw.ElapsedMilliseconds);
+                    return primaryResp;
+                }
+            }
+            finally
+            {
+                if (acquiredSingleProbe)
+                    Interlocked.Exchange(ref _tcp53Probing, 0);
             }
         }
 
-        // 策略 2：主 TCP DNS 失败时立即尝试 DoH (TCP 443)，避免上游封禁 53 端口时连等多次超时
+        // 策略 2：主 TCP DNS 失败（或已有其他线程正在探测 TCP:53）时立即使用 DoH (TCP 443)
         if (_enableDohFallback && _dohClient is not null && !preferDoh && !ct.IsCancellationRequested)
         {
             var dohResp = await TryQueryAllDohAsync(query, ct).ConfigureAwait(false);
             if (dohResp is { Length: >= 12 })
             {
-                Interlocked.Exchange(ref _preferDohUntilUtcTicks, DateTimeOffset.UtcNow.AddMinutes(5).UtcTicks);
-                AppLog.Info($"[DNS中转] 上游 TCP:53 不可用，已自动切换并优先使用 DoH (TCP 443) 解析（{sw.ElapsedMilliseconds}ms）");
+                if (acquiredSingleProbe)
+                {
+                    long prevTicks = Interlocked.Exchange(
+                        ref _preferDohUntilUtcTicks,
+                        DateTimeOffset.UtcNow.AddMinutes(30).UtcTicks);
+                    if (prevTicks <= nowTicks)
+                    {
+                        AppLog.Info($"[DNS中转] 上游 TCP:53 不可用，已自动切换并优先使用 DoH (TCP 443) 解析（记忆 30 分钟，耗时 {sw.ElapsedMilliseconds}ms）");
+                    }
+                }
                 Interlocked.Exchange(ref _loggedFirstSuccess, 1);
                 return dohResp;
             }
         }
 
-        // 策略 3：回退备用 TCP DNS 服务器
+        // 策略 3：回退备用 TCP DNS 服务器（仅在未开启 DoH 或 DoH 也失败时尝试）
         for (int i = 1; i < _dnsServers.Count; i++)
         {
             if (ct.IsCancellationRequested) return null;
@@ -333,7 +386,24 @@ public sealed class DnsTcpResolver : IDisposable
     {
         if (_cache.TryGetValue(key, out var entry))
         {
-            if (entry.ExpiresAt > DateTimeOffset.UtcNow)
+            var now = DateTimeOffset.UtcNow;
+            if (entry.FreshUntil > now)
+            {
+                payload = entry.ResponsePayload;
+                return true;
+            }
+            if (entry.StaleUntil <= now)
+                _cache.TryRemove(key, out _);
+        }
+        payload = Array.Empty<byte>();
+        return false;
+    }
+
+    private bool TryGetStaleCached(string key, out byte[] payload)
+    {
+        if (_cache.TryGetValue(key, out var entry))
+        {
+            if (entry.StaleUntil > DateTimeOffset.UtcNow)
             {
                 payload = entry.ResponsePayload;
                 return true;
@@ -349,7 +419,7 @@ public sealed class DnsTcpResolver : IDisposable
         var now = DateTimeOffset.UtcNow;
         foreach (var kv in _cache)
         {
-            if (kv.Value.ExpiresAt <= now)
+            if (kv.Value.StaleUntil <= now)
                 _cache.TryRemove(kv.Key, out _);
         }
         if (_cache.Count > 2048)

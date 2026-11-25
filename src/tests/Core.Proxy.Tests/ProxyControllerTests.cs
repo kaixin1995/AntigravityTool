@@ -347,4 +347,43 @@ public class ProxyControllerTests
         var third = Core.Common.Discovery.ClientDiscoveryService.DiscoverInstalledClients(cfg);
         Assert.NotSame(first, third); // 失效后重新扫描
     }
+
+    [Fact]
+    public async Task Watchdog_ZeroDownlinkBlackhole_AutoRecyclesEngineAndRecovers()
+    {
+        var aio = new MockAio { Up = 1000, Down = 0 };
+        var driver = new MockDriverService();
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "192.168.3.3", "OK"));
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromMilliseconds(35),
+            retryQuickInterval: TimeSpan.FromMilliseconds(20),
+            isAdministrator: () => true);
+
+        var reconnectedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.Reconnected += count => reconnectedTcs.TrySetResult(count);
+
+        controller.Start(Upstream, Filters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
+        try
+        {
+            // 模拟截图场景：上游探活仍返回 Healthy，但连续多个周期仅有上传增量（↑ >= 1 KiB）且下载恒为 0 B
+            for (int i = 0; i < 6 && !reconnectedTcs.Task.IsCompleted; i++)
+            {
+                aio.Up += 2048;
+                await Task.Delay(35);
+            }
+
+            var completed = await Task.WhenAny(reconnectedTcs.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+            Assert.Same(reconnectedTcs.Task, completed);
+            Assert.Equal(1, await reconnectedTcs.Task);
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.True(aio.FreeCount >= 1);
+            Assert.True(aio.InitCount >= 2);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
 }

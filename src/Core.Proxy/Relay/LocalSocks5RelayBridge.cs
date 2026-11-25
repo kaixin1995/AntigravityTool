@@ -26,11 +26,13 @@ public sealed class LocalSocks5RelayBridge : IDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<IDisposable, byte> _activeHandles = new();
+    private int _acceptLoopAlive = 1;
     private int _disposed;
 
     public int ListenPort { get; }
     public bool IsHttpRelay => _upstream.IsHttp;
     public bool IsDnsTcpRelay => _enableDnsOverTcp;
+    public bool IsAcceptLoopAlive => Volatile.Read(ref _acceptLoopAlive) == 1 && Volatile.Read(ref _disposed) == 0;
 
     public LocalSocks5RelayBridge(
         UpstreamSettings upstream,
@@ -71,24 +73,47 @@ public sealed class LocalSocks5RelayBridge : IDisposable
 
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        try
         {
-            Socket client;
-            try
+            while (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
             {
-                client = await _listener.AcceptSocketAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (ObjectDisposedException) { break; }
-            catch (SocketException) { break; }
-            catch (Exception ex)
-            {
-                AppLog.Debug($"[本地中转桥] Accept 异常：{ex.Message}");
-                continue;
-            }
+                Socket client;
+                try
+                {
+                    client = await _listener.AcceptSocketAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException) when (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                        break;
+                    AppLog.Warn($"[本地中转桥] Accept 偶发异常（已自动恢复继续监听）：{ex.Message}");
+                    try { await Task.Delay(25, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                    continue;
+                }
 
-            client.NoDelay = true;
-            _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+                try
+                {
+                    client.NoDelay = true;
+                    _ = Task.Run(() => HandleClientAsync(client, ct));
+                }
+                catch
+                {
+                    ForceCloseHandle(client);
+                }
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _acceptLoopAlive, 0);
         }
     }
 
@@ -625,19 +650,43 @@ public sealed class LocalSocks5RelayBridge : IDisposable
                 ?? throw new SocketException((int)SocketError.HostNotFound);
         }
 
-        var socket = new Socket(targetIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
-        {
-            NoDelay = true,
-        };
+        List<Socket>? quarantined = null;
         try
         {
-            await socket.ConnectAsync(targetIp, port, ct).ConfigureAwait(false);
-            return socket;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                var socket = new Socket(targetIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                {
+                    NoDelay = true,
+                };
+                try
+                {
+                    await socket.ConnectAsync(targetIp, port, ct).ConfigureAwait(false);
+                    return socket;
+                }
+                catch (InvalidOperationException ex) when (attempt < 2 && ex.Message.Contains("completion port", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 进程内原生驱动与托管套接字偶发句柄号复用冲突：暂存旧句柄迫使系统分配新句柄号重试
+                    quarantined ??= new List<Socket>(2);
+                    quarantined.Add(socket);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            }
+            throw new SocketException((int)SocketError.SocketError);
         }
-        catch
+        finally
         {
-            socket.Dispose();
-            throw;
+            if (quarantined is not null)
+            {
+                foreach (var q in quarantined)
+                {
+                    try { q.Dispose(); } catch { }
+                }
+            }
         }
     }
 
