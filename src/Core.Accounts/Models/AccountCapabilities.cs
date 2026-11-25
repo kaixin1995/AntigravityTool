@@ -106,6 +106,13 @@ public static class AccountCapabilityExtractor
         bool groupMentionsG4 = groups.Any(g => ContainsCI(g.DisplayName, "gemini 4") || ContainsCI(g.Description, "gemini 4"));
         bool hasGemini4 = g4Elements.Count > 0 || gemini4Models.Count > 0 || groupMentionsG4;
 
+        // 区分新老套餐的唯一核心指标：是否拥有 Gemini 4 Argon 或 Gemini 4 Neon
+        // （Google 默认向新老套餐均下放了基础的 Gemini 4 Hydrogen，因此仅含 Hydrogen 不代表新模型套餐）
+        bool groupMentionsArgonOrNeon = groups.Any(g =>
+            ContainsCI(g.DisplayName, "argon") || ContainsCI(g.Description, "argon")
+            || ContainsCI(g.DisplayName, "neon") || ContainsCI(g.Description, "neon"));
+        bool hasArgonOrNeon = argonModels.Count > 0 || neonModels.Count > 0 || groupMentionsArgonOrNeon;
+
         // 2. 识别 Claude 模型与最高版本号（如 Claude 5.5 vs Claude 4.6）
         var claudeModels = models.Where(m =>
             m.Name.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
@@ -127,8 +134,8 @@ public static class AccountCapabilityExtractor
         bool hasClaude5Plus = bestClaudeVer.Major >= 5
             || groups.Any(g => ContainsCI(g.Description, "claude opus 5") || ContainsCI(g.Description, "claude sonnet 5"));
 
-        // 3. 新老套餐是否有新模型的核心判定标准
-        bool hasNextGenModels = hasGemini4 || hasClaude5Plus;
+        // 3. 新老套餐是否有新模型的核心判定标准（严格以 Argon / Neon 为准）
+        bool hasNextGenModels = hasArgonOrNeon;
         bool isLegacyModelPlan = !hasNextGenModels && models.Count > 0;
 
         string planGenLabel = "";
@@ -138,16 +145,17 @@ public static class AccountCapabilityExtractor
         {
             planGenLabel = "✦ 新模型";
             planGenKind = "nextgen";
-            var g4Desc = g4Elements.Count > 0 ? $"Gemini 4（{string.Join(" / ", g4Elements)}）" : "Gemini 4";
+            var g4Desc = g4Elements.Count > 0 ? $"Gemini 4（{string.Join(" / ", g4Elements)}）" : "Gemini 4 Argon / Neon";
             var cDesc = claudeVerLabel is not null ? $" + {claudeVerLabel}" : "";
-            planGenTooltip = $"新一代模型套餐：已解锁 {g4Desc}{cDesc}（共 {models.Count} 个可用模型）";
+            planGenTooltip = $"新一代模型套餐（已解锁 Argon / Neon 专享模型）：包含 {g4Desc}{cDesc}（共 {models.Count} 个可用模型）";
         }
         else if (isLegacyModelPlan)
         {
             planGenLabel = "旧模型";
             planGenKind = "legacy";
+            var baseGDesc = hydrogenModels.Count > 0 ? "默认基础 Hydrogen 与 Gemini 3.8 / 3.5" : "Gemini 3.8 / 3.5";
             var cDesc = claudeVerLabel is not null ? $" + {claudeVerLabel}" : "";
-            planGenTooltip = $"旧版模型套餐：当前仅开放上一代基础模型（Gemini 3.8 / 3.5{cDesc}，共 {models.Count} 个模型），未开放 Gemini 4 与 Claude 5.5";
+            planGenTooltip = $"旧版模型套餐（未解锁 Argon / Neon）：当前仅含 {baseGDesc}{cDesc}（共 {models.Count} 个模型）";
         }
 
         // 4. 提取 Gemini 版本号列表（如 ["4", "3.8"] 或 ["3.8", "3.5"]）
@@ -164,42 +172,38 @@ public static class AccountCapabilityExtractor
         if (hasGemini4 && !geminiVersions.Contains("4"))
             geminiVersions.Insert(0, "4");
 
-        // 5. 构建能力徽章（始终包含 Gemini 代际徽章，使新老套餐一眼区分且保持单行紧凑对齐）
-        if (hasGemini4)
+        // 5. 构建能力徽章（仅拥有 Argon / Neon 的新模型套餐展示 ✦ 徽章；仅含默认 Hydrogen 的旧套餐展示灰色基础徽章）
+        if (hasNextGenModels)
         {
             var otherG4 = argonModels.Concat(neonModels).Concat(hydrogenModels).Distinct().ToList();
-            if (carbonModels.Count > 0 && otherG4.Count > 0)
+            if (carbonModels.Count > 0)
             {
                 badges.Add(new ModelCapabilityBadge(
-                    "✦ Carbon · G4",
+                    "✦ Argon/Neon · G4",
                     "rose",
-                    $"已解锁 Gemini 4 全系模型（{string.Join(" / ", g4Elements)}，统一共享 Gemini 主配额池）：" + FormatModelNames(gemini4Models)));
-            }
-            else if (carbonModels.Count > 0)
-            {
-                badges.Add(new ModelCapabilityBadge(
-                    "✦ Carbon",
-                    "rose",
-                    "已解锁旗舰 Gemini 4 Carbon：" + FormatModelNames(carbonModels)));
+                    $"已解锁 Gemini 4 Argon / Neon / Carbon 全系专享模型（{string.Join(" / ", g4Elements)}，统一共享 Gemini 主配额池）：" + FormatModelNames(gemini4Models)));
             }
             else if (hydrogenModels.Count > 0)
             {
-                var extra = g4Elements.Where(e => e != "Hydrogen").ToList();
-                var tipPrefix = extra.Count > 0
-                    ? $"已解锁 Gemini 4（含 {string.Join(" / ", g4Elements)}）："
-                    : "已解锁 Gemini 4 Hydrogen 系列：";
                 badges.Add(new ModelCapabilityBadge(
-                    "✦ Hydrogen",
+                    "✦ Argon / Neon",
                     "purple",
-                    tipPrefix + FormatModelNames(otherG4)));
+                    $"已解锁 Gemini 4（含 {string.Join(" / ", g4Elements)}）：" + FormatModelNames(otherG4)));
             }
             else
             {
                 badges.Add(new ModelCapabilityBadge(
-                    g4Elements.Count > 0 ? $"✦ G4 {string.Join("/", g4Elements)}" : "✦ Gemini 4",
+                    "✦ Argon / Neon",
                     "purple",
-                    "已解锁 Gemini 4 系列：" + FormatModelNames(gemini4Models)));
+                    "已解锁 Gemini 4 Argon / Neon 专享系列：" + FormatModelNames(gemini4Models)));
             }
+        }
+        else if (hydrogenModels.Count > 0)
+        {
+            badges.Add(new ModelCapabilityBadge(
+                "Hydrogen · 3.8",
+                "muted",
+                "仅含默认开放的基础 Gemini 4 Hydrogen 与 3.8（未解锁 Argon / Neon 新模型）：" + FormatModelNames(hydrogenModels)));
         }
         else if (geminiVersions.Count > 0)
         {
@@ -207,7 +211,7 @@ public static class AccountCapabilityExtractor
             badges.Add(new ModelCapabilityBadge(
                 $"Gemini {geminiVersions[0]}",
                 "muted",
-                "仅开放上一代 Gemini 基础模型（无 Gemini 4）：" + FormatModelNames(g3Models)));
+                "仅开放基础 Gemini 模型（未解锁 Argon / Neon）：" + FormatModelNames(g3Models)));
         }
 
         if (claudeVerLabel is not null)

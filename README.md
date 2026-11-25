@@ -31,7 +31,7 @@
 
 1. **无需开全局 VPN / TUN 网卡**：基于 `netfilter2` 内核驱动按**进程路径**精准分流，只代理 `Antigravity.exe`、`language_server.exe` 与 `agy.exe`，完全不影响微信、WPS、浏览器与国内软件直连。
 2. **彻底告别 `lookup oauth2.googleapis.com: no such host`**：许多 SOCKS5 节点不支持 UDP，或仅提供 HTTP 代理端口。本工具内置 **`LocalSocks5RelayBridge` + `DnsTcpResolver`**，将客户端的 UDP DNS 查询在本地转为**纯 TCP DNS / DoH (TCP 443)** 经上游代理安全解析，**100% 摆脱上游 UDP 依赖**。
-3. **一眼区分「新模型套餐」与「旧模型套餐」**：同样是 `PRO` 或 `FREE` 账号，有的已解锁 **Gemini 4 全系（`Carbon / Argon / Neon / Hydrogen`）+ Claude 5.5**，有的仍停留在 **Gemini 3.8 + Claude 4.6**。程序自动探测模型目录并标注 **`✦ 新模型`** 与 **`旧模型`**。
+3. **一眼区分「新模型套餐」与「旧模型套餐」**：由于 Google 默认向新老套餐均开放了基础款 `Gemini 4 Hydrogen`，仅凭 `Hydrogen` 无法区分套餐代际；本程序严格依据账号是否解锁 **`Gemini 4 Argon / Neon`** 核心高阶模型，精准标注 **`✦ 新模型`**（解锁 `Argon / Neon / Carbon + Claude 5.5`）与 **`旧模型`**（仅含默认 `Hydrogen + Gemini 3.8 + Claude 4.6`）。
 4. **适配 Google 最新统一双池配额（5H + 周配额）**：同步监控每个账号的 **5 小时滑动窗口（5H）** 与 **7 天周配额** 进度条及精确重置倒计时，切号时一键同步所有已安装客户端并自动闭启运行中的程序。
 
 ---
@@ -106,12 +106,12 @@
 - **方式 B（Token / 备份批量导入）**：点击 **「批量导入」**，支持直接粘贴单行/多行 `1//0xxx` Refresh Token，或粘贴导出的 JSON 备份数组。
 
 #### 2. 如何一眼看懂「新老套餐代际」与模型能力徽章？
-同样是 `PRO` 或 `FREE` 账号，开放的模型存在代际差异。程序在套餐标签旁自动给出代际标识，并支持在筛选栏按 **`✦ 新模型`** / **`旧模型`** 一键过滤：
+同样是 `PRO` 或 `FREE` 账号，开放的模型存在代际差异（注：Google 默认向新老套餐均开放了 `Gemini 4 Hydrogen`，因此不能以 `Hydrogen` 区分代际，必须以 **`Gemini 4 Argon / Neon`** 为准）。程序在套餐标签旁自动给出代际标识，并支持在筛选栏按 **`✦ 新模型`** / **`旧模型`** 一键过滤：
 
 | 代际标签 | 判定标准 | 解锁模型阵容 | 卡片底部能力徽章 |
 | :--- | :--- | :--- | :--- |
-| **`✦ 新模型`** | 模型目录包含 **Gemini 4 系列**（`Carbon / Argon / Neon / Hydrogen / Orchestrator`）或 **Claude 5.x 系列** | 最高 32 个模型（含 `Gemini 4 Carbon`、`Argon`、`Neon`、`Hydrogen`、`Claude Opus/Sonnet 5.5`、`GPT-OSS 120B`） | `✦ Carbon · G4`（或 `✦ Hydrogen`） + `Claude 5.5` + `GPT-120B` |
-| **`旧模型`** | 模型目录**不含**任何 Gemini 4 与 Claude 5.x 模型 | 9 个基础模型（仅 `Gemini 3.8 Flash`、`Gemini 3.5 Flash Lite`、`Claude 4.6`、`GPT-OSS 120B`） | `Gemini 3.8` + `Claude 4.6` + `GPT-120B` |
+| **`✦ 新模型`** | 模型目录包含 **`Gemini 4 Argon`** 或 **`Gemini 4 Neon`** | 32 个全系模型（含 `Gemini 4 Argon`、`Neon`、`Carbon`、`Hydrogen`、`Claude Opus/Sonnet 5.5`、`GPT-OSS 120B`） | `✦ Argon/Neon · G4`（或 `✦ Argon / Neon`） + `Claude 5.5` + `GPT-120B` |
+| **`旧模型`** | 模型目录**不含** `Gemini 4 Argon` 与 `Neon`（即使默认带有 `Hydrogen`） | 15 个或 9 个基础模型（仅含默认 `Gemini 4 Hydrogen`、`Gemini 3.8 Flash`、`Claude 4.6`、`GPT-OSS 120B`） | `Hydrogen · 3.8`（或 `Gemini 3.8`） + `Claude 4.6` + `GPT-120B` |
 
 > **小贴士**：鼠标悬停在卡片底部的 **`N 个模型`** 徽章上，或点击卡片右侧的 **「详情」**，即可查看该账号下每一个具体模型的剩余百分比与重置时间，还可在详情弹窗中为账号绑定**独立设备指纹**。
 

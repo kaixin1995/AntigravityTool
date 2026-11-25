@@ -304,7 +304,9 @@ public class OAuthDiagnosticsTests
 
         var caps = AccountCapabilityExtractor.Analyze(acc);
         Assert.Equal("PRO", caps.EffectiveTier);
-        Assert.Contains(caps.Badges, b => b.Label == "✦ Hydrogen");
+        Assert.True(caps.HasNextGenModels);
+        Assert.False(caps.IsLegacyModelPlan);
+        Assert.Contains(caps.Badges, b => b.Label == "✦ Argon / Neon");
         Assert.Contains(caps.Badges, b => b.Label == "Claude 5.5");
         Assert.Contains(caps.Badges, b => b.Label == "GPT-120B");
         Assert.Equal("Gemini 4 / 3.8", caps.GeminiVersionTitle);
@@ -404,13 +406,13 @@ public class OAuthDiagnosticsTests
         Assert.Equal("✦ 新模型", newCaps.PlanGenerationLabel);
         Assert.Equal("nextgen", newCaps.PlanGenerationKind);
         Assert.Equal(new[] { "Carbon", "Argon", "Neon", "Hydrogen" }, newCaps.Gemini4Elements);
-        Assert.Contains(newCaps.Badges, b => b.Label == "✦ Carbon · G4");
+        Assert.Contains(newCaps.Badges, b => b.Label == "✦ Argon/Neon · G4");
         Assert.Contains(newCaps.Badges, b => b.Label == "Claude 5.5");
         Assert.Contains(newCaps.Badges, b => b.Label == "GPT-120B");
         // 统一双池政策下不再渲染重复的第 3 条 Argon 进度条
         Assert.False(newCaps.HasArgonQuota);
 
-        // 2. 旧模型 PRO 套餐（同为 g1-pro-tier，但无 Gemini 4 且无 Claude 5.5，仅含 Gemini 3.8 与 Claude 4.6）
+        // 2. 旧模型 PRO 套餐（Google 默认向新老套餐均开放 Gemini 4 Hydrogen，但旧套餐无 Argon 与 Neon）
         var legacyPro = new Account
         {
             Email = "kaixin@gmail.com",
@@ -421,7 +423,7 @@ public class OAuthDiagnosticsTests
                 new()
                 {
                     DisplayName = "Gemini Models",
-                    Description = "Models within this group: Gemini 3.8 Flash",
+                    Description = "Models within this group: Gemini 4 Hydrogen, Gemini 3.8 Flash",
                     Buckets =
                     {
                         new QuotaBucket { BucketId = "gemini-weekly", Window = "weekly", RemainingFraction = 1.0, ResetTime = resetWk },
@@ -441,6 +443,7 @@ public class OAuthDiagnosticsTests
             },
             Models = new List<ModelQuota>
             {
+                new() { Name = "gemini-4-hydrogen-high", DisplayName = "Gemini 4 Hydrogen (High)", Percentage = 100, ResetTime = resetWk },
                 new() { Name = "gemini-3.8-flash-high", DisplayName = "Gemini 3.8 Flash (High)", Percentage = 100, ResetTime = resetWk },
                 new() { Name = "gemini-3.5-flash-lite", DisplayName = "Gemini 3.5 Flash Lite", Percentage = 100, ResetTime = reset5h },
                 new() { Name = "claude-opus-4-6-thinking", DisplayName = "Claude Opus 4.6 (Thinking)", Percentage = 100, ResetTime = resetWk },
@@ -455,8 +458,8 @@ public class OAuthDiagnosticsTests
         Assert.True(legacyCaps.IsLegacyModelPlan);
         Assert.Equal("旧模型", legacyCaps.PlanGenerationLabel);
         Assert.Equal("legacy", legacyCaps.PlanGenerationKind);
-        Assert.Empty(legacyCaps.Gemini4Elements);
-        Assert.Contains(legacyCaps.Badges, b => b.Label == "Gemini 3.8");
+        Assert.Equal(new[] { "Hydrogen" }, legacyCaps.Gemini4Elements);
+        Assert.Contains(legacyCaps.Badges, b => b.Label == "Hydrogen · 3.8" && b.Kind == "muted");
         Assert.Contains(legacyCaps.Badges, b => b.Label == "Claude 4.6");
         Assert.Contains(legacyCaps.Badges, b => b.Label == "GPT-120B");
         Assert.False(legacyCaps.HasArgonQuota);
