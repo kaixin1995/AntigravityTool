@@ -7,125 +7,214 @@
   <img src="https://img.shields.io/badge/License-GPLv3%20%2F%20CC%20BY--NC--SA%204.0-F59E0B" alt="License"/>
 </p>
 
-一个专为 **Google Antigravity**（Desktop / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面管理工具，将 **「多账号配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」** 与 **「基于 `netfilter2` 内核驱动的进程级透明代理（支持 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 合二为一。
+专为 **Google Antigravity**（Desktop 桌面版 / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面工作台，将 **「多账号 5H & 周配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」** 与 **「基于 `netfilter2` 内核驱动的指定进程透明代理（原生兼容 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 合二为一。
 
 ---
 
-## 界面预览
+## 目录
 
-![Antigravity Account Manager 账号管理与配额总览](docs/images/accounts-preview.jpg)
+- [核心解决的痛点](#核心解决的痛点)
+- [参考与致谢（Acknowledgements）](#参考与致谢acknowledgements)
+- [全界面高清预览](#全界面高清预览)
+- [三步上手：保姆级图文操作指南](#三步上手保姆级图文操作指南)
+  - [第一步：配置代理与网络（进程代理页）](#第一步配置代理与网络进程代理页)
+  - [第二步：添加账号、区分新老套餐与一键切号（账号管理页）](#第二步添加账号区分新老套餐与一键切号账号管理页)
+  - [第三步：日常监控、最优推荐与快速启动（仪表盘与系统设置）](#第三步日常监控最优推荐与快速启动仪表盘与系统设置)
+- [从源码构建与发布](#从源码构建与发布)
+- [常见问题排查（FAQ）](#常见问题排查faq)
+- [项目结构](#项目结构)
+- [开源协议与合规声明](#开源协议与合规声明)
+
+---
+
+## 核心解决的痛点
+
+1. **无需开全局 VPN / TUN 网卡**：基于 `netfilter2` 内核驱动按**进程路径**精准分流，只代理 `Antigravity.exe`、`language_server.exe` 与 `agy.exe`，完全不影响微信、WPS、浏览器与国内软件直连。
+2. **彻底告别 `lookup oauth2.googleapis.com: no such host`**：许多 SOCKS5 节点不支持 UDP，或仅提供 HTTP 代理端口。本工具内置 **`LocalSocks5RelayBridge` + `DnsTcpResolver`**，将客户端的 UDP DNS 查询在本地转为**纯 TCP DNS / DoH (TCP 443)** 经上游代理安全解析，**100% 摆脱上游 UDP 依赖**。
+3. **一眼区分「新模型套餐」与「旧模型套餐」**：同样是 `PRO` 或 `FREE` 账号，有的已解锁 **Gemini 4 全系（`Carbon / Argon / Neon / Hydrogen`）+ Claude 5.5**，有的仍停留在 **Gemini 3.8 + Claude 4.6**。程序自动探测模型目录并标注 **`✦ 新模型`** 与 **`旧模型`**。
+4. **适配 Google 最新统一双池配额（5H + 周配额）**：同步监控每个账号的 **5 小时滑动窗口（5H）** 与 **7 天周配额** 进度条及精确重置倒计时，切号时一键同步所有已安装客户端并自动闭启运行中的程序。
 
 ---
 
 ## 参考与致谢（Acknowledgements）
 
-站在巨人的肩膀上，本项目核心设计参考并复用了以下优秀开源项目，特此致谢：
+本项目站在以下两个优秀开源项目的肩膀上构建，特此致谢：
 
-1. **[lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)**（`CC BY-NC-SA 4.0`）
-   - 移植并演进了其 Google OAuth 多客户端授权管线、`cloudcode-pa.googleapis.com/v1internal` 配额拉取、跨客户端（`state.vscdb` / Keyring / `storage.json` 设备指纹）切号逻辑，界面视觉风格亦参考其现代化卡片布局。
-2. **[netchx/netch](https://github.com/netchx/netch)**（`GPLv3`，v1.9.7）
-   - 进程透明代理层复用了 Netch v1.9.7 的原生二进制组件（`Redirector.bin` + `nfapi.dll` + `nfdriver.sys` `netfilter2` WFP 内核驱动），并在 C# 托管层在其之上扩展了**内置 SOCKS5 中转桥（`LocalSocks5RelayBridge`）**与**纯 TCP / DoH DNS 解析器（`DnsTcpResolver`）**，彻底解决无 UDP 代理节点与 HTTP 代理节点的兼容性问题。
-
-> **定位边界**：本项目专注于**本地客户端账号切换、模型配额监控与进程级透明代理**，明确不做 API 反代网关、模型路由映射或多协议节点订阅管理（SS / VMess / VLESS 等请交由您的上游客户端处理）。
+| 参考项目 | 开源协议 | 本项目借鉴与复用说明 |
+| :--- | :--- | :--- |
+| **[lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)** | `CC BY-NC-SA 4.0` | 参考并移植了其 Google OAuth 多客户端授权管线、`cloudcode-pa.googleapis.com/v1internal` 配额拉取、跨客户端（`state.vscdb` / Keyring / `storage.json` 设备指纹）切号机制，界面卡片布局亦致敬其现代视觉风格。 |
+| **[netchx/netch](https://github.com/netchx/netch)** (v1.9.7) | `GPLv3` | 进程透明代理层复用了 Netch v1.9.7 的原生二进制组件（`Redirector.bin` + `nfapi.dll` + `nfdriver.sys`），并在 C# 托管层扩展了**内置 SOCKS5→HTTP 协议转换桥**、**免上游 UDP 的 TCP/DoH DNS 中转桥**与**零下行黑洞看门狗自愈引擎**。 |
 
 ---
 
-## 核心特性
+## 全界面高清预览
 
-### 1. 新老模型套餐代际识别 & 统一双池配额监控
-- **新老套餐代际精准识别（`✦ 新模型` vs `旧模型`）**：
-  - 即便同样是 `PRO`（`g1-pro-tier`）或 `FREE`（`standard-tier`）账号，开放的模型阵容也存在代际差异。程序自动分析 `fetchAvailableModels` 与 `QuotaGroups`：
-    - **`✦ 新模型`**：已解锁 **Gemini 4 系列**（`Carbon`、`Argon`、`Neon`、`Hydrogen`、`Orchestrator`）或 **Claude 5.x 系列**（`Claude Opus 5.5`、`Claude Sonnet 5.5`），醒目展示 **`✦ Carbon · G4`** / **`✦ Hydrogen`** / **`Claude 5.5`** / **`GPT-120B`** 能力徽章；
-    - **`旧模型`**：仅包含上一代基础模型（`Gemini 3.8 Flash`、`Gemini 3.5 Flash Lite`、`Claude 4.6`、`GPT-OSS 120B`），标注 **`旧模型`** 与 **`Gemini 3.8`** 徽章。
-  - 支持在账号管理页按 **`✦ 新模型`** / **`旧模型`** / **`ULTRA`** / **`PRO`** / **`FREE`** 一键筛选。
-- **适配 Google 最新统一双池配额（5H + 周配额 2×2 矩阵）**：
-  - 全面适配 Google 将 `Gemini 4 Carbon / Argon / Neon / Hydrogen / 3.8 Flash` 合并至统一 `Gemini Models` 配额池的新政；
-  - 在**仪表盘（首页）**与**账号管理卡片**同步呈现 **`Gemini 4 / 3.8`** 与 **`Claude 5.5 / GPT`** 的 **5 小时窗口（5H）** + **7 天周配额** 进度条、百分比与精确到分钟的重置倒计时。
-- **高效并行刷新与智能容错**：
-  - 顶栏支持 `关闭 / 3 分钟 / 5 分钟 / 10 分钟 / 30 分钟` 一键切换后台自动刷新频率；
-  - `fetchAvailableModels` 与 `retrieveUserQuotaSummary` 并行请求，自动处理 `401` Token 静默续期重试、`429` 历史缓存保底，并精准区分临时验证锁（`VALIDATION_REQUIRED`）与永久 `403` 权限受限。
+### 1. 仪表盘（Pearl 浅色模式 & Obsidian 深色模式）
+![仪表盘 - 浅色模式](docs/images/dashboard-light.png)
+![仪表盘 - 深色模式](docs/images/dashboard-dark.png)
 
-### 2. 一键全端无感切号 & 代理预热启动守卫
-- **三端自动发现与同步切号**：
-  - 自动探测本机已安装的 **Antigravity Desktop**、**Antigravity IDE** 与 **Google Antigravity CLI (`agy`)**（未安装的客户端自动跳过并置灰，绝不误读共享凭据库）；
-  - 点击「切换账号」或仪表盘「一键切换账号」时，**仅关闭当前正在运行的客户端及其子进程树（`language_server.exe` / `agy.exe`）**，原子写入 `state.vscdb`、Keyring、OAuth 凭据与绑定的独立设备指纹（`machineId` / `devDeviceId` / `sqmId`），完成杀后二次补写校验后**自动重新拉起原先运行中的客户端**。
-- **最优账号智能推荐**：
-  - 仪表盘综合评估套餐权重（`ULTRA > PRO > FREE`）、**`✦ 新模型` 代际优先加分**、**5H 实时余量（60% 权重）+ 周配额余量（40% 权重）**、自定义优先级与 LRU 最近使用时间，自动推荐当前最健康的账号。
-- **进程代理启动守卫（含 2 秒驱动通道预热）**：
-  - 从侧边栏或仪表盘点击「桌面版 / IDE / CLI」快速启动时，若检测到进程代理尚未开启，自动弹出深浅主题自适应的**代理启动守卫弹窗**；
-  - 选择「先启动代理再打开程序」后，内置 **2.0 秒驱动与本地 DNS 中转通道预热进度条**，确保客户端首屏启动即可顺利通过 `oauth2.googleapis.com` 与 `loadCodeAssist` 模型加载。
+### 2. 账号管理（新老模型代际识别 & 2×2 统一双池配额矩阵）
+![账号管理页](docs/images/accounts-light.png)
 
-### 3. 内核级进程透明代理（免上游 UDP · 兼容 SOCKS5 & HTTP · 断线自愈）
-- **内置 `UDP → TCP/DoH` DNS 中转桥（100% 摆脱上游 UDP 依赖）**：
-  - 许多机场节点、软路由或 HTTP 代理不支持 SOCKS5 `UDP ASSOCIATE`，传统进程代理开启远程 DNS 后极易报 `dial tcp: lookup oauth2.googleapis.com: no such host`；
-  - 开启 **「DNS 走 TCP/DoH 中转（兼容无 UDP 与 HTTP，推荐）」** 后，内置 `LocalSocks5RelayBridge` 在本地 `127.0.0.1` 终结 `Redirector.bin` 的 `CMD=0x03` UDP DNS 请求，由 `DnsTcpResolver` 经上游代理走**纯 TCP DNS（`1.1.1.1:53` / `8.8.8.8:53`）或纯 IP DoH（`https://1.1.1.1/dns-query` TCP 443）**完成解析并原样回填；
-  - 内置 **`TCP:53` 单飞探测锁**（防止多路并发同时卡在不可用的 53 端口）、**12 路并发门控**、**5 分钟内存 TTL 缓存**以及 **60 分钟 `Stale-If-Error` 历史缓存兜底**。
-- **原生支持 SOCKS5 与 HTTP 上游代理**：
-  - 上游协议支持一键切换 **SOCKS5** 或 **HTTP**（含用户名/密码认证），选择 HTTP 时自动启用内置 `SOCKS5 → HTTP CONNECT` 透明中转桥并正确处理 TCP 半关闭。
-- **本程序自身三态代理（应用层独立控制 + 内核防回环）**：
-  - 本程序自身的 OAuth 登录、Token 刷新与配额拉取可独立选择 **「跟随系统 / 上游代理 / 强制直连」**，无需启动内核进程代理即可直接走上游代理刷新配额；启动进程代理时内核层自动 Bypass 本程序自身进程防止回环死锁。
-- **全链路看门狗与「有上行无下行黑洞」自动重启自愈**：
-  - 周期性探活 `netfilter2` 驱动服务、本地中转桥握手与上游代理连通性，监听系统休眠唤醒与网络变更（含 6 秒防抖）；
-  - 当检测到连续周期**仅有上传流量（`↑ > 0`）但下载恒为 `0 B`（`↓ = 0`）**的假死黑洞时，看门狗自动执行完整的「停止中转桥与 `aio_free` → 内核排空 → 重新 `aio_init`」全量自愈恢复，无需手动关开代理。
+### 3. 进程代理（SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）
+![进程代理页](docs/images/proxy-light.png)
 
 ---
 
-## 功能模块一览
+## 三步上手：保姆级图文操作指南
 
-| 模块 | 核心能力 |
-| :--- | :--- |
-| **仪表盘** | 账号底座统计（健康 / 异常 / `✦ 新模型` 数量）、Gemini 与 Claude & GPT 双算力池（**5H 窗口均值 + 加权周配额均值双进度条**）、最优账号推荐（含 2×2 实时配额矩阵与一键切号）、进程代理实况与速率、三端客户端状态（含 2×2 配额进度条）与快捷启动 |
-| **账号管理** | Google OAuth 授权登录（支持默认客户端与 GCP 企业客户端 + 手动粘贴回调 URL 容错）、Refresh Token / JSON 批量导入与备份导出、`✦ 新模型` / `旧模型` 代际标签与模型能力徽章、2×2 统一双池配额进度条与倒计时、账号详情（模型级明细 + 独立设备指纹捕获/生成）、虚拟化流畅列表 |
-| **进程代理** | Antigravity Desktop / CLI 独立代理开关与路径自动扫描、本程序自身三态出站代理（含 Google OAuth 连通性测试）、SOCKS5 / HTTP 上游配置与握手/UDP 能力探测、DNS 远程解析与 TCP/DoH 免 UDP 中转、断线自动重连、自定义正则规则组（Handle / Bypass）、`netfilter2` 驱动管理 |
-| **运行日志** | 实时结构化日志流、按级别（ALL / INF / WRN / ERR）与关键词过滤、一键复制与打开日志目录 |
-| **系统设置** | 深色 / 浅色双主题实时切换、后台自动刷新开关与并发/滑动延迟配置、开机自启与静默入托盘、启动时自动开启进程代理、三端客户端路径手动覆盖、自定义 User-Agent 指纹覆写（含同源安全校验） |
+> **运行前提**：双击 `AntigravityManager.exe` 启动时，请在 Windows UAC 弹窗中点击 **「是」**（安装 `netfilter2` 内核驱动与拦截进程流量必须具备管理员权限，程序已内置自动提权）。
 
 ---
 
-## 构建与发布
+### 第一步：配置代理与网络（进程代理页）
+
+打开软件后，先点击左侧导航栏的 **「🌐 进程代理」**，按以下 4 步完成一次性网络配置：
+
+![进程代理配置指南](docs/images/proxy-light.png)
+
+1. **确认要代理的目标客户端（上方左/右卡片）**：
+   - **Antigravity Desktop** 与 **Google Antigravity CLI** 默认开启并自动扫描本机安装路径（显示绿色 `自动发现`）。
+   - 如果您的客户端安装在非标准目录（便携版），点击右侧 **「浏览…」** 手动选中 `Antigravity.exe` 或 `agy.exe` 即可。
+2. **设置「本程序自身」出站网络（中间通栏卡片）**：
+   - 该项控制**本管理器自己**去 Google 登录 OAuth 和刷新配额时的网络出口（独立于上方内核驱动开关）：
+     - **`跟随系统`**（默认）：当您电脑开了 Clash / v2rayN 系统代理时自动借道，没开时直连；
+     - **`上游代理`**（推荐软路由 / 旁路由用户）：无需开启系统代理，也无需启动上方进程代理，直接走下方填写的 SOCKS5 / HTTP 代理拉取配额；
+     - 配置后可点击右侧 **「测试 Google 连通性」**，出现绿色 `✓ Google OAuth 连通正常` 即表示配额刷新通道畅通。
+3. **填写「上游代理（SOCKS5 / HTTP）」（左下卡片）**：
+   - **协议**：根据您的代理软件端口类型选择 **`SOCKS5`** 或 **`HTTP`**（例如 v2rayN / Clash 混合端口都支持）；
+   - **服务器与端口**：填写代理 IP 与端口（如本机 `127.0.0.1 : 10808`，或局域网旁路由 `192.168.x.x : 1081`）；
+   - 点击 **「测试上游代理」**，确认提示 `✓ 握手成功`。
+4. **保持勾选右侧 3 个核心开关（右下「DNS 与过滤策略」卡片）**：
+   - ✅ **断线自动重连**（推荐开启）：监测驱动、本地中转桥、休眠唤醒与「有上传无下载」假死黑洞，异常时自动全量重启恢复；
+   - ✅ **DNS 经代理远程解析**（推荐开启）：防止 DNS 污染与泄漏；
+   - ✅ **DNS 走 TCP/DoH 中转**（**强烈推荐开启**）：自动在本地将 UDP DNS 转为纯 TCP / DoH 443 查询，彻底解决无 UDP 节点报 `no such host` 的问题；
+   - ⚪ **拦截局域网流量**：**请保持默认关闭**（避免误拦内网 DNS 或局域网通信）。
+
+配置完成后，点击右上角 **「保存配置」**，再点击 **「启动代理」** 即可。
+
+---
+
+### 第二步：添加账号、区分新老套餐与一键切号（账号管理页）
+
+点击左侧导航栏的 **「👥 账号管理」**，管理您的所有 Google Antigravity 账号：
+
+![账号管理操作指南](docs/images/accounts-light.png)
+
+#### 1. 如何添加账号？
+- **方式 A（OAuth 浏览器登录）**：点击右上角 **「＋ 添加账号」** → 点击「打开浏览器授权」（或复制授权链接到任意已登录 Google 的浏览器）→ 登录成功后浏览器会自动回调；若跨设备授权，把浏览器跳转后的完整 `http://localhost:...` 网址粘贴回弹窗即可自动提取 `code` 完成添加。
+- **方式 B（Token / 备份批量导入）**：点击 **「批量导入」**，支持直接粘贴单行/多行 `1//0xxx` Refresh Token，或粘贴导出的 JSON 备份数组。
+
+#### 2. 如何一眼看懂「新老套餐代际」与模型能力徽章？
+同样是 `PRO` 或 `FREE` 账号，开放的模型存在代际差异。程序在套餐标签旁自动给出代际标识，并支持在筛选栏按 **`✦ 新模型`** / **`旧模型`** 一键过滤：
+
+| 代际标签 | 判定标准 | 解锁模型阵容 | 卡片底部能力徽章 |
+| :--- | :--- | :--- | :--- |
+| **`✦ 新模型`** | 模型目录包含 **Gemini 4 系列**（`Carbon / Argon / Neon / Hydrogen / Orchestrator`）或 **Claude 5.x 系列** | 最高 32 个模型（含 `Gemini 4 Carbon`、`Argon`、`Neon`、`Hydrogen`、`Claude Opus/Sonnet 5.5`、`GPT-OSS 120B`） | `✦ Carbon · G4`（或 `✦ Hydrogen`） + `Claude 5.5` + `GPT-120B` |
+| **`旧模型`** | 模型目录**不含**任何 Gemini 4 与 Claude 5.x 模型 | 9 个基础模型（仅 `Gemini 3.8 Flash`、`Gemini 3.5 Flash Lite`、`Claude 4.6`、`GPT-OSS 120B`） | `Gemini 3.8` + `Claude 4.6` + `GPT-120B` |
+
+> **小贴士**：鼠标悬停在卡片底部的 **`N 个模型`** 徽章上，或点击卡片右侧的 **「详情」**，即可查看该账号下每一个具体模型的剩余百分比与重置时间，还可在详情弹窗中为账号绑定**独立设备指纹**。
+
+#### 3. 如何看懂中间的 2×2 双池配额进度条？
+Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的 **Gemini 配额池**，与 **Claude / GPT 配额池** 构成 2×2 矩阵：
+- **第一行（5H 窗口）**：`Gemini 4 / 3.8 5H` 与 `Claude 5.5 / GPT 5H` —— **5 小时高频滑动限流窗口**（右侧 `2h 18m` 为距离满血恢复的倒计时）；
+- **第二行（周配额）**：`Gemini 4 / 3.8 周配额` 与 `Claude 5.5 / GPT 周配额` —— **7 天长周期总配额硬顶**（右侧 `5d 1h` 为周重置倒计时）。
+- **颜色含义**：🟢 绿色（`≥ 50%` 充裕）、🟡 橙色（`16% ~ 49%` 偏低）、🔴 红色（`≤ 15%` 即将耗尽）。
+
+#### 4. 一键全端切号背后做了什么？
+点击任意账号卡片右侧的 **「切换账号」**：
+1. 自动检测本机已安装的 `Antigravity Desktop`、`Antigravity IDE` 与 `agy CLI`；
+2. **仅关闭当前正在运行的客户端及其后台 `language_server` 子进程**（原本没打开的客户端绝不强行弹窗）；
+3. 原子写入 SQLite `state.vscdb`、系统 Keyring、CLI 凭据文件与设备指纹，并执行关闭后二次校验；
+4. **自动重新打开刚才正在运行的客户端**，并在左下角与卡片上高亮显示绿色 **`✓ 当前使用中`**。
+
+---
+
+### 第三步：日常监控、最优推荐与快速启动（仪表盘与系统设置）
+
+#### 1. 仪表盘（首页工作台）
+![仪表盘操作指南](docs/images/dashboard-light.png)
+
+- **顶部三大 KPI 卡**：
+  - **账号底座**：一眼确认总账号数、健康可用数、异常数与 **`✦ 新模型`** 账号数；
+  - **Gemini 算力池 & Claude & GPT 算力池**：同时展示所有健康账号的 **「5H 窗口均值进度条」** 与 **「加权周配额均值进度条」**（含木桶效应约束：当周配额见底时 5H 可用值自动受限）。
+- **中部左卡「最优账号推荐」**：
+  - 综合套餐等级（`ULTRA > PRO > FREE`）、**`✦ 新模型` 代际优先加分**、**5H 实时余量（60% 权重）+ 周配额余量（40% 权重）** 与自定义优先级，自动选出当前最值得切换的账号；
+  - 点击 **「一键切换账号」** 即可直接切过去。
+- **底部「客户端状态与快速启动」**：
+  - 实时显示 `Antigravity Desktop`、`Antigravity IDE`、`agy CLI` 各自的**真实运行进程数与 PID**（如 `● 运行中 · 11 进程 (PID 23848)`）、**透明代理纳管状态**（`⚡ 透明代理分流中` / `🛡 已纳入代理规则`）、**凭据库同步状态**与**安装路径**；
+  - 点击卡片右上角 **「打开目录」** 可在资源管理器中直接定位 `.exe`，点击 **「启动」** 可一键拉起客户端。
+
+#### 2. 快速启动代理预热守卫（防首屏加载失败）
+当您点击左下角或仪表盘的 **「启动」** 按钮打开客户端，但此时**进程代理尚未开启**时，程序会自动弹出**代理启动守卫**：
+
+<p align="center">
+  <img src="docs/images/proxy-guard-light.png" width="480" alt="进程代理启动守卫与 2 秒预热弹窗"/>
+</p>
+
+- 点击 **「开启代理并启动（推荐）」** 后，程序会先启动 `netfilter2` 内核驱动与本地 TCP/DoH DNS 中转桥，并**自动倒计时预热 2.0 秒**待分流通道完全稳定后再拉起 `Antigravity.exe`，彻底避免”代理还没就绪软件就已经打开”导致的模型列表加载失败。
+
+#### 3. 系统设置与自动刷新配置
+![系统设置页](docs/images/settings-light.png)
+
+- **外观主题**：支持 **Obsidian 深色** 与 **Pearl 浅色** 一键切换，立即生效；
+- **配额自动刷新**：可在仪表盘/账号管理顶栏快捷切换 `关闭 / 3 分钟 / 5 分钟 / 10 分钟 / 30 分钟`，也可在设置页自定义并发上限与防风控滑动间隔；
+- **通用与启动**：支持**开机自启**（以管理员计划任务方式无弹窗启动）、**静默启动到系统托盘**、以及**启动时自动开启进程代理**。
+
+---
+
+## 从源码构建与发布
 
 ### 环境要求
 - **操作系统**：Windows 10 (1809+) / Windows 11 x64
-- **编译工具**：[.NET 8.0 SDK (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)
+- **SDK**：[.NET 8.0 SDK (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)
 
-### 1. 准备原生二进制组件
-出于体积与 GPLv3 规范考量，Netch 原生二进制文件（`Redirector.bin` / `nfapi.dll` / `nfdriver.sys`）不直接入库。首次构建前请将其放入 `src/assets/bin/` 目录（构建时会自动复制到输出目录 `bin\`）：
+### 1. 准备 Netch 原生二进制组件
+出于仓库体积与 GPLv3 合规要求，`Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 三个原生二进制文件不直接入库。首次编译前请放入 [`src/assets/bin/`](src/assets/bin/README.md) 目录（编译时 MSBuild 会自动将其复制到输出目录 `bin\`）：
 
-1. 前往 [netchx/netch v1.9.7 Releases](https://github.com/netchx/netch/releases/tag/1.9.7) 下载 `Netch.7z`；
-2. 解压后将 `Netch/bin/` 下的 `Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 三个文件复制到本仓库的 [`src/assets/bin/`](src/assets/bin/README.md) 目录。
+1. 下载 [netchx/netch v1.9.7 官方发布包 `Netch.7z`](https://github.com/netchx/netch/releases/download/1.9.7/Netch.7z)；
+2. 解压后，将 `Netch/bin/` 目录下的 **`Redirector.bin`**、**`nfapi.dll`**、**`nfdriver.sys`** 复制到本仓库的 `src/assets/bin/` 目录下。
 
-### 2. 编译与单元测试
+### 2. 编译、测试与单文件打包
 
 ```powershell
 # 1. 编译 Release 版本
 dotnet build src\AntigravityManager.sln -c Release
-# 输出路径：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
+# 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
 
-# 2. 运行全量 xUnit 单元测试（共 116 项测试）
+# 2. 运行全量自动化单元测试（共 116 项 xUnit 用例）
 dotnet test src\AntigravityManager.sln -c Release --no-build
 
-# 3. 单文件自包含发布（win-x64）
+# 3. 发布为独立单文件可执行程序（无需目标机器安装 .NET 运行时）
 dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
 ---
 
-## 快速使用指南
+## 常见问题排查（FAQ）
 
-程序**默认要求并以管理员权限运行**（安装 `netfilter2` 内核驱动与拦截指定进程流量必须提权，程序内置 `requireAdministrator` 清单与启动自检提权）：
+<details>
+<summary><b>Q1：打开 Antigravity 提示 <code>dial tcp: lookup oauth2.googleapis.com: no such host</code> 怎么办？</b></summary>
 
-1. **启动程序**：双击运行 `AntigravityManager.exe`，在 Windows UAC 提示中选择「是」；
-2. **配置上游代理**：
-   - 进入 **「进程代理」** 页，填写您的上游 **SOCKS5** 或 **HTTP** 代理地址与端口（如 `127.0.0.1:10808` 或局域网代理），点击「测试上游代理」确认握手成功；
-   - 建议保持勾选 **「断线自动重连」**、**「DNS 经代理远程解析」** 与 **「DNS 走 TCP/DoH 中转（兼容无 UDP 与 HTTP，推荐）」**；
-   - 若本机直连无法访问 Google OAuth，可在「本程序自身」卡片中切换为 **「上游代理」**，并点击「测试 Google 连通性」。
-3. **添加与管理账号**：
-   - 进入 **「账号管理」** 页，点击「＋ 添加账号」（通过浏览器完成 Google OAuth 授权）或「批量导入」（粘贴 Refresh Token 或备份 JSON）；
-   - 查看各账号的 **`✦ 新模型` / `旧模型`** 代际标签、**5H 与周配额双池进度条**，点击「切换账号」即可一键同步至本机所有已安装的 Antigravity 客户端。
-4. **开启代理并启动客户端**：
-   - 在「进程代理」或「仪表盘」点击 **「启动代理」**（或直接点击左下角「快速启动：桌面版 / IDE / CLI」，由代理守卫自动开启代理并预热 2 秒后拉起客户端）。
+1. 进入 **「进程代理」** 页，确保已同时勾选 **「DNS 经代理远程解析」** 与 **「DNS 走 TCP/DoH 中转（兼容无 UDP 与 HTTP，推荐）」**；
+2. 确保 **「拦截局域网流量」** 处于**关闭**状态；
+3. 先启动进程代理（或通过本软件左下角的「快速启动」按钮由 2 秒预热守卫拉起客户端），不要在未开代理时提前打开客户端。
+</details>
 
-> **数据与日志存储位置**：默认位于 `%APPDATA%\AntigravityAccountManager`（包含 `config.json`、`accounts/`、`logs/`）。若在 `AntigravityManager.exe` 同级目录新建空白文件 `portable.flag`，即可切换为**便携模式**（数据保存在程序目录 `data/` 下）。
+<details>
+<summary><b>Q2：代理运行一段时间后如果上游节点闪断或出现「只有上传、没有下载」，需要手动关开代理吗？</b></summary>
+
+不需要。请确保勾选了 **「断线自动重连」**：
+- 内置看门狗每 8 秒会对 `netfilter2` 驱动、本地 `127.0.0.1` 中转桥和上游代理做端到端健康探活；
+- 一旦检测到连续 2 个周期持续有上行请求（`↑ ≥ 1 KiB`）但下行恒为 `0 B`（`↓ = 0 B`），看门狗会自动执行完整的「释放中转桥与 `aio_free` → 内核排空 → 重新 `aio_init`」全量停启自愈。
+</details>
+
+<details>
+<summary><b>Q3：账号数据与配置文件保存在哪里？如何开启便携模式（Portable Mode）？</b></summary>
+
+- **默认路径**：`%APPDATA%\AntigravityAccountManager`（内含 `config.json`、`accounts/` 账号库、`logs/` 运行日志）；
+- **便携模式**：在 `AntigravityManager.exe` 同级目录下新建一个名为 `portable.flag` 的空白文件并重启软件，所有配置与账号数据将自动保存在程序同级的 `data/` 文件夹内，方便放入 U 盘或随目录迁移。
+</details>
 
 ---
 
@@ -134,21 +223,21 @@ dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r wi
 ```text
 AntigravityTool/
 ├── docs/
-│   └── images/               # README 预览截图
+│   └── images/               # README 全界面脱敏预览截图
 ├── src/
-│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、运行日志、系统设置、托盘与对话框）
+│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、运行日志、系统设置、托盘与守卫弹窗）
 │   ├── Core.Accounts/        # 账号领域层（OAuth 授权管线、v1internal 双池配额刷新、新老套餐代际分析引擎、全端无感切号与设备指纹）
-│   ├── Core.Proxy/           # 进程代理层（aio_* P/Invoke、netfilter2 驱动服务、LocalSocks5RelayBridge 本地中转桥、DnsTcpResolver TCP/DoH 解析器、看门狗自愈状态机、实时流量统计）
-│   ├── Core.Common/          # 公共基础层（客户端自动发现、配置原子读写、Protobuf 编解码、结构化日志）
+│   ├── Core.Proxy/           # 进程代理层（aio_* P/Invoke、netfilter2 驱动服务、LocalSocks5RelayBridge 本地中转桥、DnsTcpResolver TCP/DoH 解析器、看门狗黑洞自愈状态机、实时流量统计）
+│   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、结构化日志）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests，共 116 个用例）
+│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests，116 个用例）
 └── README.md
 ```
 
 ---
 
-## 开源协议与合规声明（License & Compliance）
+## 开源协议与合规声明
 
-- **Netch 原生组件（GPLv3）**：进程代理所使用的 `Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 来自 [netchx/netch](https://github.com/netchx/netch)（GPLv3）。分发本软件或其衍生版本时，必须遵循 **GPLv3** 协议开源并提供显著的来源声明。
+- **Netch 原生组件（GPLv3）**：进程代理所使用的 `Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 来自 [netchx/netch](https://github.com/netchx/netch)（遵循 **GPLv3** 协议）。分发本软件或其衍生版本时，必须以 GPLv3 兼容方式开源并提供显著的来源声明。
 - **Antigravity-Manager 参考设计（CC BY-NC-SA 4.0）**：账号管理与切号逻辑参考自 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)（遵循 `CC BY-NC-SA 4.0` 署名-非商业性使用-相同方式共享协议），**严禁将本项目用于任何闭源分发或商业售卖用途**。
-- **免责声明**：本工具仅供个人学习与管理自有 Google Antigravity 账号使用，所有 Token 与设备指纹均保存在用户本地磁盘，不会上传至任何第三方服务器。使用内置 Google 官方客户端 OAuth 凭据所产生的任何账号风险由使用者自行承担。
+- **隐私与免责声明**：本工具仅供个人学习与管理自有 Google Antigravity 账号使用。所有 OAuth Token、配额快照与设备指纹均保存在用户本地计算机磁盘，绝不上传至任何第三方服务器。
