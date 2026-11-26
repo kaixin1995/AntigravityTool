@@ -51,6 +51,9 @@ public static class AppServices
 
     private static readonly SemaphoreSlim EnhancementRestartGate = new(1, 1);
 
+    /// <summary>仅供测试：把注入宿主指向固定的调试端口文件路径，免得测试碰到本机真实运行的 Antigravity。</summary>
+    internal static string? EnhancementPortFileOverride { get; set; }
+
     public static bool NativeBinariesPresent { get; private set; }
     public static event Action? ConfigSaved;
 
@@ -138,7 +141,12 @@ public static class AppServices
                 return;
             }
 
-            var host = new EnhancementHost(new EnhancementHostOptions { Settings = EnhancementSettings, Rpc = EnhancementRpc });
+            var host = new EnhancementHost(new EnhancementHostOptions
+            {
+                Settings = EnhancementSettings,
+                Rpc = EnhancementRpc,
+                PortFile = EnhancementPortFileOverride ?? Core.Enhancement.EnhancementPaths.DevToolsPortFile(),
+            });
             host.StatusChanged += SetEnhancementStatus;
             EnhancementHost = host;
             host.Start();

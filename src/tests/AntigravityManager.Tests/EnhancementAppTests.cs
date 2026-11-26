@@ -1,0 +1,647 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
+using AntigravityManager.App;
+using AntigravityManager.App.Services;
+using AntigravityManager.App.ViewModels;
+using AntigravityManager.App.Views;
+using Core.Accounts.Models;
+using Core.Accounts.Switching;
+using Core.Enhancement;
+using Core.Enhancement.Injection;
+using Core.Enhancement.Rpc;
+using Core.Enhancement.Telemetry;
+using Xunit;
+using MainWindow = AntigravityManager.App.MainWindow;
+
+namespace AntigravityManager.Tests;
+
+/// <summary>
+/// 主程序里与增强功能有关的那些路径：服务初始化、设置页的开关、总开关启停宿主、
+/// 参考费用页加载、账号额度提示、代理页的实测、切号重启参数，以及新页面在最小窗口下的排版。
+/// </summary>
+public class EnhancementAppTests
+{
+    private const string DesktopExe = @"C:\Apps\Antigravity\Antigravity.exe";
+    private const string IdeExe = @"C:\Apps\Antigravity IDE\Antigravity IDE.exe";
+    private static readonly TimeSpan HostTimeout = TimeSpan.FromSeconds(30);
+
+    private static AppTestHost Host => AppTestHost.Shared;
+
+    [Fact]
+    public void Startup_initializes_the_enhancement_and_keeps_a_disabled_switch_inert()
+    {
+        Assert.True(File.Exists(Path.Combine(Host.Root, "enhancement", "settings.json")));
+        Assert.StartsWith(Host.Root, AppServices.EnhancementDataDirectory, StringComparison.OrdinalIgnoreCase);
+        Assert.False(AppServices.EnhancementSettings.Get().Enabled);
+        Assert.Null(AppServices.EnhancementHost);
+        Assert.Equal(EnhancementConnectionState.Disabled, AppServices.EnhancementStatus.State);
+        Assert.Equal(InjectionBundle.Version, AppServices.EnhancementStatus.ScriptVersion);
+        Assert.NotNull(AppServices.EnhancementRpc);
+
+        // 增强关闭：切号后重新拉起客户端时不附加任何参数
+        Assert.Equal("", ProcessKiller.CreateClientStartInfo(DesktopExe).Arguments);
+    }
+
+    [Fact]
+    public async Task Toggling_a_feature_on_the_enhancement_page_is_persisted()
+    {
+        var vm = AppTestHost.RunOnUi(() => new EnhancementViewModel(() => Task.CompletedTask));
+        try
+        {
+            var ring = vm.Features.Single(feature => feature.Key == "contextRing");
+            Assert.Equal(20, vm.Features.Count);
+            Assert.Equal(20, vm.Features.Select(feature => feature.Key).Distinct().Count());
+            Assert.True(ring.IsOn);
+
+            AppTestHost.RunOnUi(() => ring.IsOn = false);
+            await AppTestHost.UntilAsync(() => !AppServices.EnhancementSettings.Get().ContextRing, "开关写入设置");
+            Assert.Contains("\"contextRing\":false", File.ReadAllText(Path.Combine(Host.Root, "enhancement", "settings.json")));
+
+            AppTestHost.RunOnUi(() => ring.IsOn = true);
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().ContextRing, "开关恢复");
+
+            AppTestHost.RunOnUi(() => vm.SelectedLanguage = vm.Languages.Single(option => option.Value == "zh-TW"));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().Language == "zh-TW", "语言写入设置");
+            AppTestHost.RunOnUi(() => vm.SelectedLanguage = vm.Languages.Single(option => option.Value == "zh-CN"));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().Language == "zh-CN", "语言恢复");
+
+            // 在 Antigravity 里改了设置：页面回填成新的值；回填本身不应再把设置写一遍
+            int writes = 0;
+            void Count() => Interlocked.Increment(ref writes);
+            AppServices.EnhancementSettings.Changed += Count;
+            try
+            {
+                AppServices.EnhancementSettings.SetPatch(JsonSerializer.Deserialize<JsonElement>("""{"contextRing":false}"""), out _);
+                await AppTestHost.UntilAsync(() => !ring.IsOn, "页面跟随设置回填");
+                await AppTestHost.IdleOnUiAsync();   // 让界面线程把排队的回填全部做完
+                Assert.Equal(1, writes);
+            }
+            finally
+            {
+                AppServices.EnhancementSettings.Changed -= Count;
+            }
+
+            AppTestHost.RunOnUi(vm.ReloadFromSettings);
+            Assert.False(ring.IsOn);
+            Assert.False(AppServices.EnhancementSettings.Get().ContextRing);
+        }
+        finally
+        {
+            AppServices.EnhancementSettings.SetPatch(JsonSerializer.Deserialize<JsonElement>("""{"contextRing":true}"""), out _);
+            AppTestHost.RunOnUi(vm.Dispose);
+        }
+    }
+
+    [Fact]
+    public async Task Master_switch_starts_and_stops_the_injection_host_and_drives_the_relaunch_arguments()
+    {
+        var vm = AppTestHost.RunOnUi(() => new EnhancementViewModel(() => Task.CompletedTask));
+        try
+        {
+            Assert.Equal(("增强已关闭", "muted", false), Status(vm));
+            await vm.ReinjectAsync();   // 宿主没起来时只是提示，不应抛异常
+
+            AppTestHost.RunOnUi(() => vm.IsEnabled = true);
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementHost is not null, "宿主启动", HostTimeout);
+            await AppTestHost.UntilAsync(
+                () => AppServices.EnhancementStatus.State == EnhancementConnectionState.MissingDebugPort,
+                "宿主报告等待调试接口", HostTimeout);
+            // 没有检测到运行中的客户端，就不该出现重启按钮
+            await AppTestHost.UntilAsync(() => Status(vm) == ("等待 Antigravity", "warning", false), "页面显示等待 Antigravity");
+            await vm.ReinjectAsync();   // 没有客户端可注入时也应安静地结束
+
+            // 增强开启：只有 Antigravity 桌面版带调试端口重新拉起，IDE 不受影响
+            Assert.Equal(ClientLauncherService.DebugPortArgument, ProcessKiller.CreateClientStartInfo(DesktopExe).Arguments);
+            Assert.Equal("", ProcessKiller.CreateClientStartInfo(IdeExe).Arguments);
+
+            AppTestHost.RunOnUi(() => vm.IsEnabled = false);
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementHost is null, "宿主停止", HostTimeout);
+            await AppTestHost.UntilAsync(() => Status(vm) == ("增强已关闭", "muted", false), "页面显示已关闭");
+            Assert.Equal(EnhancementConnectionState.Disabled, AppServices.EnhancementStatus.State);
+            Assert.False(AppServices.EnhancementSettings.Get().Enabled);
+            Assert.Equal("", ProcessKiller.CreateClientStartInfo(DesktopExe).Arguments);
+        }
+        finally
+        {
+            await AppServices.SetEnhancementSettingsAsync([("enabled", JsonValue.Create(false))]);
+            AppTestHost.RunOnUi(vm.Dispose);
+        }
+    }
+
+    /// <summary>页面此刻显示的状态。界面线程是逐项写入的，所以必须在界面线程上一次读完。</summary>
+    private static (string Title, string Kind, bool ShowRestart) Status(EnhancementViewModel vm) =>
+        AppTestHost.RunOnUi(() => (vm.StatusTitle, vm.StatusKind, vm.ShowRestartButton));
+
+    [Fact]
+    public async Task Pricing_page_loads_the_price_table_and_recent_sessions()
+    {
+        string appData = Host.NewTempDirectory();
+        WriteSession(appData, "conv-alpha", "2026-11-26T10:00:00.000Z", "帮我写个函数", DateTime.UtcNow.AddHours(-1));
+        WriteSession(appData, "conv-beta", "2026-11-25T10:00:00.000Z", "另一个会话", DateTime.UtcNow.AddHours(-2));
+        PointEnhancementRpcAt(appData);
+
+        var vm = AppTestHost.RunOnUi(() => new PricingViewModel());
+        AppTestHost.RunOnUi(vm.Refresh);
+        await AppTestHost.UntilAsync(() => !vm.IsLoadingSessions && vm.Sessions.Count > 0, "最近会话加载");
+
+        Assert.Equal(6, vm.Rates.Count);
+        Assert.Contains(vm.Rates, rate => rate.Model == "gemini-4-hydrogen" && rate.Input == 1.5 && rate.Output == 7.5);
+        Assert.Contains(vm.Rates, rate => rate.Model == "claude-opus-5-5" && rate.CacheWrite == "5");
+        Assert.Equal(["conv-alpha", "conv-beta"], vm.Sessions.Select(session => session.Row.ConversationId).ToArray());
+        Assert.Equal("帮我写个函数", vm.Sessions[0].Title);
+        Assert.Contains("内置单价快照", vm.StatusText);
+        Assert.Equal("standard", vm.SelectedPricingMode!.Value);
+    }
+
+    [Fact]
+    public async Task Account_quota_tooltip_shows_the_estimated_full_quota()
+    {
+        double now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // 本周期内有 3 次可估价的请求，额度用了 50%：足以给出估算
+        var requests = new JsonArray();
+        for (int index = 0; index < 3; index++)
+        {
+            requests.Add(new JsonObject
+            {
+                ["model"] = "Gemini 4 Hydrogen Medium",
+                ["timestampMs"] = now - 3_600_000 + index * 1000,
+                ["durationMs"] = 1500,
+                ["inputTokens"] = 10_000,
+                ["cacheReadTokens"] = 20_000,
+                ["outputTokens"] = 500,
+            });
+        }
+        var groups = new JsonArray
+        {
+            new JsonObject
+            {
+                ["displayName"] = "Gemini",
+                ["buckets"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["bucketId"] = "gemini-weekly", ["window"] = "weekly",
+                        ["remainingFraction"] = 0.5, ["resetTimeMs"] = now + 86_400_000,
+                    },
+                },
+            },
+        };
+        var tracker = AppServices.EnhancementRpc.Quota;
+        var defaultRates = AppServices.EnhancementRpc.GetPricing()["rates"]!.AsArray();
+        JsonObject observed = tracker.Observe(groups, requests, defaultRates, now, "person@example.com", 1, "standard");
+        double? estimateUsd = (observed["estimates"]?[0]?["estimateUsd"] as JsonValue)?.GetValue<double>();
+        Assert.True(estimateUsd > 0, observed.ToJsonString());
+
+        var account = new Account { Email = "person@example.com", Token = new TokenData { Email = "person@example.com" } };
+        account.QuotaGroups.Add(new QuotaGroup
+        {
+            DisplayName = "Gemini",
+            Buckets = { new QuotaBucket { BucketId = "gemini-weekly", Window = "WEEKLY", RemainingFraction = 0.5, ResetTime = "2026-12-01T00:00:00Z" } },
+        });
+        var row = new AccountRowVm(account, false, null);
+        int changes = 0;
+        row.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(AccountRowVm.GeminiWeeklyTip)) changes++;
+        };
+
+        var accounts = new AccountsViewModel();
+        accounts.Accounts.Add(row);
+        accounts.ApplyQuotaEstimates();
+
+        Assert.Contains("满额估算：约", row.GeminiWeeklyEstimate);
+        Assert.Contains("置信度", row.GeminiWeeklyEstimate);
+        Assert.Contains("基于本机 3 次请求", row.GeminiWeeklyEstimate);
+        Assert.EndsWith(row.GeminiWeeklyEstimate, row.GeminiWeeklyTip);
+        // 没有 5 小时桶、也没有 Claude 的观测：对应的估算保持为空
+        Assert.Equal("", row.Gemini5hEstimate);
+        Assert.Equal("", row.ClaudeWeeklyEstimate);
+        Assert.Equal("", row.Claude5hEstimate);
+        Assert.Equal(1, changes);
+
+        // 换成没有观测记录的账号：估算清空，提示恢复原样
+        row.UpdateQuotaEstimates(tracker.LatestEstimates("nobody@example.com"));
+        Assert.Equal("", row.GeminiWeeklyEstimate);
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
+    public async Task Proxy_page_reports_whether_a_tunnel_to_the_google_api_can_be_built()
+    {
+        var accepted = new StringBuilder();
+        var denied = new StringBuilder();
+        var okProxy = StartFakeProxy("HTTP/1.1 200 Connection Established\r\n\r\n", accepted);
+        var deniedProxy = StartFakeProxy("HTTP/1.1 403 Forbidden\r\n\r\n", denied);
+        using var vm = new ProxyViewModel();
+        try
+        {
+            vm.UpstreamType = "http";
+            vm.UpstreamHost = "127.0.0.1";
+
+            vm.UpstreamPortText = okProxy.Port.ToString();
+            await vm.TestUpstreamAsync();
+            Assert.True(vm.TestSucceeded, vm.TestResult);
+            Assert.Contains("HTTP CONNECT 正常", vm.TestResult);
+            Assert.Contains("已通过代理连通 Google API", vm.TestResult);
+            // 握手探测连的是 OAuth 端点；隧道实测连的是 Antigravity 模型服务依赖的端点
+            Assert.Contains("CONNECT oauth2.googleapis.com:443 HTTP/1.1", accepted.ToString());
+            Assert.Contains("CONNECT daily-cloudcode-pa.googleapis.com:443 HTTP/1.1", accepted.ToString());
+
+            vm.UpstreamPortText = deniedProxy.Port.ToString();
+            await vm.TestUpstreamAsync();
+            Assert.False(vm.TestSucceeded);
+            Assert.Contains("被拒", vm.TestResult);
+            Assert.Contains("403", vm.TestResult);
+            Assert.Contains("CONNECT oauth2.googleapis.com:443 HTTP/1.1", denied.ToString());
+            Assert.DoesNotContain("daily-cloudcode-pa", denied.ToString());   // 握手都没过，不再往下连
+        }
+        finally
+        {
+            vm.Dispose();
+            okProxy.Stop();
+            deniedProxy.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Pages_survive_a_failed_enhancement_initialization()
+    {
+        // 增强是附加功能：它的服务没建起来（比如数据目录写不进去）时，相关页面只给出说明，不能抛异常
+        var settingsProperty = typeof(AppServices).GetProperty("EnhancementSettings", AppTestHost.Any)!;
+        var rpcProperty = typeof(AppServices).GetProperty("EnhancementRpc", AppTestHost.Any)!;
+        object? settings = settingsProperty.GetValue(null);
+        object? rpc = rpcProperty.GetValue(null);
+        try
+        {
+            settingsProperty.SetValue(null, null);
+            rpcProperty.SetValue(null, null);
+
+            var (pricing, enhancement) = await AppTestHost.RunOnUiAsync(() =>
+            {
+                var pricingPage = new PricingViewModel();
+                pricingPage.Refresh();
+                var enhancementPage = new EnhancementViewModel(() => Task.CompletedTask);
+                enhancementPage.IsEnabled = true;   // 写不进去：开关应回到关闭状态
+                return (pricingPage, enhancementPage);
+            });
+            await AppTestHost.UntilAsync(() => !pricing.IsLoadingSessions, "会话统计结束");
+            await AppTestHost.IdleOnUiAsync();
+
+            Assert.Empty(pricing.Rates);
+            Assert.Contains("没有初始化成功", pricing.StatusText);
+            Assert.StartsWith("统计失败", pricing.SessionStatusText);
+            Assert.False(enhancement.IsEnabled);
+            Assert.Equal(("增强功能没有初始化成功", "error", false), Status(enhancement));
+            Assert.Equal("", ProcessKiller.CreateClientStartInfo(DesktopExe).Arguments);
+            AppTestHost.RunOnUi(enhancement.Dispose);
+        }
+        finally
+        {
+            settingsProperty.SetValue(null, settings);
+            rpcProperty.SetValue(null, rpc);
+        }
+    }
+
+    [Theory]
+    [InlineData("promo", "2026-11-30", 2, 0.1, 10, "优惠至")]
+    [InlineData("promo", "2026-12-01", 4, 0.2, 20, "已于 2026-12-01 结束")]
+    [InlineData("standard", "2026-11-30", 4, 0.2, 20, "起执行的新价")]
+    [InlineData("standard", "2026-12-01", 4, 0.2, 20, "")]
+    public void Rate_table_shows_the_price_the_estimate_actually_uses(string mode, string today, double input, double cache, double output, string schedule)
+    {
+        _ = Host;
+        var rates = AppServices.EnhancementRpc.GetPricing()["rates"]!.AsArray();
+        var carbon = rates.OfType<JsonObject>().Single(rate => (string?)rate["model"] == "gemini-4-carbon");
+        double timestampMs = DateTimeOffset.ParseExact(today, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal).ToUnixTimeMilliseconds();
+
+        PricingRateVm row = PricingViewModel.BuildRate(carbon, mode, today);
+
+        // 页面上的三个单价，与估算引擎在同一天对 100 万 token 算出来的参考费用逐一相等
+        Assert.Equal(EngineCost(carbon["model"], timestampMs, 1_000_000, 0, 0, rates, mode), row.Input);
+        Assert.Equal(EngineCost(carbon["model"], timestampMs, 0, 1_000_000, 0, rates, mode), row.Cache);
+        Assert.Equal(EngineCost(carbon["model"], timestampMs, 0, 0, 1_000_000, rates, mode), row.Output);
+        Assert.Equal((input, cache, output), (row.Input, row.Cache, row.Output));
+        Assert.Contains(schedule, row.Schedule);
+        Assert.Equal("—", row.CacheWrite);
+        Assert.Equal("官方 API（AI Studio）", row.Source);
+    }
+
+    [Fact]
+    public void Rate_table_leaves_models_without_a_schedule_alone_in_both_modes()
+    {
+        _ = Host;
+        var rates = AppServices.EnhancementRpc.GetPricing()["rates"]!.AsArray();
+        var hydrogen = rates.OfType<JsonObject>().Single(rate => (string?)rate["model"] == "gemini-4-hydrogen");
+        foreach (string mode in new[] { "promo", "standard" })
+        {
+            PricingRateVm row = PricingViewModel.BuildRate(hydrogen, mode, "2026-11-30");
+            Assert.Equal((1.5, 0.075, 7.5), (row.Input, row.Cache, row.Output));
+            Assert.Equal("", row.Schedule);
+        }
+        var opus = rates.OfType<JsonObject>().Single(rate => (string?)rate["model"] == "claude-opus-5-5");
+        Assert.Equal("5", PricingViewModel.BuildRate(opus, "promo", "2026-11-30").CacheWrite);
+    }
+
+    /// <summary>直接问估算引擎：指定模型在某天用掉这么多 token 的参考费用是多少。</summary>
+    private static double? EngineCost(JsonNode? model, double timestampMs, double inputTokens, double cacheReadTokens, double outputTokens, JsonArray rates, string mode)
+    {
+        var request = new JsonObject
+        {
+            ["model"] = model?.DeepClone(),
+            ["timestampMs"] = timestampMs,
+            ["inputTokens"] = inputTokens,
+            ["cacheReadTokens"] = cacheReadTokens,
+            ["outputTokens"] = outputTokens,
+        };
+        var estimate = typeof(EnhancementRpcDispatcher).Assembly.GetType("Core.Enhancement.Telemetry.Pricing")!
+            .GetMethod("EstimateCost", AppTestHost.Any | BindingFlags.Static)!;
+        return (double?)estimate.Invoke(null, [request, rates, mode]);
+    }
+
+    /// <summary>把增强分发器指向一个人工数据目录：统计逻辑与真实运行时相同，又不会读到本机真实的会话记录。</summary>
+    private static void PointEnhancementRpcAt(string appData)
+    {
+        var rpc = new EnhancementRpcDispatcher(new EnhancementRpcOptions
+        {
+            Settings = AppServices.EnhancementSettings,
+            DataDirectory = AppServices.EnhancementDataDirectory,
+            AntigravityDataDirectory = appData,
+            SendHttp = (_, _) => throw new InvalidOperationException("这个测试不应联网"),
+        });
+        typeof(AppServices).GetProperty("EnhancementRpc", AppTestHost.Any)!.SetValue(null, rpc);
+    }
+
+    [Fact]
+    public void Window_layout_holds_at_default_and_minimum_size()
+    {
+        _ = Host;   // 先把服务容器初始化好（页面会读取增强设置）
+        PointEnhancementRpcAt(Host.NewTempDirectory());   // 空目录：页面自己的加载不会读真实数据，行由下面手工添加
+        var problems = AppTestHost.RunOnUi(() =>
+        {
+            var window = new MainWindow();
+            // 窗口加载后 Loaded 里会建托盘、开自动刷新、按配置自启进程代理：提前标记"运行期已初始化"，让它直接跳过
+            typeof(MainWindow).GetField("_runtimeInitialized", AppTestHost.Private)!.SetValue(window, true);
+            // WPF 的窗口只有真正显示过才会排版。把它放到屏幕外，不激活、不进任务栏：只需要它的排版结果，不需要有人看见它。
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.ShowActivated = false;
+            window.Show();
+            var problems = new List<string>();
+            try
+            {
+                foreach (var (width, height) in new[] { (1260.0, 820.0), (1040.0, 680.0) })
+                {
+                    string size = $"{width:0}×{height:0}";
+                    window.Width = width;
+                    window.Height = height;
+                    window.UpdateLayout();
+                    if (Math.Abs(window.ActualWidth - width) > 0.5 || Math.Abs(window.ActualHeight - height) > 0.5)
+                        problems.Add($"[{size}] 窗口实际大小是 {window.ActualWidth:0}×{window.ActualHeight:0}");
+
+                    CheckSidebar(window, size, problems);
+
+                    var main = (MainViewModel)window.DataContext;
+                    foreach (string page in new[] { "enhancement", "pricing" })
+                    {
+                        main.Navigate(page);
+                        if (page == "pricing") AddSampleSessions(main.Pricing);
+                        window.UpdateLayout();
+                        var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                        Assert.Equal(page == "enhancement" ? typeof(EnhancementView) : typeof(PricingView), view.GetType());
+                        CheckPage(view, size, page, problems);
+                    }
+                    window.UpdateLayout();   // 检查截断时会临时重新测量个别单元格，这里恢复一致的排版
+                }
+            }
+            finally
+            {
+                window.PrepareForExit();
+                window.Close();
+            }
+            return problems;
+        });
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>接近真实上限的几行会话：长标题、长模型名、位数多的数值，用来检验各列宽度够不够。</summary>
+    private static void AddSampleSessions(PricingViewModel pricing)
+    {
+        pricing.Sessions.Clear();
+        foreach (var row in new[]
+        {
+            new SessionUsageRow("conv-layout-1", "帮我把侧栏排版修一下，最小窗口下导航项被底部工具区压住了", "Gemini 4 Hydrogen Medium",
+                34, 1_234_567, 456_789, 92.3, 148.2, 840, 7, 0.4213, DateTimeOffset.Now.AddHours(-1)),
+            new SessionUsageRow("conv-layout-2", "写个脚本", "claude-sonnet-5-5",
+                123, 123_456_789, 23_456_789, 100.0, 1234.5, 12345, 456, 12.3456, DateTimeOffset.Now),
+            new SessionUsageRow("conv-layout-3", "调研", "gemini-4-carbon",
+                5, 98_765, 12_345, null, null, null, 2, null, null),
+        })
+        {
+            pricing.Sessions.Add(new SessionUsageVm(row));
+        }
+    }
+
+    private static void CheckSidebar(Window window, string size, List<string> problems)
+    {
+        var frame = (Border)window.Content;
+        var shell = (Grid)frame.Child;
+        var sidebar = (Border)shell.Children[0];
+        var dock = (DockPanel)sidebar.Child;
+        var brand = (Border)dock.Children[0];
+        var bottomTools = (StackPanel)dock.Children[1];
+        var navigation = (StackPanel)dock.Children[2];
+        var buttons = navigation.Children.OfType<RadioButton>().ToList();
+
+        Assert.Equal(
+            ["仪表盘", "账号管理", "进程代理", "Antigravity 增强", "参考费用", "运行日志", "系统设置"],
+            buttons.Select(NavigationText));
+
+        // 导航列表没有滚动条：放不下的话最后几项会被裁掉
+        if (navigation.DesiredSize.Height > navigation.ActualHeight + 0.01)
+            problems.Add($"[{size}] 导航列表需要 {navigation.DesiredSize.Height:0.0}px，实际只有 {navigation.ActualHeight:0.0}px");
+        if (Top(navigation, sidebar) < Bottom(brand, sidebar) - 0.01)
+            problems.Add($"[{size}] 导航列表与品牌区重叠");
+        if (Bottom(navigation, sidebar) > Top(bottomTools, sidebar) + 0.01)
+            problems.Add($"[{size}] 导航列表与底部工具区重叠（列表底部 {Bottom(navigation, sidebar):0.#}，工具区顶部 {Top(bottomTools, sidebar):0.#}）");
+
+        foreach (var element in new FrameworkElement[] { brand, navigation, bottomTools }.Concat(buttons))
+            CollectClipping(element, problems, size, "侧栏");
+        foreach (var button in buttons)
+        {
+            var label = Descendants(button).OfType<TextBlock>().Last();
+            if (label.ActualWidth + 0.01 < label.DesiredSize.Width || label.ActualHeight + 0.01 < label.DesiredSize.Height)
+                problems.Add($"[{size}] 导航项「{label.Text}」的文字放不下（需要 {label.DesiredSize.Width:0.#}×{label.DesiredSize.Height:0.#}，实际 {label.ActualWidth:0.#}×{label.ActualHeight:0.#}）");
+        }
+    }
+
+    private static void CheckPage(FrameworkElement view, string size, string page, List<string> problems)
+    {
+        if (view.ActualWidth <= 700 || view.ActualHeight <= 500)
+            problems.Add($"[{size}/{page}] 页面没有可用的排版空间：{view.ActualWidth:0}×{view.ActualHeight:0}");
+
+        foreach (var text in Descendants(view).OfType<TextBlock>())
+        {
+            if (text.Visibility != Visibility.Visible || text.Text.Length == 0 || text.ActualWidth <= 0 || text.ActualHeight <= 0) continue;
+            CollectClipping(text, problems, size, page);
+        }
+
+        foreach (var comboBox in Descendants(view).OfType<ComboBox>())
+        {
+            if (comboBox.Visibility != Visibility.Visible) continue;
+            // 下拉框收起时模板里只有一个内容展示区，显示的是当前选项
+            var selection = Descendants(comboBox).OfType<ContentPresenter>().First();
+            if (selection.ActualWidth + 0.01 < selection.DesiredSize.Width)
+                problems.Add($"[{size}/{page}] 下拉框「{comboBox.Text}」的文字放不下（需要 {selection.DesiredSize.Width:0}px，只有 {selection.ActualWidth:0}px）");
+        }
+
+        if (page == "pricing")
+        {
+            // 两张表的弹性列（会话标题、价格安排）不能被固定列挤没
+            CheckColumnWidth(view, "会话 / 模型", 120, size, problems);
+            CheckColumnWidth(view, "模型与价格安排", 200, size, problems);
+            // 数值列不许出现省略号；第 0 列是标题、模型名和价格安排，放不下时允许截断（鼠标悬停有完整提示）
+            foreach (var cell in Descendants(view).OfType<TextBlock>())
+            {
+                if (cell.TextTrimming == TextTrimming.None || cell.Visibility != Visibility.Visible || cell.Text.Length == 0) continue;
+                if (Grid.GetColumn(cell) != 0 && IsTrimmed(cell))
+                    problems.Add($"[{size}/{page}] 数值单元格「{cell.Text}」被截成省略号（需要 {WantedWidth(cell):0}px，只有 {cell.RenderSize.Width:0}px）");
+            }
+
+            // 自检：长标题在最小窗口下一定是被截断的。连它都测不出截断的话，说明上面的截断检查本身是坏的
+            if (size == "1040×680" && !IsTrimmed(Descendants(view).OfType<TextBlock>().First(text => text.Text.StartsWith("帮我把侧栏排版修一下"))))
+                problems.Add($"[{size}/{page}] 自检失败：最小窗口下长标题应当被截断，却没有测出来");
+        }
+    }
+
+    /// <summary>用无限宽度把这段文字重新量一次，看它在实际分配到的宽度里是否放得下（放不下就会被截成省略号）。</summary>
+    private static bool IsTrimmed(TextBlock text)
+    {
+        double arranged = text.RenderSize.Width;
+        text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        bool trimmed = WantedWidth(text) > arranged + 0.5;
+        text.InvalidateMeasure();   // 随后的 UpdateLayout 会按原来的约束重新量回去
+        return trimmed;
+    }
+
+    private static void CheckColumnWidth(FrameworkElement view, string header, double minimum, string size, List<string> problems)
+    {
+        var cell = Descendants(view).OfType<TextBlock>().First(text => text.Text == header);
+        if (cell.ActualWidth < minimum)
+            problems.Add($"[{size}/pricing] 表头「{header}」所在列只有 {cell.ActualWidth:0}px（至少应留 {minimum:0}px 给标题/说明）");
+    }
+
+    /// <summary>
+    /// WPF 在给某个元素安排的空间比它自己需要的小时，会给它加一层裁剪（窗口太窄、表格放不下就是这样）。
+    /// 沿可视树往上走到滚动区为止，看有没有哪一层被这样挤小了。
+    /// </summary>
+    private static void CollectClipping(FrameworkElement element, List<string> problems, string size, string where)
+    {
+        for (DependencyObject? current = element; current is not null && current is not ScrollContentPresenter; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is FrameworkElement squeezed && IsSqueezed(squeezed))
+            {
+                problems.Add(
+                    $"[{size}/{where}] 「{Describe(element)}」被裁切：{squeezed.GetType().Name} 需要 {WantedWidth(squeezed):0.#}×{WantedHeight(squeezed):0.#}" +
+                    $"，实际只拿到 {squeezed.RenderSize.Width:0.#}×{squeezed.RenderSize.Height:0.#}");
+                return;
+            }
+        }
+    }
+
+    /// <summary>元素的排版结果比它自己声明需要的尺寸（不含外边距）还小。</summary>
+    private static bool IsSqueezed(FrameworkElement element) =>
+        element.RenderSize.Width + 0.5 < WantedWidth(element) || element.RenderSize.Height + 0.5 < WantedHeight(element);
+
+    private static double WantedWidth(FrameworkElement element) => element.DesiredSize.Width - element.Margin.Left - element.Margin.Right;
+
+    private static double WantedHeight(FrameworkElement element) => element.DesiredSize.Height - element.Margin.Top - element.Margin.Bottom;
+
+    private static string Describe(FrameworkElement element) =>
+        element is TextBlock text ? text.Text : element.GetType().Name;
+
+    private static Rect BoundsIn(FrameworkElement element, Visual ancestor) =>
+        element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+
+    private static double Top(FrameworkElement element, Visual ancestor) => BoundsIn(element, ancestor).Top;
+
+    private static double Bottom(FrameworkElement element, Visual ancestor) => BoundsIn(element, ancestor).Bottom;
+
+    private static string NavigationText(DependencyObject button) => Descendants(button).OfType<TextBlock>().Last().Text;
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
+    private static void WriteSession(string appData, string id, string createdAt, string prompt, DateTime lastWriteUtc)
+    {
+        string logs = Path.Combine(appData, "brain", id, ".system_generated", "logs");
+        Directory.CreateDirectory(logs);
+        string transcript = Path.Combine(logs, "transcript.jsonl");
+        File.WriteAllLines(transcript,
+        [
+            "{\"type\":\"USER_INPUT\",\"step_index\":1,\"created_at\":\"" + createdAt + "\",\"content\":\"<USER_REQUEST>" + prompt + "</USER_REQUEST>\"}",
+            "{\"type\":\"PLANNER_RESPONSE\",\"step_index\":2,\"created_at\":\"" + createdAt + "\",\"content\":\"好的\",\"input_tokens\":1000,\"cache_read_tokens\":2000,\"output_tokens\":300,\"tool_calls\":[]}",
+        ]);
+        File.SetLastWriteTimeUtc(transcript, lastWriteUtc);
+    }
+
+    /// <summary>起一个假的 HTTP 代理：记下收到的请求，并固定回复给定的应答。</summary>
+    private static FakeProxy StartFakeProxy(string response, StringBuilder seen)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var proxy = new FakeProxy(listener, ((IPEndPoint)listener.LocalEndpoint).Port);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    var stream = client.GetStream();
+                    var buffer = new byte[4096];
+                    int read = await stream.ReadAsync(buffer);
+                    lock (seen) seen.Append(Encoding.Latin1.GetString(buffer, 0, read)).Append('\n');
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(response));
+                }
+            }
+            catch (SocketException)
+            {
+                // 测试结束时监听被关闭
+            }
+            catch (ObjectDisposedException)
+            {
+                // 测试结束时监听被关闭
+            }
+        });
+        return proxy;
+    }
+
+    private sealed record FakeProxy(TcpListener Listener, int Port)
+    {
+        public void Stop()
+        {
+            try { Listener.Stop(); } catch { /* ignore */ }
+        }
+    }
+}
