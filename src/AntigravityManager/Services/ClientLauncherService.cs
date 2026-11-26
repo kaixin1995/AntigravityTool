@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using AntigravityManager.App.Views.Dialogs;
 using Core.Accounts.Switching;
+using Core.Common.Discovery;
 using Core.Common.Logging;
 using Core.Proxy.Controller;
 
@@ -17,6 +18,19 @@ namespace AntigravityManager.App.Services;
 public static class ClientLauncherService
 {
     public const int MinimumPostStartSettleMs = 2000;
+
+    /// <summary>让客户端开一个仅本机可连的调试端口，端口由系统分配并写进客户端数据目录。</summary>
+    public const string DebugPortArgument = "--remote-debugging-port=0";
+
+    /// <summary>
+    /// 启动客户端时要附加的参数：Antigravity 桌面版在增强开启时带调试端口，其余情况（增强关闭、IDE、agy CLI）为空。
+    /// 既用于侧栏的快速启动，也用于切号后自动重新拉起——切号会关闭并重启客户端，
+    /// 不带这个参数的话，切一次号增强就失效了。
+    /// </summary>
+    public static string DebugPortArgumentsFor(string? exePath) =>
+        AppServices.EnhancementSettings?.Get().Enabled == true && ClientDiscoveryService.IsClassicExecutable(exePath)
+            ? DebugPortArgument
+            : "";
 
     public static async Task<bool> LaunchAsync(
         SwitchTarget target,
@@ -74,7 +88,7 @@ public static class ClientLauncherService
 
         try
         {
-            bool withDebugPort = target == SwitchTarget.Classic && AppServices.EnhancementSettings?.Get().Enabled == true;
+            bool withDebugPort = target == SwitchTarget.Classic && DebugPortArgumentsFor(exePath).Length > 0;
             if (target == SwitchTarget.Agy)
             {
                 var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -95,7 +109,7 @@ public static class ClientLauncherService
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = withDebugPort ? "--remote-debugging-port=0" : "",
+                    Arguments = withDebugPort ? DebugPortArgument : "",
                     WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
                     UseShellExecute = true,
                 });

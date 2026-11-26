@@ -80,6 +80,9 @@ public static class AppServices
         TrafficStats = new TrafficStatsService(Aio);
 
         InitializeEnhancement();
+
+        // 切号会关闭并重新拉起客户端：拉起时沿用快速启动的参数规则，增强开启的话调试端口不会丢
+        Core.Accounts.Switching.ProcessKiller.LaunchArgumentsProvider = ClientLauncherService.DebugPortArgumentsFor;
     }
 
     private static void InitializeEnhancement()

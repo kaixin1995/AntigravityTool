@@ -358,20 +358,32 @@ public static class ProcessKiller
         return closed;
     }
 
-    /// <summary>启动目标客户端可执行文件（用于热切降级后的自动重启）。</summary>
+    /// <summary>
+    /// 重新拉起客户端时要附加的命令行参数（入参是客户端 exe 路径），由宿主在启动时设置。
+    /// 切号会关闭并重新拉起客户端，附加参数让拉起的客户端保持切号前的状态——
+    /// 目前用于 Antigravity Desktop 在增强开启时继续带调试端口启动。
+    /// </summary>
+    public static Func<string?, string>? LaunchArgumentsProvider { get; set; }
+
+    /// <summary>只组装启动信息、不启动进程，便于验证附加参数。</summary>
+    public static ProcessStartInfo CreateClientStartInfo(string exePath) => new()
+    {
+        FileName = exePath,
+        Arguments = LaunchArgumentsProvider?.Invoke(exePath) ?? "",
+        WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
+        UseShellExecute = true,
+    };
+
+    /// <summary>启动目标客户端可执行文件（用于统一切号与热切降级后的自动重启）。</summary>
     public static bool TryLaunchClient(string? exePath)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
             return false;
         try
         {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
-                UseShellExecute = true,
-            });
-            AppLog.Info($"已重新启动客户端：{exePath}");
+            var startInfo = CreateClientStartInfo(exePath);
+            Process.Start(startInfo);
+            AppLog.Info($"已重新启动客户端：{exePath}{(string.IsNullOrEmpty(startInfo.Arguments) ? "" : $"（参数 {startInfo.Arguments}）")}");
             return true;
         }
         catch (Exception ex)

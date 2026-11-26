@@ -229,7 +229,7 @@ public class FullStackTests
             Assert.Contains(replies.Single(reply => reply.Id == 9).Body["apps"]!.AsArray(), app => app!["id"]!.GetValue<string>() == "default");
             Assert.Equal("不支持的操作", replies.Single(reply => reply.Id == 12).Body["error"]!.GetValue<string>());
             Assert.Contains("进程代理", replies.Single(reply => reply.Id == 10).Body["error"]!.GetValue<string>());
-            Assert.Equal("多账号切换未启用", replies.Single(reply => reply.Id == 11).Body["error"]!.GetValue<string>());
+            Assert.Equal("插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号", replies.Single(reply => reply.Id == 11).Body["error"]!.GetValue<string>());
         }
         finally
         {

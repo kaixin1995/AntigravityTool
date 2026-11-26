@@ -386,14 +386,46 @@ public class RpcDispatcherTests : IDisposable
     }
 
     [Fact]
-    public async Task Account_switching_and_unknown_methods_are_rejected()
+    public async Task The_bundles_own_account_switching_is_retired()
     {
-        var off = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("accounts.list"));
-        Assert.Equal("多账号切换未启用", off.Message);
-        Assert.NotNull(_settings.SetPatch(TestSupport.Json("""{"multiAccount":true}"""), out _));
-        var on = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("accounts.switch", ("accountId", "\"a\"")));
-        Assert.Contains("Antigravity Account Manager", on.Message);
+        const string retired = "插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号";
 
+        // 脚本的切号面板会发出的每一种调用，无论开关状态如何都拒绝
+        (string Method, (string Name, string Json)[] Fields)[] switchingCalls =
+        [
+            ("accounts.list", []),
+            ("accounts.syncActive", [("snapshot", """{"email":"a@b.c"}""")]),
+            ("accounts.switch", [("accountId", "\"a\"")]),
+            ("accounts.autoSwitchCandidate", [("depletedGroupKey", "\"gemini\"")]),
+        ];
+        foreach (var (method, fields) in switchingCalls)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle(method, fields));
+            Assert.Equal(retired, error.Message);
+        }
+
+        // 页面设置里的"多账号切换"开关打不开，设置保持不变
+        var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("settings.set", ("settings", """{"multiAccount":true}""")));
+        Assert.Equal(retired, rejected.Message);
+        Assert.False(_settings.Get().MultiAccount);
+        var rejectedTogether = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("settings.set", ("settings", """{"compact":false,"multiAccount":true}""")));
+        Assert.Equal(retired, rejectedTogether.Message);
+        Assert.True(_settings.Get().Compact);
+
+        // 即使存储文件里写着打开（手工编辑），回给页面的也始终是关闭
+        Assert.NotNull(_settings.SetPatch(TestSupport.Json("""{"multiAccount":true,"autoSwitchAccount":true}"""), out _));
+        JsonObject current = (await Handle("settings.get"))!;
+        Assert.False(current["multiAccount"]!.GetValue<bool>());
+        Assert.False(current["autoSwitchAccount"]!.GetValue<bool>());
+        Assert.Equal(45, current.Count);
+        JsonObject stateSettings = (await Handle("state", ("conversationId", "\"conv-1\"")))!["settings"]!.AsObject();
+        Assert.False(stateSettings["multiAccount"]!.GetValue<bool>());
+        Assert.False(stateSettings["autoSwitchAccount"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Unknown_methods_return_null_so_the_host_answers_unsupported()
+    {
         Assert.Null(await Handle("no.suchMethod"));
         Assert.Null(await Handle("state.extra"));
     }

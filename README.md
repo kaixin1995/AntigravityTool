@@ -196,7 +196,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 - **参考费用不是账单**：它按官方 API 的单价估算，只用来横向比较用量，订阅套餐实际不按这个计费。
 - **满额估算是本地观测值**：根据额度快照的变化和本机的请求记录推算，只在 Antigravity 里实际用过的账号才有，置信度会一并显示。
 - **统计全部在本机完成**，只读取 Antigravity 保存在本机的会话记录，不上传任何内容。价目页与上游发布查询是仅有的联网请求。
-- 页面内的 **多账号切换器**和**代理设置**没有接入（账号与进程代理以本软件为准）；关闭增强后脚本会从已打开的窗口里移除。
+- **切号只走本软件**：脚本自带的那套"多账号切换"已经停用——在 Antigravity 的设置里打不开它，相关的调用一律被拒绝。用本软件切号时，如果 Antigravity 正在运行，切完重新拉起的客户端仍然带增强。
 - **Antigravity 升级后**，脚本可能需要重新适配：增强页会显示"与当前 Antigravity 不兼容"及原因，不影响账号和代理功能。重新适配的步骤见 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md)。
 
 ---
@@ -220,7 +220,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 dotnet build src\AntigravityManager.sln -c Release
 # 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
 
-# 2. 运行全量自动化单元测试（共 231 项 xUnit 用例）
+# 2. 运行全量自动化单元测试（共 242 项 xUnit 用例）
 dotnet test src\AntigravityManager.sln -c Release --no-build
 
 # 3. 发布为独立单文件可执行程序（无需目标机器安装 .NET 运行时）
@@ -277,7 +277,7 @@ AntigravityTool/
 │   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、结构化日志）
 │   ├── Core.Enhancement/     # Antigravity 增强层（内嵌界面脚本与其拼接、调试端口注入宿主、本地会话统计引擎、页面调用应答、参考单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests，231 个用例）
+│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests，242 个用例）
 └── README.md
 ```
 

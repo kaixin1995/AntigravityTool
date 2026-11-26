@@ -235,6 +235,14 @@ public static partial class ClientDiscoveryService
         return IdeMarkers.Any(m => lower.Contains(m));
     }
 
+    /// <summary>路径是否指向 Antigravity 桌面版（2.0 Electron 客户端）的主程序；IDE 与 agy CLI 都不算。</summary>
+    public static bool IsClassicExecutable(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || IsIdePath(path)) return false;
+        string fileName = Path.GetFileName(path.Trim());
+        return ClassicExeNames.Contains(fileName, StringComparer.OrdinalIgnoreCase);
+    }
+
     private static ClientTargetDiscovery DiscoverDesktopVariant(string? manualPath, bool wantIde)
     {
         var exeNames = wantIde ? IdeExeNames : ClassicExeNames;

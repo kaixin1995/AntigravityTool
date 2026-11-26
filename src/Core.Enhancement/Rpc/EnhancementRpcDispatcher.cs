@@ -162,11 +162,9 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             case "file.openWithList": return RequireFileMenuSync();
             case "file.openWith": return await RequireFileMenu(() => _files.OpenWithAsync(Text(request, "uri"), Text(request, "appId"), Number(request, "line"), Number(request, "column"), ct)).ConfigureAwait(false);
             default:
+                // 脚本自带一套"备份/恢复凭据再重启客户端"的切号；本软件有自己的切号，脚本这套一律不接
                 if (method.StartsWith("accounts.", StringComparison.Ordinal))
-                {
-                    if (!_options.Settings.Get().MultiAccount) throw new InvalidOperationException("多账号切换未启用");
-                    throw new InvalidOperationException("多账号切换请在 Antigravity Account Manager 中使用");
-                }
+                    throw new InvalidOperationException("插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号");
                 return null;
         }
     }
@@ -355,14 +353,29 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
 
     private JsonObject ApplySettingsPatch(JsonElement request)
     {
-        EnhancementSettings? next = _options.Settings.SetPatch(Property(request, "settings").GetValueOrDefault(), out string? error);
+        JsonElement patch = Property(request, "settings").GetValueOrDefault();
+        // 页面设置里有一个"多账号切换"开关。本软件的切号是唯一入口，不允许从页面打开脚本自带的那套
+        if (patch.ValueKind == JsonValueKind.Object
+            && patch.TryGetProperty("multiAccount", out var multiAccount)
+            && multiAccount.ValueKind == JsonValueKind.True)
+        {
+            throw new InvalidOperationException("插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号");
+        }
+
+        EnhancementSettings? next = _options.Settings.SetPatch(patch, out string? error);
         if (next is null) throw new InvalidOperationException(error ?? "设置选项无效");
         SettingsChangedFromPage?.Invoke(next);
         return SettingsJson(next);
     }
 
-    private static JsonObject SettingsJson(EnhancementSettings settings) =>
-        (JsonObject)JsonNode.Parse(settings.ToJson())!.AsObject().DeepClone();
+    /// <summary>回给页面的设置。脚本自带切号的两个开关固定为关闭，即使存储文件里写着打开。</summary>
+    private static JsonObject SettingsJson(EnhancementSettings settings)
+    {
+        var json = (JsonObject)JsonNode.Parse(settings.ToJson())!.AsObject().DeepClone();
+        json["multiAccount"] = false;
+        json["autoSwitchAccount"] = false;
+        return json;
+    }
 
     private double Now => _options.Now?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
