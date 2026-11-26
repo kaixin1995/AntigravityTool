@@ -16,14 +16,16 @@ namespace Core.Enhancement.Tests;
 /// 替身演练（设置 AGY_STANDIN=1 时才执行，默认跳过）。
 /// Antigravity 升级后不必重启正在运行的客户端，就能先验证"宿主 → 这个版本的界面脚本 → 分发器"这一段：
 /// 用无头 Chrome 载入客户端自己的界面页面（静态文件只读取自客户端的本地服务，接口请求一律不转发），
-/// 再让真正的 EnhancementHost 把它当作主窗口接入。
-/// 页面没有登录态，工作区不会渲染，所以这里验证到的是：注入成功、内部绑定成功、脚本报健康、开始调用宿主。
-/// 登录后的界面效果仍要用实机验证（LiveInjectionTests / LiveEndToEndTests）。
-/// 需要本机有 Node 和 Chrome（或 Edge）。
+/// 再让真正的 EnhancementHost 把它当作主窗口接入；随后把这个"客户端"关掉再开一个，验证宿主能重新接入
+/// （切号后重新拉起客户端走的就是这条路）。
+/// 页面没有登录态，工作区不会渲染，所以这里验证到的是：注入成功、内部绑定成功、脚本报健康、开始调用宿主、重启后恢复。
+/// 登录后的界面效果仍要用实机验证（LiveInjectionTests / LiveEndToEndTests）。需要本机有 Node 和 Chrome（或 Edge）。
 /// </summary>
 public class StandInRehearsalTests(ITestOutputHelper output)
 {
     private static readonly string StandInScript = Path.Combine(AppContext.BaseDirectory, "StandIn", "standin.js");
+
+    private sealed record StandIn(Process Process);
 
     private static string? EnvironmentVariable(string name) =>
         Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
@@ -108,8 +110,101 @@ public class StandInRehearsalTests(ITestOutputHelper output)
         return match.Success ? match.Groups[1].Value : "";
     }
 
+    /// <summary>启动一个替身客户端，等它的页面出现在调试目标列表里，返回它和它写出的调试端口文件。</summary>
+    private async Task<(StandIn StandIn, string PortFile)> StartStandInAsync(
+        string node, string chrome, string userAgent, int uiPort, string root, string name, string label)
+    {
+        string profile = Path.Combine(root, "profile-" + name);
+        Directory.CreateDirectory(profile);
+        string keyPath = Path.Combine(root, name + "-key.pem");
+        string certificatePath = Path.Combine(root, name + "-cert.pem");
+        WriteSelfSignedCertificate(keyPath, certificatePath);
+        int standinPort = FreePort();
+        // 进程对象要留到测试结束才能结束它，所以这里不用 using
+        var standin = Process.Start(new ProcessStartInfo
+        {
+            FileName = node,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            ArgumentList = { StandInScript, keyPath, certificatePath, standinPort.ToString(), profile, uiPort.ToString(), chrome, userAgent },
+        }) ?? throw new InvalidOperationException("无法启动 Node：" + node);
+        standin.OutputDataReceived += (_, e) => { if (e.Data is { Length: > 0 } line) output.WriteLine($"[替身·{label}] " + line); };
+        standin.ErrorDataReceived += (_, e) => { if (e.Data is { Length: > 0 } line) output.WriteLine($"[替身·{label}!] " + line); };
+        standin.BeginOutputReadLine();
+        standin.BeginErrorReadLine();
+
+        // 真实客户端用 --remote-debugging-port=0 启动，端口写在用户数据目录的 DevToolsActivePort 里；替身照此办理
+        string portFile = Path.Combine(profile, "DevToolsActivePort");
+        try
+        {
+            await TestSupport.WaitUntilAsync(() => File.Exists(portFile) && new FileInfo(portFile).Length > 0, TimeSpan.FromSeconds(40));
+            int debugPort = int.Parse(File.ReadAllLines(portFile)[0].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            using var client = new HttpClient(LoopbackHandler()) { Timeout = TimeSpan.FromSeconds(5) };
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            bool pageListed;
+            do
+            {
+                pageListed = false;
+                try
+                {
+                    string targets = await client.GetStringAsync($"http://127.0.0.1:{debugPort}/json/list");
+                    pageListed = targets.Contains("Antigravity", StringComparison.Ordinal) && targets.Contains($":{standinPort}/", StringComparison.Ordinal);
+                }
+                catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+                {
+                    // 调试接口还没就绪
+                }
+                if (!pageListed) await Task.Delay(250);
+            } while (!pageListed && DateTime.UtcNow < deadline);
+            Assert.True(pageListed, $"替身·{label} 的页面没有出现在调试目标列表里");
+            await Task.Delay(2500);   // 让页面把界面主脚本跑完
+            return (new StandIn(standin), portFile);
+        }
+        catch
+        {
+            TryKill(standin);
+            throw;
+        }
+    }
+
+    /// <summary>把替身写出的端口文件内容放到宿主监听的那个固定路径上，相当于客户端在原位置重新写了一份。</summary>
+    private static void PublishPortFile(string portFile, string watchedPortFile) =>
+        File.WriteAllLines(watchedPortFile, File.ReadAllLines(portFile));
+
+    private static void TryKill(Process? process)
+    {
+        if (process is null) return;
+        try { process.Kill(entireProcessTree: true); } catch { /* 已经退出 */ }
+    }
+
+    private static string Describe(EnhancementHealth health) =>
+        $"已连接={health.Connected} 健康={health.Healthy} 错误='{health.CompatibilityError}' 客户端='{health.ClientVersion}'";
+
+    private static async Task<EnhancementHealth> WaitUntilHealthyAsync(EnhancementHost host, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        EnhancementHealth health = await host.GetHealthAsync();
+        while (!(health.Connected && health.Healthy) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(1000);
+            health = await host.GetHealthAsync();
+        }
+        return health;
+    }
+
+    private static void AssertHealthy(EnhancementHealth health, string appVersion, string stage)
+    {
+        Assert.True(health.Connected, stage + "：宿主没有接入替身窗口");
+        Assert.Equal("", health.CompatibilityError);
+        Assert.True(health.Healthy, stage + "：脚本没有达到健康状态：" + health.CompatibilityError);
+        if (appVersion.Length > 0) Assert.Equal(appVersion, health.ClientVersion);
+    }
+
     [Fact]
-    public async Task Host_attaches_to_the_installed_client_bundle_and_the_script_boots()
+    public async Task Host_attaches_to_the_installed_client_bundle_and_survives_a_client_restart()
     {
         if (EnvironmentVariable("AGY_STANDIN") is null) return;
         string node = EnvironmentVariable("AGY_STANDIN_NODE")
@@ -133,99 +228,72 @@ public class StandInRehearsalTests(ITestOutputHelper output)
             + (chromeVersion.Length > 0 ? " Chrome/" + chromeVersion : "") + " Safari/537.36";
 
         string root = TestSupport.NewTempDirectory();
-        string profile = Path.Combine(root, "profile");
-        Directory.CreateDirectory(profile);
-        string keyPath = Path.Combine(root, "key.pem");
-        string certificatePath = Path.Combine(root, "cert.pem");
-        WriteSelfSignedCertificate(keyPath, certificatePath);
-        int standinPort = FreePort();
-
-        using var standin = Process.Start(new ProcessStartInfo
-        {
-            FileName = node,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            ArgumentList = { StandInScript, keyPath, certificatePath, standinPort.ToString(), profile, uiPort.ToString(), chrome, userAgent },
-        }) ?? throw new InvalidOperationException("无法启动 Node：" + node);
-        standin.OutputDataReceived += (_, e) => { if (e.Data is { Length: > 0 } line) output.WriteLine("[替身] " + line); };
-        standin.ErrorDataReceived += (_, e) => { if (e.Data is { Length: > 0 } line) output.WriteLine("[替身!] " + line); };
-        standin.BeginOutputReadLine();
-        standin.BeginErrorReadLine();
+        string watchedPortFile = Path.Combine(root, "DevToolsActivePort");   // 相当于真实环境里固定路径的那一个
+        Process? first = null;
+        Process? second = null;
+        EnhancementHost? host = null;
+        var calls = new ConcurrentQueue<string>();
         try
         {
-            // 真实客户端用 --remote-debugging-port=0 启动，端口写在用户数据目录的 DevToolsActivePort 里；替身照此办理
-            string portFile = Path.Combine(profile, "DevToolsActivePort");
-            await TestSupport.WaitUntilAsync(() => File.Exists(portFile) && new FileInfo(portFile).Length > 0, TimeSpan.FromSeconds(40));
-            int debugPort = int.Parse(File.ReadAllLines(portFile)[0].Trim(), System.Globalization.CultureInfo.InvariantCulture);
-            // 等替身页面出现在调试目标列表里
-            using var client = new HttpClient(LoopbackHandler()) { Timeout = TimeSpan.FromSeconds(5) };
-            var pageDeadline = DateTime.UtcNow.AddSeconds(30);
-            bool pageListed;
-            do
-            {
-                pageListed = false;
-                try
-                {
-                    string targets = await client.GetStringAsync($"http://127.0.0.1:{debugPort}/json/list");
-                    pageListed = targets.Contains("Antigravity", StringComparison.Ordinal) && targets.Contains($":{standinPort}/", StringComparison.Ordinal);
-                }
-                catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
-                {
-                    // 调试接口还没就绪
-                }
-                if (!pageListed) await Task.Delay(250);
-            } while (!pageListed && DateTime.UtcNow < pageDeadline);
-            Assert.True(pageListed, "替身页面没有出现在调试目标列表里");
-            await Task.Delay(2500);   // 让页面把界面主脚本跑完
+            var (firstStandIn, firstPortFile) = await StartStandInAsync(node, chrome, userAgent, uiPort, root, "first", "首次启动");
+            first = firstStandIn.Process;
+            PublishPortFile(firstPortFile, watchedPortFile);
 
             var settings = new JsonFileEnhancementSettingsStore(root);
             var rpc = new EnhancementRpcDispatcher(new EnhancementRpcOptions { Settings = settings, DataDirectory = root });
-            await using var host = new EnhancementHost(new EnhancementHostOptions
+            host = new EnhancementHost(new EnhancementHostOptions
             {
                 Settings = settings,
                 Rpc = rpc,
-                PortFile = portFile,
+                PortFile = watchedPortFile,
                 DeclarationCacheDirectory = Path.Combine(root, "native-components"),
                 PollInterval = TimeSpan.FromSeconds(1),
             });
-            var calls = new ConcurrentQueue<string>();
             host.Replied += (method, reply) => calls.Enqueue(reply["error"] is null ? method : $"{method} !!{reply["error"]}");
             host.StatusChanged += status => output.WriteLine($"[状态] {status.State} | {status.Message}");
             host.Start();
 
-            EnhancementHealth health = new(false, "", "", false, [], []);
-            var deadline = DateTime.UtcNow.AddSeconds(60);
-            do
-            {
-                await host.CheckNowAsync();
-                health = await host.GetHealthAsync();
-                if (health.Connected && health.Healthy) break;
-                await Task.Delay(1000);
-            } while (DateTime.UtcNow < deadline);
-            output.WriteLine($"[健康] 已连接={health.Connected} 健康={health.Healthy} 错误='{health.CompatibilityError}' 客户端='{health.ClientVersion}'");
-            foreach (var window in health.Windows) output.WriteLine($"[窗口] {window}");
-
+            EnhancementHealth health = await WaitUntilHealthyAsync(host, TimeSpan.FromSeconds(60));
+            output.WriteLine("[首次启动] " + Describe(health));
+            AssertHealthy(health, appVersion, "首次启动");
             // 再观察几秒：确认不是昙花一现
             await Task.Delay(8000);
-            await host.CheckNowAsync();
             health = await host.GetHealthAsync();
-            output.WriteLine($"[复查] 已连接={health.Connected} 健康={health.Healthy} 错误='{health.CompatibilityError}'");
-            output.WriteLine($"[调用] {string.Join(", ", calls.GroupBy(call => call).OrderByDescending(group => group.Count()).Select(group => $"{group.Key}×{group.Count()}"))}");
-            await host.DisposeAsync();
+            AssertHealthy(health, appVersion, "首次启动 8 秒后");
 
-            Assert.True(health.Connected, "宿主没有接入替身窗口");
-            Assert.Equal("", health.CompatibilityError);
-            Assert.True(health.Healthy, "脚本没有在替身窗口里达到健康状态：" + health.CompatibilityError);
-            if (appVersion.Length > 0) Assert.Equal(appVersion, health.ClientVersion);
-            Assert.Contains(calls, call => call == "settings.get");
+            // 客户端关闭后重新启动——切号后就是这样：关掉客户端，再带调试端口重新拉起，新进程、新端口
+            int settingsCallsBefore = calls.Count(call => call == "settings.get");
+            TryKill(first);
+            first = null;
+            File.Delete(watchedPortFile);   // 客户端正常退出时会删掉端口文件
+            var detachDeadline = DateTime.UtcNow.AddSeconds(30);
+            while ((await host.GetHealthAsync()).Connected && DateTime.UtcNow < detachDeadline) await Task.Delay(500);
+            output.WriteLine("[客户端已关闭] " + Describe(await host.GetHealthAsync()));
+
+            var (secondStandIn, secondPortFile) = await StartStandInAsync(node, chrome, userAgent, uiPort, root, "second", "重新启动");
+            second = secondStandIn.Process;
+            PublishPortFile(secondPortFile, watchedPortFile);
+            health = await WaitUntilHealthyAsync(host, TimeSpan.FromSeconds(60));
+            output.WriteLine("[重新启动] " + Describe(health));
+            AssertHealthy(health, appVersion, "重新启动");
+            Assert.True(calls.Count(call => call == "settings.get") > settingsCallsBefore, "重新启动后的页面没有重新向宿主读取设置");
+            await Task.Delay(6000);
+            health = await host.GetHealthAsync();
+            AssertHealthy(health, appVersion, "重新启动 6 秒后");
+            output.WriteLine($"[调用] {string.Join(", ", calls.GroupBy(call => call).OrderByDescending(group => group.Count()).Select(group => $"{group.Key}×{group.Count()}"))}");
             Assert.DoesNotContain(calls, call => call.Contains("!!", StringComparison.Ordinal));
+
+            await host.DisposeAsync();
+            host = null;
         }
         finally
         {
-            try { standin.Kill(entireProcessTree: true); } catch { /* 已经退出 */ }
+            if (host is not null)
+            {
+                try { await host.DisposeAsync(); } catch { /* 页面已经没了 */ }
+            }
+            TryKill(first);
+            TryKill(second);
             await Task.Delay(800);
             TestSupport.DeleteDirectory(root);
         }
