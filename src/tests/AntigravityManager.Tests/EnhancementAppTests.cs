@@ -34,6 +34,8 @@ public class EnhancementAppTests
     private const string DesktopExe = @"C:\Apps\Antigravity\Antigravity.exe";
     private const string IdeExe = @"C:\Apps\Antigravity IDE\Antigravity IDE.exe";
     private static readonly TimeSpan HostTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>排版检查的容差：半个逻辑像素以内只可能是像素取整造成的差别，不算问题。</summary>
+    private const double PixelTolerance = 0.5;
 
     private static AppTestHost Host => AppTestHost.Shared;
 
@@ -402,32 +404,41 @@ public class EnhancementAppTests
             var problems = new List<string>();
             try
             {
-                foreach (var (width, height) in new[] { (1260.0, 820.0), (1040.0, 680.0) })
+                // 屏幕缩放会改变文字行高的像素取整，125% / 150% / 200% 下各量一遍（只借用窗口的排版，与它实际显示在哪块屏上无关）
+                foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0, 2.25 })
                 {
-                    string size = $"{width:0}×{height:0}";
-                    window.Width = width;
-                    window.Height = height;
-                    window.UpdateLayout();
-                    if (Math.Abs(window.ActualWidth - width) > 0.5 || Math.Abs(window.ActualHeight - height) > 0.5)
-                        problems.Add($"[{size}] 窗口实际大小是 {window.ActualWidth:0}×{window.ActualHeight:0}");
-
-                    CheckSidebar(window, size, problems);
-
-                    var main = (MainViewModel)window.DataContext;
-                    foreach (string page in new[] { "enhancement", "pricing" })
+                    VisualTreeHelper.SetRootDpi(window, new DpiScale(scale, scale));
+                    window.InvalidateMeasure();
+                    window.InvalidateArrange();
+                    foreach (var (width, height) in new[] { (1260.0, 820.0), (1040.0, 680.0) })
                     {
-                        main.Navigate(page);
-                        if (page == "pricing") AddSampleSessions(main.Pricing);
+                        string size = $"{width:0}×{height:0}" + (scale == 1.0 ? "" : $"@{scale * 100:0}%");
+                        window.Width = width;
+                        window.Height = height;
                         window.UpdateLayout();
-                        var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                        Assert.Equal(page == "enhancement" ? typeof(EnhancementView) : typeof(PricingView), view.GetType());
-                        CheckPage(view, size, page, problems);
+                        if (Math.Abs(window.ActualWidth - width) > 0.5 || Math.Abs(window.ActualHeight - height) > 0.5)
+                            problems.Add($"[{size}] 窗口实际大小是 {window.ActualWidth:0}×{window.ActualHeight:0}");
+
+                        CheckSidebar(window, size, problems);
+
+                        var main = (MainViewModel)window.DataContext;
+                    FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
+                        foreach (string page in new[] { "enhancement", "pricing" })
+                        {
+                            main.Navigate(page);
+                            if (page == "pricing") AddSampleSessions(main.Pricing);
+                            window.UpdateLayout();
+                            var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                            Assert.Equal(page == "enhancement" ? typeof(EnhancementView) : typeof(PricingView), view.GetType());
+                            CheckPage(view, size, page, problems);
+                        }
+                        window.UpdateLayout();   // 检查截断时会临时重新测量个别单元格，这里恢复一致的排版
                     }
-                    window.UpdateLayout();   // 检查截断时会临时重新测量个别单元格，这里恢复一致的排版
                 }
             }
             finally
             {
+                VisualTreeHelper.SetRootDpi(window, new DpiScale(1.0, 1.0));
                 window.PrepareForExit();
                 window.Close();
             }
@@ -435,6 +446,25 @@ public class EnhancementAppTests
         });
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>把「当前会话」卡片填上接近真实上限的数值：长模型名、长阶段说明、位数多的数字，头部同时出现两个按钮。</summary>
+    private static void FillCurrentSessionCard(EnhancementViewModel vm)
+    {
+        vm.HasCurrentSession = true;
+        vm.SessionModel = "Gemini 4 Hydrogen Medium";
+        vm.SessionContextPercent = 62.5;
+        vm.SessionContextText = "156.3K / 250K tokens（62.5%）";
+        vm.SessionSpeed = "148.2 tok/s · 峰值 233.5 · 缓存命中 100.0%";
+        vm.SessionTiming = "首字 12.34 s · 模型 1234.5K ms · 工具 1234.5K ms";
+        vm.SessionPhase = "子智能体运行中 · 正在修复侧栏导航列表在最小窗口高度下与底部工具区重叠的问题并补充回归测试";
+        vm.SessionProgress = "任务清单 123 / 456 已完成";
+        vm.SessionCost = "本会话参考费用 ≈ $123.4567";
+        vm.ClientVersion = "2.34.0";
+        vm.StatusTitle = "已连接 3 个窗口";
+        vm.StatusDetail = "Antigravity 2.34.0 · 脚本 v2.16.3 · 脚本与页面双向通信正常";
+        vm.StatusKind = "success";
+        vm.ShowRestartButton = true;
     }
 
     /// <summary>接近真实上限的几行会话：长标题、长模型名、位数多的数值，用来检验各列宽度够不够。</summary>
@@ -453,6 +483,13 @@ public class EnhancementAppTests
         {
             pricing.Sessions.Add(new SessionUsageVm(row));
         }
+        // 页面上最长的两段说明文字也一起摆上去
+        pricing.TotalCostText = "最近 12 个会话合计参考费用 ≈ $123.4567（12 个可估价）";
+        pricing.StatusText = PricingViewModel.BuildStatus(new JsonObject
+        {
+            ["status"] = "live",
+            ["checkedAt"] = "2026-11-27T12:34:56.789Z",
+        }, promo: true);
     }
 
     private static void CheckSidebar(Window window, string size, List<string> problems)
@@ -470,12 +507,13 @@ public class EnhancementAppTests
             ["仪表盘", "账号管理", "进程代理", "Antigravity 增强", "参考费用", "运行日志", "系统设置"],
             buttons.Select(NavigationText));
 
-        // 导航列表没有滚动条：放不下的话最后几项会被裁掉
-        if (navigation.DesiredSize.Height > navigation.ActualHeight + 0.01)
+        // 导航列表没有滚动条：放不下的话最后几项会被裁掉。
+        // 容差取半个逻辑像素：开了排版取整后，尺寸会按物理像素取整，125% 缩放下 42 会变成 41.6，这不算放不下
+        if (navigation.DesiredSize.Height > navigation.ActualHeight + PixelTolerance)
             problems.Add($"[{size}] 导航列表需要 {navigation.DesiredSize.Height:0.0}px，实际只有 {navigation.ActualHeight:0.0}px");
-        if (Top(navigation, sidebar) < Bottom(brand, sidebar) - 0.01)
+        if (Top(navigation, sidebar) < Bottom(brand, sidebar) - PixelTolerance)
             problems.Add($"[{size}] 导航列表与品牌区重叠");
-        if (Bottom(navigation, sidebar) > Top(bottomTools, sidebar) + 0.01)
+        if (Bottom(navigation, sidebar) > Top(bottomTools, sidebar) + PixelTolerance)
             problems.Add($"[{size}] 导航列表与底部工具区重叠（列表底部 {Bottom(navigation, sidebar):0.#}，工具区顶部 {Top(bottomTools, sidebar):0.#}）");
 
         foreach (var element in new FrameworkElement[] { brand, navigation, bottomTools }.Concat(buttons))
@@ -483,7 +521,7 @@ public class EnhancementAppTests
         foreach (var button in buttons)
         {
             var label = Descendants(button).OfType<TextBlock>().Last();
-            if (label.ActualWidth + 0.01 < label.DesiredSize.Width || label.ActualHeight + 0.01 < label.DesiredSize.Height)
+            if (label.ActualWidth + PixelTolerance < label.DesiredSize.Width || label.ActualHeight + PixelTolerance < label.DesiredSize.Height)
                 problems.Add($"[{size}] 导航项「{label.Text}」的文字放不下（需要 {label.DesiredSize.Width:0.#}×{label.DesiredSize.Height:0.#}，实际 {label.ActualWidth:0.#}×{label.ActualHeight:0.#}）");
         }
     }
@@ -504,8 +542,16 @@ public class EnhancementAppTests
             if (comboBox.Visibility != Visibility.Visible) continue;
             // 下拉框收起时模板里只有一个内容展示区，显示的是当前选项
             var selection = Descendants(comboBox).OfType<ContentPresenter>().First();
-            if (selection.ActualWidth + 0.01 < selection.DesiredSize.Width)
+            if (selection.ActualWidth + PixelTolerance < selection.DesiredSize.Width)
                 problems.Add($"[{size}/{page}] 下拉框「{comboBox.Text}」的文字放不下（需要 {selection.DesiredSize.Width:0}px，只有 {selection.ActualWidth:0}px）");
+        }
+
+        if (page == "enhancement")
+        {
+            // 自检：填进去的当前会话卡片必须真的排进了页面，否则上面等于什么都没查
+            var speed = Descendants(view).OfType<TextBlock>().FirstOrDefault(text => text.Text.StartsWith("148.2 tok/s"));
+            if (speed is null || speed.ActualWidth < 100 || speed.ActualHeight < 15)
+                problems.Add($"[{size}/{page}] 自检失败：当前会话卡片没有显示出来");
         }
 
         if (page == "pricing")
@@ -522,7 +568,7 @@ public class EnhancementAppTests
             }
 
             // 自检：长标题在最小窗口下一定是被截断的。连它都测不出截断的话，说明上面的截断检查本身是坏的
-            if (size == "1040×680" && !IsTrimmed(Descendants(view).OfType<TextBlock>().First(text => text.Text.StartsWith("帮我把侧栏排版修一下"))))
+            if (size.StartsWith("1040×680", StringComparison.Ordinal) && !IsTrimmed(Descendants(view).OfType<TextBlock>().First(text => text.Text.StartsWith("帮我把侧栏排版修一下"))))
                 problems.Add($"[{size}/{page}] 自检失败：最小窗口下长标题应当被截断，却没有测出来");
         }
     }
