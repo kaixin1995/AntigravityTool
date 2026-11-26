@@ -24,28 +24,38 @@
 `InjectionBundle.Version`（当前见该文件顶部）必须和 `native-client.js`、`native-ui.js` 第 2 行写死的版本号一致，否则页面永远不会报告"健康"，宿主会不停重注入。
 测试 `InjectionBundleTests.Version_matches_literal_written_inside_scripts` 会在不一致时失败。
 
+实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 替身演练通过（2026-11-27，注入、内部绑定与宿主通信正常，登录后的界面效果尚未实机验证）。
+
 ## Antigravity 升级后怎么重新适配
 
 1. **判断症状**：增强页显示"与当前 Antigravity 不兼容"并给出错误文本（通常是 `Antigravity compatibility: …`，后面列的是没找到的内部对象）；或者界面上增强元素消失、显示异常。
    这类错误只影响增强功能，不影响账号管理与进程代理。
-2. **先看上游**：增强页点「检查上游更新」。上游是活跃维护的项目，新版本大概率已经适配了新的客户端。
-3. **同步脚本**：从上游仓库取上表 11 个文件的最新版本，覆盖本目录下的同名文件。
+2. **替身演练（不用重启客户端，一两分钟）**：客户端正常运行即可，不必带调试端口。
+   ```powershell
+   $env:AGY_STANDIN = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter StandInRehearsalTests
+   ```
+   它用无头 Chrome 载入客户端自己的界面页面，再让真正的注入宿主把这个页面当作主窗口接入。
+   输出里出现 `健康=True 错误=''`，说明注入、内部绑定和宿主通信在这个版本上仍然正常；出现 `Antigravity compatibility: …` 就是客户端内部结构变了，按第 9 步处理。
+   页面没有登录态，所以这一步不验证登录后的界面效果。它不会改动客户端的任何数据：静态文件只读取自客户端的本地服务，接口请求一律不转发。
+   需要本机装有 Node 和 Chrome（或 Edge）。客户端的界面端口会自动查找，找不到时用 `AGY_STANDIN_UI_PORT` 指定。
+3. **先看上游**：增强页点「检查上游更新」。上游是活跃维护的项目，新版本大概率已经适配了新的客户端。
+4. **同步脚本**：从上游仓库取上表 11 个文件的最新版本，覆盖本目录下的同名文件。
    请取仓库里的原始字节（LF 换行），例如在上游仓库目录执行
    `git show <标签或分支>:lib/native-ui.js > 目标路径`；不要从 Windows 检出目录里直接复制（`autocrlf` 会把换行改成 CRLF，本目录已用 `.gitattributes` 固定为 LF）。
-4. **同步版本号**：把 `InjectionBundle.Version` 改成新脚本里的版本号。
-5. **对照拼接规则**：打开上游 `lib/native-host.mjs`，确认 `nativeSource()` 的拼接顺序、别名表（`aliases`）和启动流程没有变化；有变化就同步修改 `InjectionBundle.cs`。
-6. **跑测试**：
+5. **同步版本号**：把 `InjectionBundle.Version` 改成新脚本里的版本号。
+6. **对照拼接规则**：打开上游 `lib/native-host.mjs`，确认 `nativeSource()` 的拼接顺序、别名表（`aliases`）和启动流程没有变化；有变化就同步修改 `InjectionBundle.cs`。
+7. **跑测试**：
    ```powershell
    dotnet test src\tests\Core.Enhancement.Tests
    # 与上游拼接结果逐字节对照（指向上游 lib 目录）
    $env:AGY_UPSTREAM_LIB = "<上游仓库>\lib"; dotnet test src\tests\Core.Enhancement.Tests --filter InjectionBundle
    ```
-7. **实机验证**：带调试端口启动 Antigravity（从本软件启动即可），然后
+8. **实机验证**：带调试端口启动 Antigravity（从本软件启动即可），然后
    ```powershell
    $env:AGY_LIVE_CDP = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveInjectionTests   # 接入并检查健康状态
    $env:AGY_LIVE_E2E = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveEndToEndTests  # 端到端：所有调用在真实数据上的回复形状
    ```
-8. **上游还没适配时**：需要自己改 `native-bindings.js` 里的特征。它为每个需要的内部对象保存了一段函数源码特征，在页面的 `main.js` 里查找唯一匹配。
+9. **上游还没适配时**：需要自己改 `native-bindings.js` 里的特征。它为每个需要的内部对象保存了一段函数源码特征，在页面的 `main.js` 里查找唯一匹配。
    拿新客户端的 `main.js`（页面地址栏同源下的 `/main.js`），对比旧特征找出变化，更新特征串即可；改完记得更新 `InjectionBundle.Version`，并放弃"原样内嵌"的承诺——在提交说明里写清楚改了什么，方便下次再同步。
 
 ## 与上游不同的地方

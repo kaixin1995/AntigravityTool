@@ -24,4 +24,9 @@
     <ProjectReference Include="..\..\Core.Enhancement\Core.Enhancement.csproj" />
   </ItemGroup>
 
+  <!-- 替身演练用的页面服务脚本，测试运行时从输出目录启动 -->
+  <ItemGroup>
+    <None Update="StandIn\standin.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

@@ -197,7 +197,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 - **满额估算是本地观测值**：根据额度快照的变化和本机的请求记录推算，只在 Antigravity 里实际用过的账号才有，置信度会一并显示。
 - **统计全部在本机完成**，只读取 Antigravity 保存在本机的会话记录，不上传任何内容。价目页与上游发布查询是仅有的联网请求。
 - **切号只走本软件**：脚本自带的那套"多账号切换"已经停用——在 Antigravity 的设置里打不开它，相关的调用一律被拒绝。用本软件切号时，如果 Antigravity 正在运行，切完重新拉起的客户端仍然带增强。
-- **Antigravity 升级后**，脚本可能需要重新适配：增强页会显示"与当前 Antigravity 不兼容"及原因，不影响账号和代理功能。重新适配的步骤见 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md)。
+- **Antigravity 升级后**，脚本可能需要重新适配：增强页会显示"与当前 Antigravity 不兼容"及原因，不影响账号和代理功能。重新适配的步骤见 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md)，其中第一步"替身演练"不用重启客户端，一两分钟就能判断新版本还兼不兼容。
 
 ---
 
@@ -220,7 +220,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 dotnet build src\AntigravityManager.sln -c Release
 # 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
 
-# 2. 运行全量自动化单元测试（共 255 项 xUnit 用例；其中 AntigravityManager.Tests 会在屏幕外
+# 2. 运行全量自动化单元测试（共 256 项 xUnit 用例；其中 AntigravityManager.Tests 会在屏幕外
 #    真实显示一次主窗口来量排版，所以需要有桌面会话，不能在无桌面的环境里跑）
 dotnet test src\AntigravityManager.sln -c Release --no-build
 
@@ -259,7 +259,7 @@ dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r wi
 <summary><b>Q4：增强页一直显示"等待 Antigravity"，或者 Antigravity 界面里没有出现增强效果？</b></summary>
 
 - 增强只在 Antigravity **从本软件启动**时生效：请用左侧边栏或仪表盘的启动按钮打开它。如果它已经在运行，增强页会出现 **「重启 Antigravity 以启用」**；
-- 增强页显示 **"与当前 Antigravity 不兼容"** 说明客户端升级后脚本需要重新适配，按 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md) 操作，期间账号与进程代理功能不受影响；
+- 增强页显示 **"与当前 Antigravity 不兼容"** 说明客户端升级后脚本需要重新适配，按 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md) 操作，期间账号与进程代理功能不受影响。想先确认新版本还兼不兼容，不必重启客户端，跑一次替身演练即可：`$env:AGY_STANDIN = "1"; dotnet test src\tests\Core.Enhancement.Tests --filter StandInRehearsalTests`；
 - 页面里的 **Powertools 设置**与本软件增强页共用同一份设置，在任意一边修改都会同步。
 </details>
 
@@ -278,7 +278,7 @@ AntigravityTool/
 │   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、结构化日志）
 │   ├── Core.Enhancement/     # Antigravity 增强层（内嵌界面脚本与其拼接、调试端口注入宿主、本地会话统计引擎、页面调用应答、参考单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests / AntigravityManager.Tests，255 个用例；最后一项覆盖主程序的开关写入、宿主启停、页面加载、代理实测与窗口排版）
+│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests / AntigravityManager.Tests，256 个用例；AntigravityManager.Tests 覆盖主程序的开关写入、宿主启停、页面加载、代理实测与窗口排版，Core.Enhancement.Tests 里的 StandInRehearsalTests 可在不重启客户端的情况下演练注入）
 └── README.md
 ```
 
