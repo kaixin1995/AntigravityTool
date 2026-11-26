@@ -1,0 +1,318 @@
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Core.Enhancement.Injection;
+using Core.Enhancement.Settings;
+using Core.Enhancement.Telemetry;
+
+namespace Core.Enhancement.Rpc;
+
+/// <summary>RPC 分发器需要的运行环境。</summary>
+public sealed class EnhancementRpcOptions
+{
+    public required IEnhancementSettingsStore Settings { get; init; }
+
+    /// <summary>增强数据目录：pricing.json、quota-samples.json、account-timeline.json、update-check.json。</summary>
+    public required string DataDirectory { get; init; }
+
+    /// <summary>Antigravity 的本地会话数据目录，默认 ~\.gemini\antigravity。</summary>
+    public string AntigravityDataDirectory { get; init; } = Core.Enhancement.EnhancementPaths.AntigravityDataDirectory();
+
+    /// <summary>本软件里已保存的账号数（决定账号使用时间线第一条记录从何时算起）。</summary>
+    public Func<int> KnownAccountCount { get; init; } = () => 0;
+
+    /// <summary>出站 HTTP（按本软件的自身代理模式发出）；不提供时使用系统默认。</summary>
+    public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SendHttp { get; init; }
+
+    public Func<double>? Now { get; init; }
+}
+
+/// <summary>
+/// 应答注入脚本发来的调用（移植上游 native-host.mjs 里的 RPC 分发，不含 SSH 远程、WSL、多账号与带代理重启）。
+/// 任何异常都会被宿主转成 {error} 回给页面，这里只管按方法名分发。
+/// </summary>
+public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
+{
+    private static readonly System.Text.RegularExpressions.Regex ValidConversationId = new(@"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private readonly EnhancementRpcOptions _options;
+    private readonly SessionParser _sessions;
+    private readonly ConversationDatabaseReader _database;
+    private readonly UsageDashboard _dashboard;
+    private readonly PricingStore _pricing;
+    private readonly QuotaTracker _quota;
+    private readonly UpdateChecker _updates;
+    private readonly LocalFiles _files = new();
+
+    /// <summary>用户在 Antigravity 的设置页里改了增强设置（已经写入存储）。</summary>
+    public event Action<EnhancementSettings>? SettingsChangedFromPage;
+
+    public EnhancementRpcDispatcher(EnhancementRpcOptions options)
+    {
+        _options = options;
+        double Now() => options.Now?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        _database = new ConversationDatabaseReader();
+        _sessions = new SessionParser(_database, Now);
+        _dashboard = new UsageDashboard(_database, Now);
+        _pricing = new PricingStore(options.DataDirectory, options.SendHttp ?? DefaultSend);
+        _quota = new QuotaTracker(options.DataDirectory, Now);
+        _updates = new UpdateChecker(options.DataDirectory, options.SendHttp ?? DefaultSend, Now);
+    }
+
+    /// <summary>额度容量估算（供本软件界面读取）。</summary>
+    public QuotaTracker Quota => _quota;
+
+    /// <summary>最近一次会话状态（供本软件界面显示"当前会话"）。</summary>
+    public JsonObject? LastState { get; private set; }
+
+    private static HttpClient? _defaultClient;
+
+    private static Task<HttpResponseMessage> DefaultSend(HttpRequestMessage request, CancellationToken ct)
+    {
+        _defaultClient ??= new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        return _defaultClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    public async Task<JsonObject?> HandleAsync(JsonElement request, CancellationToken ct)
+    {
+        string method = Text(request, "method");
+        switch (method)
+        {
+            case "state": return await StateAsync(request, ct).ConfigureAwait(false);
+            case "subagents.stats": return await SubagentStatsAsync(request, ct).ConfigureAwait(false);
+            case "settings.get": return SettingsJson(_options.Settings.Get());
+            case "settings.set": return ApplySettingsPatch(request);
+            case "dashboard": return Dashboard(request);
+            case "sessions.search": return Search(request);
+            case "update.check": return _updates.RecordResult(await _updates.CheckAsync(InjectionBundle.Version, ct).ConfigureAwait(false), InjectionBundle.Version, Text(request, "clientVersion"));
+            case "update.autoCheck": return await _updates.AutoCheckAsync(InjectionBundle.Version, Text(request, "clientVersion"), Flag(request, "force"), _options.Settings.Get().AutoCheckUpdates, ct).ConfigureAwait(false);
+            case "update.dismiss": return _updates.Dismiss(Text(request, "version"), InjectionBundle.Version);
+            case "update.install": throw new InvalidOperationException("增强脚本内嵌在本软件里，请更新 Antigravity Account Manager，无法在 Antigravity 内自动安装");
+            case "update.status": return new JsonObject { ["status"] = "idle" };
+            case "pricing.refresh": return await _pricing.RefreshAsync(ct).ConfigureAwait(false);
+            case "quota.observe": return ObserveQuota(request);
+            case "proxy.status": return ProxyStatus(_options.Settings.Get());
+            case "proxy.test": return await ProxyTestAsync(request, ct).ConfigureAwait(false);
+            case "proxy.relaunch": throw new InvalidOperationException("Antigravity 的进程代理请在 Antigravity Account Manager 的「进程代理」页管理");
+            case "file.open": return await RequireFileMenu(() => LocalFiles.OpenAsync(Text(request, "uri"), "open", ct)).ConfigureAwait(false);
+            case "file.reveal": return await RequireFileMenu(() => LocalFiles.OpenAsync(Text(request, "uri"), "reveal", ct)).ConfigureAwait(false);
+            case "file.copy": return await RequireFileMenu(() => LocalFiles.CopyAsync(Text(request, "uri"), ct)).ConfigureAwait(false);
+            case "file.path": return await RequireFileMenu(async () => new JsonObject
+            {
+                ["ok"] = true,
+                ["path"] = await LocalFiles.ResolveVerifiedLocalFilePathAsync(Text(request, "uri"), ct).ConfigureAwait(false),
+            }).ConfigureAwait(false);
+            case "file.attach": return await RequireFileMenu(() => LocalFiles.ReadForAttachAsync(Text(request, "uri"), ct)).ConfigureAwait(false);
+            case "file.openWithList": return RequireFileMenuSync();
+            case "file.openWith": return await RequireFileMenu(() => _files.OpenWithAsync(Text(request, "uri"), Text(request, "appId"), Number(request, "line"), Number(request, "column"), ct)).ConfigureAwait(false);
+            default:
+                if (method.StartsWith("accounts.", StringComparison.Ordinal))
+                {
+                    if (!_options.Settings.Get().MultiAccount) throw new InvalidOperationException("多账号切换未启用");
+                    throw new InvalidOperationException("多账号切换请在 Antigravity Account Manager 中使用");
+                }
+                return null;
+        }
+    }
+
+    private async Task<JsonObject> RequireFileMenu(Func<Task<JsonObject>> action)
+    {
+        if (!_options.Settings.Get().FileContextMenu) throw new InvalidOperationException("文件右键菜单已关闭");
+        return await action().ConfigureAwait(false);
+    }
+
+    private JsonObject RequireFileMenuSync()
+    {
+        if (!_options.Settings.Get().FileContextMenu) throw new InvalidOperationException("文件右键菜单已关闭");
+        var apps = new JsonArray(_files.DiscoverOpenWithApps().Select(app => (JsonNode)new JsonObject
+        {
+            ["id"] = app.Id,
+            ["label"] = app.Label,
+            ["kind"] = app.Kind,
+            ["icon"] = app.Icon,
+        }).ToArray());
+        return new JsonObject { ["ok"] = true, ["apps"] = apps };
+    }
+
+    private async Task<JsonObject> StateAsync(JsonElement request, CancellationToken ct)
+    {
+        EnhancementSettings currentSettings = _options.Settings.Get();
+        string pricingMode = currentSettings.PricingMode.Length > 0 ? currentSettings.PricingMode : "standard";
+        JsonObject parsed = _sessions.Parse(Text(request, "conversationId"), includeSessions: false, strict: true, execution: Property(request, "execution"), _options.AntigravityDataDirectory);
+        parsed["costUsd"] = Js.Num(Pricing.EstimateRequestsCost(parsed["requests"]!.AsArray().OfType<JsonObject>(), _pricing.Get()["rates"] as JsonArray, pricingMode));
+        parsed["settings"] = SettingsJson(currentSettings);
+        LastState = parsed;
+        await Task.CompletedTask;
+        return parsed;
+    }
+
+    private async Task<JsonObject> SubagentStatsAsync(JsonElement request, CancellationToken ct)
+    {
+        var requested = Property(request, "conversationIds") is { ValueKind: JsonValueKind.Array } array
+            ? array.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.String).Select(id => id.GetString() ?? "").Where(id => ValidConversationId.IsMatch(id))
+            : Enumerable.Empty<string>();
+        List<string> ids = requested.Distinct(StringComparer.Ordinal).Take(64).ToList();
+        JsonArray? rates = _pricing.Get()["rates"] as JsonArray;
+        EnhancementSettings settings = _options.Settings.Get();
+        string pricingMode = settings.PricingMode.Length > 0 ? settings.PricingMode : "standard";
+        var items = new JsonObject();
+        foreach (string id in ids)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory);
+                JsonObject? summary = Subagents.SummarizeSession(parsed, rates, pricingMode);
+                JsonObject? telemetry = summary?["telemetry"] as JsonObject;
+                if (summary is null) continue;
+                bool hasActivity = (telemetry is not null && ((Js.Finite(telemetry["stepCount"]) ?? 0) > 0 || (Js.Finite(telemetry["requestCount"]) ?? 0) > 0))
+                    || (Js.Finite(summary["contextWindow"]?["usedTokens"]) ?? 0) > 0;
+                if (hasActivity) items[id] = summary;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
+            {
+                // 读不了的或尚未初始化的子智能体，跳过
+            }
+        }
+        await Task.CompletedTask;
+        return new JsonObject { ["items"] = items };
+    }
+
+    private JsonObject Dashboard(JsonElement request)
+    {
+        string activeEmail = Text(request, "accountKey").Trim().ToLowerInvariant();
+        if (activeEmail.Length > 0) _quota.RecordAccount(activeEmail, null, _options.KnownAccountCount());
+        bool force = Flag(request, "force");
+        JsonObject data = _dashboard.Build(_options.AntigravityDataDirectory, force);
+        JsonObject prices = _pricing.Get();
+        EnhancementSettings settings = _options.Settings.Get();
+        string pricingMode = settings.PricingMode.Length > 0 ? settings.PricingMode : "standard";
+        JsonArray? rates = prices["rates"] as JsonArray;
+
+        JsonObject Annotate(JsonObject item)
+        {
+            var annotated = (JsonObject)item.DeepClone();
+            annotated["accountEmail"] = _quota.EmailAt(Js.Finite(item["timestampMs"]));
+            return annotated;
+        }
+
+        var reply = (JsonObject)data.DeepClone();
+        var annotatedRequests = new JsonArray();
+        foreach (var requestEvent in data["requests"]!.AsArray().OfType<JsonObject>())
+        {
+            JsonObject annotated = Annotate(requestEvent);
+            annotated["costUsd"] = Js.Num(Pricing.EstimateCost(requestEvent, rates, pricingMode));
+            annotatedRequests.Add(annotated);
+        }
+        reply["requests"] = annotatedRequests;
+        var annotatedErrors = new JsonArray();
+        foreach (var errorEvent in data["errors"]!.AsArray().OfType<JsonObject>()) annotatedErrors.Add(Annotate(errorEvent));
+        reply["errors"] = annotatedErrors;
+        reply["isRemoteSsh"] = false;
+        var pricing = (JsonObject)prices.DeepClone();
+        pricing["mode"] = pricingMode;
+        reply["pricing"] = pricing;
+        reply["quotaSamples"] = _quota.Samples(activeEmail);
+        reply["accountEmails"] = new JsonArray(_quota.Accounts().Select(email => (JsonNode)JsonValue.Create(email)).ToArray());
+        reply["activeAccountEmail"] = activeEmail;
+        return reply;
+    }
+
+    private JsonObject ObserveQuota(JsonElement request)
+    {
+        JsonArray? groups = Property(request, "groups") is { ValueKind: JsonValueKind.Array } groupsElement
+            ? JsonSerializer.SerializeToNode(groupsElement, Js.Json) as JsonArray
+            : null;
+        if (groups is null || groups.Count > 10) throw new InvalidOperationException("额度数据无效");
+        JsonObject dashboard = _dashboard.Build(_options.AntigravityDataDirectory, Flag(request, "force"));
+        EnhancementSettings settings = _options.Settings.Get();
+        string pricingMode = settings.PricingMode.Length > 0 ? settings.PricingMode : "standard";
+        return _quota.Observe(
+            groups,
+            dashboard["requests"] as JsonArray,
+            _pricing.Get()["rates"] as JsonArray,
+            Now,
+            Text(request, "accountKey"),
+            _options.KnownAccountCount(),
+            pricingMode);
+    }
+
+    private JsonObject Search(JsonElement request)
+    {
+        if (!_options.Settings.Get().SessionSearch) throw new InvalidOperationException("会话全文搜索功能已关闭");
+        return TranscriptSearch.Search(Text(request, "query"), new TranscriptSearchOptions
+        {
+            AppDataDir = _options.AntigravityDataDirectory,
+            Scope = Text(request, "scope"),
+            ConversationIds = Property(request, "conversationIds") is { ValueKind: JsonValueKind.Array } ids
+                ? ids.EnumerateArray().Select(node => node.ValueKind == JsonValueKind.String ? node.GetString() ?? "" : "").ToList()
+                : null,
+            ExcludeIds = Property(request, "excludeIds") is { ValueKind: JsonValueKind.Array } excluded
+                ? excluded.EnumerateArray().Select(node => node.ValueKind == JsonValueKind.String ? node.GetString() ?? "" : "").ToList()
+                : null,
+            MaxResults = Number(request, "maxResults") is { } max && double.IsFinite(max) && Math.Truncate(max) == max ? (int)max : null,
+        });
+    }
+
+    private async Task<JsonObject> ProxyTestAsync(JsonElement request, CancellationToken ct)
+    {
+        string targetUrl = request.TryGetProperty("proxyUrl", out var proxyUrl) && proxyUrl.ValueKind == JsonValueKind.String
+            ? proxyUrl.GetString() ?? ""
+            : _options.Settings.Get().ProxyUrl;
+        string? normalized = ProxyUrls.NormalizeProxyUrl(targetUrl);
+        ProxyProbeResult probed = await ProxyProbe.ProbeConnectivityAsync(targetUrl, ct: ct).ConfigureAwait(false);
+        return probed.ToReply(normalized is null ? "" : ProxyUrls.MaskProxyUrl(normalized));
+    }
+
+    /// <summary>
+    /// 页面里"代理设置"区块的状态。进程代理由本软件的驱动接管，不靠这里的开关，
+    /// 所以始终关闭"重启以生效"的入口（canRelaunch=false，页面不会弹横幅）；打开页面里的开关只会显示"未生效"。
+    /// </summary>
+    private static JsonObject ProxyStatus(EnhancementSettings settings)
+    {
+        string? url = ProxyUrls.NormalizeProxyUrl(settings.ProxyUrl);
+        string configuredUrl = url is null ? "" : url;
+        bool enabled = settings.ProxyEnabled && configuredUrl.Length > 0;
+        return new JsonObject
+        {
+            ["configured"] = enabled,
+            ["configuredUrl"] = configuredUrl,
+            ["configuredDisplayUrl"] = ProxyUrls.MaskProxyUrl(configuredUrl),
+            ["configuredBypass"] = ProxyUrls.NormalizeProxyBypass(settings.ProxyBypass) ?? ProxyUrls.DefaultBypass,
+            ["configuredForceHttp1"] = settings.ProxyForceHttp1,
+            ["active"] = false,
+            ["activeUrl"] = "",
+            ["activeDisplayUrl"] = "",
+            ["activeForceHttp1"] = false,
+            ["managedByPowertools"] = false,
+            ["mismatch"] = enabled,
+            ["reason"] = enabled ? "not-applied" : "disabled",
+            ["canRelaunch"] = false,
+            ["relaunching"] = false,
+        };
+    }
+
+    private JsonObject ApplySettingsPatch(JsonElement request)
+    {
+        EnhancementSettings? next = _options.Settings.SetPatch(Property(request, "settings").GetValueOrDefault(), out string? error);
+        if (next is null) throw new InvalidOperationException(error ?? "设置选项无效");
+        SettingsChangedFromPage?.Invoke(next);
+        return SettingsJson(next);
+    }
+
+    private static JsonObject SettingsJson(EnhancementSettings settings) =>
+        (JsonObject)JsonNode.Parse(settings.ToJson())!.AsObject().DeepClone();
+
+    private double Now => _options.Now?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private static string Text(JsonElement request, string name) =>
+        request.ValueKind == JsonValueKind.Object && request.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+    private static JsonElement? Property(JsonElement request, string name) =>
+        request.ValueKind == JsonValueKind.Object && request.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null ? value : null;
+
+    private static bool Flag(JsonElement request, string name) =>
+        request.ValueKind == JsonValueKind.Object && request.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static double? Number(JsonElement request, string name) => Js.Finite(Property(request, name));
+}

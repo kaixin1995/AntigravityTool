@@ -115,7 +115,7 @@ public class LiveInjectionTests(ITestOutputHelper output)
 
         public string Summary => string.Join(", ", _counts.OrderByDescending(entry => entry.Value).Select(entry => $"{entry.Key}×{entry.Value}"));
 
-        public Task<JsonObject> HandleAsync(JsonElement request, CancellationToken ct)
+        public Task<JsonObject?> HandleAsync(JsonElement request, CancellationToken ct)
         {
             string method = request.TryGetProperty("method", out var name) ? name.GetString() ?? "" : "";
             lock (_counts) _counts[method] = _counts.GetValueOrDefault(method) + 1;

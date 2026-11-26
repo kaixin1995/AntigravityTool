@@ -8,7 +8,7 @@ namespace Core.Enhancement.Telemetry;
 /// 两者相除得到"整个额度周期大约值多少美元 / 多少 token"。这是本地观测得出的估算，不是服务端的精确容量。
 /// 检查点存 quota-samples.json，"某个时间点用的是哪个账号"存 account-timeline.json。
 /// </summary>
-internal sealed class QuotaTracker
+public sealed class QuotaTracker
 {
     private const double FiveHoursMs = 5 * 60 * 60 * 1000;
     private const double SevenDaysMs = 7 * 24 * 60 * 60 * 1000;

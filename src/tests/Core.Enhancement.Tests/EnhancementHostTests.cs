@@ -145,7 +145,7 @@ public class EnhancementHostTests
     {
         public List<JsonElement> Requests { get; } = new();
 
-        public async Task<JsonObject> HandleAsync(JsonElement request, CancellationToken ct)
+        public async Task<JsonObject?> HandleAsync(JsonElement request, CancellationToken ct)
         {
             Requests.Add(request);
             return await handler(request) ?? new JsonObject { ["error"] = "不支持的操作" };

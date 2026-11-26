@@ -46,7 +46,7 @@ public sealed record EnhancementStatus(
 /// <summary>处理页面发来的一次调用（method 与其余字段都在 request 里），返回回复对象；返回 null 表示不支持的方法。</summary>
 public interface IEnhancementRpcHandler
 {
-    Task<JsonObject> HandleAsync(JsonElement request, CancellationToken ct);
+    Task<JsonObject?> HandleAsync(JsonElement request, CancellationToken ct);
 }
 
 public sealed class EnhancementHostOptions
