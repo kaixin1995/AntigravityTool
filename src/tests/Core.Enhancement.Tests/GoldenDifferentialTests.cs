@@ -107,7 +107,7 @@ public class GoldenDifferentialTests
             {
                 JsonObject run = (JsonObject)runNode!;
                 string scope = run["scope"]!.GetValue<string>();
-                string accountKey = scope.Length > 0 ? scope : null;
+                string? accountKey = scope.Length > 0 ? scope : null;
                 JsonObject firstReply = tracker.Observe(QuotaGroups(snapshotAt, 0), requests, rates, snapshotAt, accountKey, 0, "promo");
                 JsonObject laterReply = tracker.Observe(QuotaGroups(snapshotAt, 0.2), requests, rates, laterAt, accountKey, 0, "promo");
                 foreach (var (name, expected, actual) in new (string, JsonNode?, JsonNode?)[]

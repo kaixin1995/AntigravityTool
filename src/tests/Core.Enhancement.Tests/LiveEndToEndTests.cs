@@ -53,7 +53,6 @@ public class LiveEndToEndTests(ITestOutputHelper output)
             // 本机最近的会话逐个走 state：回复形状必须是页面能直接渲染的
             var recent = await rpc.GetRecentSessionUsageAsync(12);
             Assert.NotEmpty(recent);
-            int withErrors = 0;
             foreach (var row in recent)
             {
                 JsonObject state = await Send(rpc, "state", ("conversationId", JsonSerializer.Serialize(row.ConversationId)));
@@ -76,13 +75,13 @@ public class LiveEndToEndTests(ITestOutputHelper output)
             JsonObject stats = await Send(rpc, "subagents.stats", ("conversationIds", JsonSerializer.Serialize(recent.Select(row => row.ConversationId).ToList())));
             Assert.IsType<JsonObject>(stats["items"]);
             JsonObject dashboard = await Send(rpc, "dashboard", ("force", "true"));
-            Assert.Equal(recent.Max(row => 0) + dashboard["totalRequests"]!.GetValue<int>() > 0, true);
+            Assert.True(dashboard["totalRequests"]!.GetValue<int>() > 0);
             Assert.All(dashboard["requests"]!.AsArray(), request => Assert.True(request!["costUsd"] is null or JsonValue));
             double now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             JsonObject quota = await Send(rpc, "quota.observe", ("groups", $$"""
                 [{"displayName":"Gemini","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.75,"resetTimeMs":{{now + 3600_000}}}]}]
                 """), ("accountKey", "\"e2e@example.invalid\""));
-            Assert.Equal(1, quota["estimates"]!.AsArray().Count);
+            Assert.Single(quota["estimates"]!.AsArray());
             JsonObject search = await Send(rpc, "sessions.search", ("query", "\"the\""), ("scope", "\"all\""));
             Assert.IsType<JsonArray>(search["results"]);
             JsonObject proxy = await Send(rpc, "proxy.status");

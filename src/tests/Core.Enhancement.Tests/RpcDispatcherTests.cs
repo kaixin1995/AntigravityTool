@@ -118,7 +118,7 @@ public class RpcDispatcherTests : IDisposable
         {
             JsonObject state = (await Handle("state", ("conversationId", id)))!;
             Assert.Equal("", state["conversationId"]!.GetValue<string>());
-            Assert.Equal(0, state["requests"]!.AsArray().Count);
+            Assert.Empty(state["requests"]!.AsArray());
             Assert.Equal(0, D(state["costUsd"]));
             AssertPageSafeState(state);
         }

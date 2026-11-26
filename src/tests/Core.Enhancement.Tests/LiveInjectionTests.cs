@@ -129,7 +129,7 @@ public class LiveInjectionTests(ITestOutputHelper output)
                 "update.status" => new JsonObject { ["status"] = "idle" },
                 _ => new JsonObject { ["error"] = "诊断未实现：" + method },
             };
-            return Task.FromResult(reply);
+            return Task.FromResult<JsonObject?>(reply);
         }
 
         private static JsonObject StateReply(JsonElement request) => new()
