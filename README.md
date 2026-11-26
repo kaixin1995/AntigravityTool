@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/License-GPLv3%20%2F%20CC%20BY--NC--SA%204.0-F59E0B" alt="License"/>
 </p>
 
-专为 **Google Antigravity**（Desktop 桌面版 / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面工作台，将 **「多账号 5H & 周配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」** 与 **「基于 `netfilter2` 内核驱动的指定进程透明代理（原生兼容 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 合二为一。
+专为 **Google Antigravity**（Desktop 桌面版 / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面工作台，将 **「多账号 5H & 周配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」** 与 **「基于 `netfilter2` 内核驱动的指定进程透明代理（原生兼容 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 合二为一，并内置 **「Antigravity 增强」**：把开源的界面增强脚本注入 Antigravity，提供界面汉化、实时上下文与速度统计、阶段汇报、额度光环，以及参考费用与额度容量估算。
 
 ---
 
@@ -20,6 +20,7 @@
   - [第一步：配置代理与网络（进程代理页）](#第一步配置代理与网络进程代理页)
   - [第二步：添加账号、区分新老套餐与一键切号（账号管理页）](#第二步添加账号区分新老套餐与一键切号账号管理页)
   - [第三步：日常监控、最优推荐与快速启动（仪表盘与系统设置）](#第三步日常监控最优推荐与快速启动仪表盘与系统设置)
+- [Antigravity 增强：界面汉化、实时统计与参考费用](#antigravity-增强界面汉化实时统计与参考费用)
 - [从源码构建与发布](#从源码构建与发布)
 - [常见问题排查（FAQ）](#常见问题排查faq)
 - [项目结构](#项目结构)
@@ -38,12 +39,13 @@
 
 ## 参考与致谢（Acknowledgements）
 
-本项目站在以下两个优秀开源项目的肩膀上构建，特此致谢：
+本项目站在以下三个优秀开源项目的肩膀上构建，特此致谢：
 
 | 参考项目 | 开源协议 | 本项目借鉴与复用说明 |
 | :--- | :--- | :--- |
 | **[lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)** | `CC BY-NC-SA 4.0` | 参考并移植了其 Google OAuth 多客户端授权管线、`cloudcode-pa.googleapis.com/v1internal` 配额拉取、跨客户端（`state.vscdb` / Keyring / `storage.json` 设备指纹）切号机制，界面卡片布局亦致敬其现代视觉风格。 |
 | **[netchx/netch](https://github.com/netchx/netch)** (v1.9.7) | `GPLv3` | 进程透明代理层复用了 Netch v1.9.7 的原生二进制组件（`Redirector.bin` + `nfapi.dll` + `nfdriver.sys`），并在 C# 托管层扩展了**内置 SOCKS5→HTTP 协议转换桥**、**免上游 UDP 的 TCP/DoH DNS 中转桥**与**零下行黑洞看门狗自愈引擎**。 |
+| **[WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)** (v2.16.3) | `MIT` | 「Antigravity 增强」的界面层脚本原样取自该项目（`src/Core.Enhancement/Injection/`），其本地会话统计、参考单价与额度容量估算的算法移植为 C#（`src/Core.Enhancement/Telemetry/`）。 |
 
 ---
 
@@ -163,6 +165,42 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 
 ---
 
+## Antigravity 增强：界面汉化、实时统计与参考费用
+
+增强功能把一组开源的界面脚本注入 Antigravity 桌面版，在不修改 Antigravity 安装文件的前提下改造它的界面，并在本软件里给出配套的统计页。每一项功能都可以单独开关。
+
+### 怎么用
+
+1. 打开 **「Antigravity 增强」** 页，确认 **「启用 Antigravity 增强」** 已勾选（默认开启）；
+2. **从本软件启动 Antigravity**（左侧边栏或仪表盘的启动按钮）。启动时会带上一个只有本机能连的调试端口，脚本经这个端口进入界面；
+3. 如果 Antigravity 已经在运行但不是从本软件启动的，增强页会提示，并提供 **「重启 Antigravity 以启用」**（会关闭并重新打开它，进行中的对话会中断）。
+
+### 在 Antigravity 里能得到什么
+
+- **界面汉化**（简体 / 繁体 / 英文可切换）；
+- 输入框旁的 **上下文圆环**（各类别占比、距离压缩还有多远）与 **速度和 token 用量**；
+- 右侧的 **阶段汇报与任务进度**（当前阶段、任务清单、最近活动）、**轮次大纲**；
+- 输入框的 **额度光环**（按剩余额度着色）与工作时的 **流光**；
+- **会话分支**（从任意一轮分出新会话）、**编辑消息重发**、**会话全文搜索**、文件路径上的 **右键菜单**；
+- 侧栏里的 **Powertools** 页：用量看板、请求与错误记录、额度、价格和全部设置。
+
+### 在本软件里能得到什么
+
+- **「Antigravity 增强」页**：连接状态、脚本与客户端版本、当前会话的实时统计（上下文、速度、计时、阶段、参考费用），全部功能开关，以及"检查上游更新"；
+- **「参考费用」页**：官方 API 单价表（可从官方页面更新）、最近会话的参考费用、token 用量、平均速度与缓存命中率；
+- **账号管理页**：鼠标悬停在额度条上，能看到"满额估算"（整个额度周期大约值多少 token / 美元）；
+- **进程代理页**的"测试上游代理"现在会真的经代理连一次 Google API，而不只是测端口。
+
+### 需要知道的
+
+- **参考费用不是账单**：它按官方 API 的单价估算，只用来横向比较用量，订阅套餐实际不按这个计费。
+- **满额估算是本地观测值**：根据额度快照的变化和本机的请求记录推算，只在 Antigravity 里实际用过的账号才有，置信度会一并显示。
+- **统计全部在本机完成**，只读取 Antigravity 保存在本机的会话记录，不上传任何内容。价目页与上游发布查询是仅有的联网请求。
+- 页面内的 **多账号切换器**和**代理设置**没有接入（账号与进程代理以本软件为准）；关闭增强后脚本会从已打开的窗口里移除。
+- **Antigravity 升级后**，脚本可能需要重新适配：增强页会显示"与当前 Antigravity 不兼容"及原因，不影响账号和代理功能。重新适配的步骤见 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md)。
+
+---
+
 ## 从源码构建与发布
 
 ### 环境要求
@@ -182,7 +220,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 dotnet build src\AntigravityManager.sln -c Release
 # 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
 
-# 2. 运行全量自动化单元测试（共 116 项 xUnit 用例）
+# 2. 运行全量自动化单元测试（共 231 项 xUnit 用例）
 dotnet test src\AntigravityManager.sln -c Release --no-build
 
 # 3. 发布为独立单文件可执行程序（无需目标机器安装 .NET 运行时）
@@ -216,6 +254,14 @@ dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r wi
 - **便携模式**：在 `AntigravityManager.exe` 同级目录下新建一个名为 `portable.flag` 的空白文件并重启软件，所有配置与账号数据将自动保存在程序同级的 `data/` 文件夹内，方便放入 U 盘或随目录迁移。
 </details>
 
+<details>
+<summary><b>Q4：增强页一直显示"等待 Antigravity"，或者 Antigravity 界面里没有出现增强效果？</b></summary>
+
+- 增强只在 Antigravity **从本软件启动**时生效：请用左侧边栏或仪表盘的启动按钮打开它。如果它已经在运行，增强页会出现 **「重启 Antigravity 以启用」**；
+- 增强页显示 **"与当前 Antigravity 不兼容"** 说明客户端升级后脚本需要重新适配，按 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md) 操作，期间账号与进程代理功能不受影响；
+- 页面里的 **Powertools 设置**与本软件增强页共用同一份设置，在任意一边修改都会同步。
+</details>
+
 ---
 
 ## 项目结构
@@ -225,12 +271,13 @@ AntigravityTool/
 ├── docs/
 │   └── images/               # README 全界面脱敏预览截图
 ├── src/
-│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、运行日志、系统设置、托盘与守卫弹窗）
+│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、Antigravity 增强、参考费用、运行日志、系统设置、托盘与守卫弹窗）
 │   ├── Core.Accounts/        # 账号领域层（OAuth 授权管线、v1internal 双池配额刷新、新老套餐代际分析引擎、全端无感切号与设备指纹）
 │   ├── Core.Proxy/           # 进程代理层（aio_* P/Invoke、netfilter2 驱动服务、LocalSocks5RelayBridge 本地中转桥、DnsTcpResolver TCP/DoH 解析器、看门狗黑洞自愈状态机、实时流量统计）
 │   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、结构化日志）
+│   ├── Core.Enhancement/     # Antigravity 增强层（内嵌界面脚本与其拼接、调试端口注入宿主、本地会话统计引擎、页面调用应答、参考单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests，116 个用例）
+│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests，231 个用例）
 └── README.md
 ```
 
@@ -240,4 +287,5 @@ AntigravityTool/
 
 - **Netch 原生组件（GPLv3）**：进程代理所使用的 `Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 来自 [netchx/netch](https://github.com/netchx/netch)（遵循 **GPLv3** 协议）。分发本软件或其衍生版本时，必须以 GPLv3 兼容方式开源并提供显著的来源声明。
 - **Antigravity-Manager 参考设计（CC BY-NC-SA 4.0）**：账号管理与切号逻辑参考自 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)（遵循 `CC BY-NC-SA 4.0` 署名-非商业性使用-相同方式共享协议），**严禁将本项目用于任何闭源分发或商业售卖用途**。
+- **agy-powertools 界面脚本（MIT）**：「Antigravity 增强」内嵌的界面脚本取自 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（遵循 **MIT** 协议），许可证全文见 [`src/Core.Enhancement/Injection/LICENSE-agy-powertools.txt`](src/Core.Enhancement/Injection/LICENSE-agy-powertools.txt)，分发时请保留该版权声明。
 - **隐私与免责声明**：本工具仅供个人学习与管理自有 Google Antigravity 账号使用。所有 OAuth Token、配额快照与设备指纹均保存在用户本地计算机磁盘，绝不上传至任何第三方服务器。

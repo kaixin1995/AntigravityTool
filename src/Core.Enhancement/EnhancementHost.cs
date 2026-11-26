@@ -103,6 +103,7 @@ public sealed class EnhancementHost : IAsyncDisposable
     private Task _pollInFlight = Task.CompletedTask;
     private bool _polling;
     private int _stopped;
+    private bool _settingsHooked;
     private bool _portReachable;
     private bool _everReached;
     private string _lastMissingPortReason = "";
@@ -133,7 +134,31 @@ public sealed class EnhancementHost : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _stopped) != 0, this);
         if (IsRunning) return;
+        // 设置在本软件界面里被改动时立刻同步 Swarm 看板的语言，不必等下一轮轮询
+        _options.Settings.Changed += OnSettingsChanged;
+        _settingsHooked = true;
         _loop = RunAsync(_stopCts.Token);
+    }
+
+    private void OnSettingsChanged() => _ = SyncSwarmLanguageAsync();
+
+    private async Task SyncSwarmLanguageAsync()
+    {
+        var settings = _options.Settings.Get();
+        string language = settings.Enabled ? settings.Language : "en";
+        SwarmSession[] swarms;
+        lock (_gate) swarms = _swarms.Values.ToArray();
+        foreach (var swarm in swarms)
+        {
+            try
+            {
+                await swarm.Client.EvaluateAsync($"globalThis.__agyLocalization?.apply({InjectionBundle.Quote(language)},false)").ConfigureAwait(false);
+            }
+            catch (CdpException)
+            {
+                // 看板刚关闭，下一轮轮询会重新接入
+            }
+        }
     }
 
     private async Task RunAsync(CancellationToken ct)
@@ -235,6 +260,11 @@ public sealed class EnhancementHost : IAsyncDisposable
     public async Task StopAsync()
     {
         if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
+        if (_settingsHooked)
+        {
+            _options.Settings.Changed -= OnSettingsChanged;
+            _settingsHooked = false;
+        }
         _stopCts.Cancel();
         try { await _loop.ConfigureAwait(false); } catch { }
 

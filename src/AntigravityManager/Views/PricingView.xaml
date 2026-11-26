@@ -1,0 +1,192 @@
+<UserControl x:Class="AntigravityManager.App.Views.PricingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+        <Style TargetType="TextBlock" x:Key="TableHead">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+            <Setter Property="Margin" Value="0,0,12,8"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="TableCell">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Content}"/>
+            <Setter Property="Margin" Value="0,0,12,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <Style TargetType="Border" x:Key="TableRow">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="0,8"/>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="30,10,30,34" MaxWidth="1180">
+
+            <!-- 页面头部 -->
+            <Grid Margin="0,0,0,22">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="参考费用" Style="{DynamicResource TextTitle}"/>
+                    <TextBlock Text="官方 API 单价 · 最近会话的参考费用与用量"
+                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="口径" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox Style="{DynamicResource Select}" Width="150" Margin="0,0,10,0"
+                              ItemsSource="{Binding PricingModes}" SelectedItem="{Binding SelectedPricingMode}" DisplayMemberPath="Label"/>
+                    <Button Style="{DynamicResource BtnPrimary}" Content="从官方页面更新" MinWidth="128"
+                            Command="{Binding RefreshOnlineCommand}"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- 单价表 -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="模型单价" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                    <TextBlock Text="美元 / 一百万 token。输出价含思考部分；缓存写入价只有 Claude 这类合作方模型才有。"
+                               Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                    <TextBlock Text="{Binding StatusText}" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                    <Grid Margin="0,0,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="216"/>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="90"/>
+                            <ColumnDefinition Width="90"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="214"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="模型" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="1" Text="输入" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="2" Text="输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="3" Text="缓存读取" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="4" Text="缓存写入" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="5" Text="价格安排" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="6" Text="来源 / 核对日期" Style="{StaticResource TableHead}"/>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding Rates}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource TableRow}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="216"/>
+                                            <ColumnDefinition Width="76"/>
+                                            <ColumnDefinition Width="76"/>
+                                            <ColumnDefinition Width="90"/>
+                                            <ColumnDefinition Width="90"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="214"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding Model}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Input}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Output}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding Cache}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding CacheWrite}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="5" Text="{Binding Schedule}" Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.Warning}"/>
+                                        <TextBlock Grid.Column="6" Style="{StaticResource TableCell}">
+                                            <Run Text="{Binding Source, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding VerifiedAt, Mode=OneWay}"/>
+                                        </TextBlock>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- 最近会话 -->
+            <Border Style="{DynamicResource Card}">
+                <StackPanel>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="最近会话的参考费用" Style="{DynamicResource TextSection}"/>
+                        <TextBlock Grid.Column="1" Text="{Binding TotalCostText}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                   VerticalAlignment="Center" TextAlignment="Right"/>
+                    </Grid>
+                    <TextBlock Text="按本机保存的会话记录统计，全部在本地计算。参考费用只用于横向比较用量，不代表订阅套餐的实际计费。"
+                               Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                    <TextBlock Text="{Binding SessionStatusText}" Style="{DynamicResource TextMuted}" FontSize="12"
+                               Visibility="{Binding SessionStatusText, Converter={StaticResource StrToVis}}"
+                               Margin="0,0,0,10"/>
+
+                    <Grid Margin="0,0,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="204"/>
+                            <ColumnDefinition Width="46"/>
+                            <ColumnDefinition Width="52"/>
+                            <ColumnDefinition Width="80"/>
+                            <ColumnDefinition Width="72"/>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="92"/>
+                            <ColumnDefinition Width="64"/>
+                            <ColumnDefinition Width="92"/>
+                            <ColumnDefinition Width="96"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="会话" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="1" Text="模型" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="2" Text="轮次" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="3" Text="请求" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="4" Text="总 token" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="5" Text="输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="6" Text="缓存命中" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="7" Text="平均速度" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="8" Text="首字" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="9" Text="参考费用" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="10" Text="最后活动" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding Sessions}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource TableRow}" ToolTip="{Binding Row.Title}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="204"/>
+                                            <ColumnDefinition Width="46"/>
+                                            <ColumnDefinition Width="52"/>
+                                            <ColumnDefinition Width="80"/>
+                                            <ColumnDefinition Width="72"/>
+                                            <ColumnDefinition Width="76"/>
+                                            <ColumnDefinition Width="92"/>
+                                            <ColumnDefinition Width="64"/>
+                                            <ColumnDefinition Width="92"/>
+                                            <ColumnDefinition Width="96"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding Title}" Style="{StaticResource TableCell}" ToolTip="{Binding Row.Title}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Model}" Style="{StaticResource TableCell}"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding TurnCount}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding Requests}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding TotalTokens}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="5" Text="{Binding OutputTokens}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="6" Text="{Binding CacheHit}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="7" Text="{Binding Speed}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="8" Text="{Binding Ttft}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Column="9" Text="{Binding Cost}" Style="{StaticResource TableCell}" TextAlignment="Right" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Column="10" Text="{Binding Updated}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -18,6 +18,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public DashboardViewModel Dashboard { get; }
     public AccountsViewModel Accounts { get; }
     public ProxyViewModel ProxyVm { get; }
+    public EnhancementViewModel Enhancement { get; }
+    public PricingViewModel Pricing { get; }
     public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
 
@@ -28,6 +30,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsDashboardPage))]
     [NotifyPropertyChangedFor(nameof(IsAccountsPage))]
     [NotifyPropertyChangedFor(nameof(IsProxyPage))]
+    [NotifyPropertyChangedFor(nameof(IsEnhancementPage))]
+    [NotifyPropertyChangedFor(nameof(IsPricingPage))]
     [NotifyPropertyChangedFor(nameof(IsLogsPage))]
     [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
     private string _currentPageKey = "dashboard";
@@ -71,6 +75,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public bool IsDashboardPage => CurrentPageKey == "dashboard";
     public bool IsAccountsPage => CurrentPageKey == "accounts";
     public bool IsProxyPage => CurrentPageKey == "proxy";
+    public bool IsEnhancementPage => CurrentPageKey == "enhancement";
+    public bool IsPricingPage => CurrentPageKey == "pricing";
     public bool IsLogsPage => CurrentPageKey == "logs";
     public bool IsSettingsPage => CurrentPageKey == "settings";
 
@@ -81,12 +87,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
         DashboardViewModel dashboard,
         AccountsViewModel accounts,
         ProxyViewModel proxy,
+        EnhancementViewModel enhancement,
+        PricingViewModel pricing,
         LogsViewModel logs,
         SettingsViewModel settings)
     {
         Dashboard = dashboard;
         Accounts = accounts;
         ProxyVm = proxy;
+        Enhancement = enhancement;
+        Pricing = pricing;
         Logs = logs;
         Settings = settings;
         _currentView = dashboard;
@@ -103,6 +113,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return result;
         };
 
+        // 增强页与参考费用页不依赖进程代理的实时状态
         if (AppServices.Proxy is not null)
         {
             ApplyProxyState(AppServices.Proxy.State);
@@ -220,6 +231,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Enhancement.Dispose();
         if (AppServices.Proxy is not null)
         {
             if (_proxyStateHandler is not null) AppServices.Proxy.StateChanged -= _proxyStateHandler;
@@ -234,6 +246,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             "accounts" => "accounts",
             "proxy" => "proxy",
+            "enhancement" => "enhancement",
+            "pricing" => "pricing",
             "logs" => "logs",
             "settings" => "settings",
             _ => "dashboard",
@@ -243,6 +257,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             "accounts" => Accounts,
             "proxy" => ProxyVm,
+            "enhancement" => Enhancement,
+            "pricing" => Pricing,
             "logs" => Logs,
             "settings" => Settings,
             _ => Dashboard,
@@ -251,6 +267,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (CurrentView is DashboardViewModel) _ = Dashboard.RefreshAsync();
         if (CurrentView is AccountsViewModel) _ = Accounts.RefreshAsync();
         if (CurrentView is ProxyViewModel) ProxyVm.Refresh();
+        if (CurrentView is PricingViewModel) Pricing.Refresh();
         if (CurrentView is SettingsViewModel) Settings.ReloadFromConfig();
     }
 

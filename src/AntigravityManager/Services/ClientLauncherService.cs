@@ -22,7 +22,8 @@ public static class ClientLauncherService
         SwitchTarget target,
         string? exePath,
         Func<Task> startProxyAsync,
-        Action<string>? toast = null)
+        Action<string>? toast = null,
+        bool closeRunningFirst = false)
     {
         var name = SwitchService.TargetName(target);
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
@@ -64,8 +65,16 @@ public static class ClientLauncherService
             }
         }
 
+        // 用户确认要打开之后、真正启动之前：需要时先关掉正在运行的客户端（带调试端口重启以启用增强）
+        if (closeRunningFirst)
+        {
+            toast?.Invoke($"正在关闭 {name}…");
+            await Task.Run(() => ProcessKiller.CloseTargetClientAsync(ideTarget: target == SwitchTarget.Ide));
+        }
+
         try
         {
+            bool withDebugPort = target == SwitchTarget.Classic && AppServices.EnhancementSettings?.Get().Enabled == true;
             if (target == SwitchTarget.Agy)
             {
                 var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -82,15 +91,17 @@ public static class ClientLauncherService
             }
             else
             {
+                // 增强功能开启时让客户端开一个仅本机可连的调试端口，注入脚本经它进入界面
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = exePath,
+                    Arguments = withDebugPort ? "--remote-debugging-port=0" : "",
                     WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
                     UseShellExecute = true,
                 });
             }
 
-            AppLog.Info($"[快速启动] 已启动 {name}：{exePath}");
+            AppLog.Info($"[快速启动] 已启动 {name}：{exePath}{(withDebugPort ? "（带调试端口）" : "")}");
             toast?.Invoke($"已打开 {name}");
             return true;
         }

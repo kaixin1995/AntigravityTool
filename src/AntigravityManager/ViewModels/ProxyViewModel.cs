@@ -876,16 +876,37 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             }
 
             var authMode = string.IsNullOrEmpty(c.Username) ? "免认证" : "账密认证";
+            string handshakeText;
             if (upstream.IsHttp)
             {
-                TestResult = $"✓ HTTP CONNECT 正常（{authMode}，{probe.ResolvedIp}:{c.Port} → 自动走内置中转桥）";
-                return;
+                handshakeText = $"✓ HTTP CONNECT 正常（{authMode}，{probe.ResolvedIp}:{c.Port} → 自动走内置中转桥）";
+            }
+            else
+            {
+                var udpOk = await Task.Run(() => Socks5UpstreamProber.Default.ProbeSocks5UdpAssociateAsync(upstream, CancellationToken.None));
+                handshakeText = udpOk
+                    ? $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}，支持 UDP）"
+                    : $"✓ SOCKS5 TCP 正常（{authMode}，{probe.ResolvedIp}:{c.Port}，无 UDP → 内置 TCP/DoH DNS 中转兼容）";
             }
 
-            var udpOk = await Task.Run(() => Socks5UpstreamProber.Default.ProbeSocks5UdpAssociateAsync(upstream, CancellationToken.None));
-            TestResult = udpOk
-                ? $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}，支持 UDP）"
-                : $"✓ SOCKS5 TCP 正常（{authMode}，{probe.ResolvedIp}:{c.Port}，无 UDP → 内置 TCP/DoH DNS 中转兼容）";
+            // 握手通过只说明端口通；再经代理真正向 Antigravity 依赖的 Google API 建一条隧道，确认代理端能转发
+            TestResult = handshakeText + Environment.NewLine + "正在经代理连接 Google API…";
+            int? relayPort = AppServices.Proxy is { State: ProxyState.Started } running ? running.ActiveRelayPort : null;
+            string credentials = string.IsNullOrEmpty(c.Username) ? "" : $"{Uri.EscapeDataString(c.Username)}:{Uri.EscapeDataString(c.Password)}@";
+            string probeTarget = relayPort is { } local
+                ? $"socks5://127.0.0.1:{local}"
+                : $"{(upstream.IsHttp ? "http" : "socks5")}://{credentials}{c.Host.Trim()}:{c.Port}";
+            var tunnel = await Core.Enhancement.Rpc.ProxyProbe.ProbeConnectivityAsync(probeTarget);
+            if (tunnel.Ok)
+            {
+                TestSucceeded = true;
+                TestResult = $"{handshakeText}{Environment.NewLine}✓ 已通过代理连通 Google API（{tunnel.LatencyMs:0} ms{(relayPort is null ? "" : "，经本地中继，与 Antigravity 实际路径一致")}）";
+            }
+            else
+            {
+                TestSucceeded = false;
+                TestResult = $"{handshakeText}{Environment.NewLine}✗ 连不上 Google API：{tunnel.Error}";
+            }
         }
         catch (Exception ex)
         {

@@ -1,0 +1,79 @@
+# 注入脚本维护说明
+
+这个目录里的脚本是 Antigravity 增强功能的"界面层"：本软件通过调试端口把它们注入 Antigravity 的页面，由它们改造界面（汉化、上下文圆环、速度统计、阶段汇报、额度光环、流光、会话分支、Powertools 页面等）。
+脚本来自开源项目 [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（**MIT**，许可证见同目录 `LICENSE-agy-powertools.txt`），**原样内嵌、不做修改**。
+
+## 文件与作用
+
+| 文件 | 作用 |
+| --- | --- |
+| `native-bindings.js` | 在页面里按函数源码特征找到 React / Redux 等内部对象（随 Antigravity 版本最容易失效的部分） |
+| `native-client.js` | 适配层：把这些内部对象包装成统一接口，并读取客户端的实时执行状态 |
+| `native-i18n.js` | 界面汉化（按英文原文替换文本） |
+| `zh-tw.mjs` | 简体 → 繁体转换 |
+| `native-panels.js` | 各面板：阶段汇报、任务清单、轮次大纲、Powertools 管理页 |
+| `native-ui.js` | 界面主体：输入框旁的圆环与速度、额度光环、流光、会话分支、与宿主的通信 |
+| `calendar-vendor.js` | 管理页里选日期范围用的日历组件 |
+| `native-ssh-paste.mjs` | 识别剪贴板里的 SSH 命令并一键填入 |
+| `dashboard.mjs` `cache.mjs` `account-helpers.mjs` | 页面内用到的纯函数（用量汇总、缓存观察、账号额度展示） |
+
+`InjectionBundle.cs` 负责把这些文件拼成一段可注入的脚本，拼接规则照搬上游 `lib/native-host.mjs` 的 `nativeSource()`，别名表与脚本顺序不能改。
+
+## 内嵌版本
+
+`InjectionBundle.Version`（当前见该文件顶部）必须和 `native-client.js`、`native-ui.js` 第 2 行写死的版本号一致，否则页面永远不会报告"健康"，宿主会不停重注入。
+测试 `InjectionBundleTests.Version_matches_literal_written_inside_scripts` 会在不一致时失败。
+
+## Antigravity 升级后怎么重新适配
+
+1. **判断症状**：增强页显示"与当前 Antigravity 不兼容"并给出错误文本（通常是 `Antigravity compatibility: …`，后面列的是没找到的内部对象）；或者界面上增强元素消失、显示异常。
+   这类错误只影响增强功能，不影响账号管理与进程代理。
+2. **先看上游**：增强页点「检查上游更新」。上游是活跃维护的项目，新版本大概率已经适配了新的客户端。
+3. **同步脚本**：从上游仓库取上表 11 个文件的最新版本，覆盖本目录下的同名文件。
+   请取仓库里的原始字节（LF 换行），例如在上游仓库目录执行
+   `git show <标签或分支>:lib/native-ui.js > 目标路径`；不要从 Windows 检出目录里直接复制（`autocrlf` 会把换行改成 CRLF，本目录已用 `.gitattributes` 固定为 LF）。
+4. **同步版本号**：把 `InjectionBundle.Version` 改成新脚本里的版本号。
+5. **对照拼接规则**：打开上游 `lib/native-host.mjs`，确认 `nativeSource()` 的拼接顺序、别名表（`aliases`）和启动流程没有变化；有变化就同步修改 `InjectionBundle.cs`。
+6. **跑测试**：
+   ```powershell
+   dotnet test src\tests\Core.Enhancement.Tests
+   # 与上游拼接结果逐字节对照（指向上游 lib 目录）
+   $env:AGY_UPSTREAM_LIB = "<上游仓库>\lib"; dotnet test src\tests\Core.Enhancement.Tests --filter InjectionBundle
+   ```
+7. **实机验证**：带调试端口启动 Antigravity（从本软件启动即可），然后
+   ```powershell
+   $env:AGY_LIVE_CDP = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveInjectionTests   # 接入并检查健康状态
+   $env:AGY_LIVE_E2E = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveEndToEndTests  # 端到端：所有调用在真实数据上的回复形状
+   ```
+8. **上游还没适配时**：需要自己改 `native-bindings.js` 里的特征。它为每个需要的内部对象保存了一段函数源码特征，在页面的 `main.js` 里查找唯一匹配。
+   拿新客户端的 `main.js`（页面地址栏同源下的 `/main.js`），对比旧特征找出变化，更新特征串即可；改完记得更新 `InjectionBundle.Version`，并放弃"原样内嵌"的承诺——在提交说明里写清楚改了什么，方便下次再同步。
+
+## 与上游不同的地方
+
+这些差异在 C# 侧（`EnhancementHost`、`EnhancementRpcDispatcher`、`EnhancementSettings`），脚本本身没有改。
+
+- **默认值**：`composerQuotaHalo`、`composerWorkingBeam` 默认开启；`autoCheckUpdates` 默认关闭。
+- **重注入**：同一窗口两次注入至少间隔 8 秒；绑定失败后退避重试（8 → 16 → 30 → 之后每 60 秒），上游是每 4 秒无条件重试。
+- **代理**：进程代理由本软件的驱动接管，不使用脚本自带的"带代理重启"。`proxy.status` 始终返回 `canRelaunch: false`，页面不会弹重启横幅。
+- **更新**：脚本随本软件发布，`update.install` 直接报错；`update.check` 查询的是上游仓库的发布，仅用于提醒维护者可以同步脚本。
+- **多账号**：页面内的多账号切换器没有接入，账号体系以本软件为准。
+- **出站请求**：价目页与上游发布查询走本软件的"自身代理模式"。
+
+## C# 与脚本之间的契约
+
+脚本通过 `globalThis.__agyPowertoolsHost(JSON.stringify({id, method, ...参数}))` 调用宿主，宿主用 `globalThis.__agyPowertoolsReceive(id, 回复对象)` 应答。**回复必须是一个对象**，出错时回 `{ error: "…" }`。
+
+| 方法 | 用途 | 回复要点 |
+| --- | --- | --- |
+| `settings.get` / `settings.set` | 读写增强设置 | 完整的 45 个键，缺失的键会被页面当成默认值 |
+| `state` | 某个会话的实时状态 | `contextWindow.categories`、`turns`、每个 `turn.toolCalls`、`requests`、`errors` 必须是数组；`telemetry`、`progress` 必须是对象；`conversationId` 必须原样返回 |
+| `dashboard` | Powertools 管理页的数据 | `requests`、`errors`、`days`、`quotaSamples`、`accountEmails` 为数组，`pricing` 为对象 |
+| `quota.observe` | 额度快照 → 满额估算 | `{ estimates: [...] }` |
+| `subagents.stats` | 子智能体统计 | `{ items: { 会话ID: 摘要 } }`，`items` 是对象不是数组 |
+| `sessions.search` | 会话全文搜索 | `results` 为数组 |
+| `proxy.status` / `proxy.test` | 代理状态与连通性测试 | 见上文"代理" |
+| `update.*` | 更新提示 | 见上文"更新" |
+| `pricing.refresh` | 从官方页面更新单价 | 新的单价表对象 |
+| `file.*` | 文件右键菜单 | 路径只接受本机或局域网 |
+
+回复的形状不对会让页面渲染出错，宿主随后反复重注入，所以每次改动 C# 侧的回复都要跑 `RpcDispatcherTests` 和 `LiveEndToEndTests`。

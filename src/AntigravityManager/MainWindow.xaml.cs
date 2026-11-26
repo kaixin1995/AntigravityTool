@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private DashboardView? _dashboardView;
     private AccountsView? _accountsView;
     private ProxyView? _proxyView;
+    private EnhancementView? _enhancementView;
+    private PricingView? _pricingView;
     private LogsView? _logsView;
     private SettingsView? _settingsView;
     private readonly DispatcherTimer _toastTimer;
@@ -41,9 +43,11 @@ public partial class MainWindow : Window
         var dashboard = new DashboardViewModel();
         var accounts = new AccountsViewModel();
         var proxy = new ProxyViewModel();
+        var enhancement = new EnhancementViewModel(() => proxy.StartAsync(), ShowToast);
+        var pricing = new PricingViewModel();
         var logs = new LogsViewModel();
         var settings = new SettingsViewModel();
-        _vm = new MainViewModel(dashboard, accounts, proxy, logs, settings);
+        _vm = new MainViewModel(dashboard, accounts, proxy, enhancement, pricing, logs, settings);
         DataContext = _vm;
 
         // 按需懒加载各页面 XAML 视觉树，降低冷启动耗时与静默托盘启动初始内存占用
@@ -58,6 +62,12 @@ public partial class MainWindow : Window
         logs.Toast += ShowToast;
         settings.Toast += ShowToast;
         settings.ThemeChanged += theme => _vm.ApplyTheme(theme);
+
+        // Antigravity 里每次刷新额度都会让本机重新估算"满额值多少"，账号页的提示随之更新
+        if (AppServices.EnhancementRpc is not null)
+        {
+            AppServices.EnhancementRpc.QuotaObserved += _ => Dispatcher.BeginInvoke(accounts.ApplyQuotaEstimates);
+        }
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
         _toastTimer.Tick += (_, _) =>
@@ -85,6 +95,8 @@ public partial class MainWindow : Window
     {
         AccountsViewModel => _accountsView ??= new AccountsView { DataContext = _vm.Accounts },
         ProxyViewModel => _proxyView ??= new ProxyView { DataContext = _vm.ProxyVm },
+        EnhancementViewModel => _enhancementView ??= new EnhancementView { DataContext = _vm.Enhancement },
+        PricingViewModel => _pricingView ??= new PricingView { DataContext = _vm.Pricing },
         LogsViewModel => _logsView ??= new LogsView { DataContext = _vm.Logs },
         SettingsViewModel => _settingsView ??= new SettingsView { DataContext = _vm.Settings },
         _ => _dashboardView ??= new DashboardView { DataContext = _vm.Dashboard },

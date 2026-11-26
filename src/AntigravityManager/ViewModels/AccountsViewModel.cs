@@ -196,10 +196,63 @@ public partial class AccountRowVm : ObservableObject
     public string ClaudeWeeklyCountdown => AccountCapabilityExtractor.FormatShortCountdown(
         _claudeBuckets.Weekly?.ResetTime ?? _claudeFallbackReset);
 
-    public string GeminiWeeklyTip => FormatTooltip(GeminiWeeklyLabel, _geminiBuckets.Weekly, _geminiFallbackReset, _geminiWeeklyPct);
-    public string Gemini5hTip => FormatTooltip(Gemini5hLabel, _geminiBuckets.FiveHour, null, _gemini5hPct);
-    public string ClaudeWeeklyTip => FormatTooltip(ClaudeWeeklyLabel, _claudeBuckets.Weekly, _claudeFallbackReset, _claudeWeeklyPct);
-    public string Claude5hTip => FormatTooltip(Claude5hLabel, _claudeBuckets.FiveHour, null, _claude5hPct);
+    public string GeminiWeeklyTip => WithEstimate(FormatTooltip(GeminiWeeklyLabel, _geminiBuckets.Weekly, _geminiFallbackReset, _geminiWeeklyPct), GeminiWeeklyEstimate);
+    public string Gemini5hTip => WithEstimate(FormatTooltip(Gemini5hLabel, _geminiBuckets.FiveHour, null, _gemini5hPct), Gemini5hEstimate);
+    public string ClaudeWeeklyTip => WithEstimate(FormatTooltip(ClaudeWeeklyLabel, _claudeBuckets.Weekly, _claudeFallbackReset, _claudeWeeklyPct), ClaudeWeeklyEstimate);
+    public string Claude5hTip => WithEstimate(FormatTooltip(Claude5hLabel, _claudeBuckets.FiveHour, null, _claude5hPct), Claude5hEstimate);
+
+    // 满额估算（"整个额度周期大约值多少 token / 美元"，由 Antigravity 增强功能在本机观测得出）；没有估算时为空串
+    public string GeminiWeeklyEstimate { get; private set; } = "";
+    public string Gemini5hEstimate { get; private set; } = "";
+    public string ClaudeWeeklyEstimate { get; private set; } = "";
+    public string Claude5hEstimate { get; private set; } = "";
+
+    private static string WithEstimate(string tooltip, string estimate) =>
+        estimate.Length == 0 ? tooltip : $"{tooltip}\n{estimate}";
+
+    /// <summary>用增强功能记录的最新估算刷新四个额度桶的提示；传 null 表示没有估算（清空）。</summary>
+    public void UpdateQuotaEstimates(System.Text.Json.Nodes.JsonArray? estimates)
+    {
+        GeminiWeeklyEstimate = EstimateText(FindEstimate(estimates, isClaude: false, weekly: true));
+        Gemini5hEstimate = EstimateText(FindEstimate(estimates, isClaude: false, weekly: false));
+        ClaudeWeeklyEstimate = EstimateText(FindEstimate(estimates, isClaude: true, weekly: true));
+        Claude5hEstimate = EstimateText(FindEstimate(estimates, isClaude: true, weekly: false));
+        foreach (string name in new[] { nameof(GeminiWeeklyTip), nameof(Gemini5hTip), nameof(ClaudeWeeklyTip), nameof(Claude5hTip),
+                     nameof(GeminiWeeklyEstimate), nameof(Gemini5hEstimate), nameof(ClaudeWeeklyEstimate), nameof(Claude5hEstimate) })
+            OnPropertyChanged(name);
+    }
+
+    private static System.Text.Json.Nodes.JsonObject? FindEstimate(System.Text.Json.Nodes.JsonArray? estimates, bool isClaude, bool weekly)
+    {
+        if (estimates is null) return null;
+        foreach (var node in estimates)
+        {
+            if (node is not System.Text.Json.Nodes.JsonObject estimate) continue;
+            string id = (estimate["bucketId"]?.GetValue<string>() ?? "").ToLowerInvariant();
+            bool thirdParty = id.Contains("claude") || id.Contains("gpt") || id.Contains("3p");
+            bool gemini = !thirdParty && (id.Contains("gemini") || id.Contains("orchestrator"));
+            bool isWeekly = id.Contains("week") || id.Contains("7d");
+            bool isFiveHour = id.Contains("5h") || id.Contains("hour");
+            if ((isClaude ? thirdParty : gemini) && (weekly ? isWeekly : isFiveHour)) return estimate;
+        }
+        return null;
+    }
+
+    private static string EstimateText(System.Text.Json.Nodes.JsonObject? estimate)
+    {
+        double? dollars = Number(estimate?["estimateUsd"]);
+        if (dollars is null) return "";
+        double tokens = Number(estimate!["estimateTokens"]) ?? 0;
+        double requests = Number(estimate!["observedRequests"]) ?? 0;
+        string confidence = estimate?["confidence"]?.GetValue<string>() == "medium" ? "中" : "低";
+        string tokenText = tokens >= 1_000_000 ? $"{tokens / 1_000_000:0.0}M" : tokens >= 1_000 ? $"{tokens / 1_000:0}K" : $"{tokens:0}";
+        return $"满额估算：约 {tokenText} tokens ≈ ${dollars:0.00}（置信度{confidence}，基于本机 {requests:0} 次请求）";
+    }
+
+    private static double? Number(System.Text.Json.Nodes.JsonNode? node) =>
+        node is System.Text.Json.Nodes.JsonValue value && value.TryGetValue(out double number) ? number
+        : node is System.Text.Json.Nodes.JsonValue integer && integer.TryGetValue(out long whole) ? whole
+        : null;
 
     // 独立 Argon / Neon 周配额行（仅解锁账号显示）
     public bool HasArgonQuota => _caps.HasArgonQuota;
@@ -438,6 +491,18 @@ public partial class AccountsViewModel : ObservableObject
         Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
     }
 
+    /// <summary>把增强功能记录的额度估算贴到对应的账号行上（估算只对在 Antigravity 里实际用过的账号存在）。</summary>
+    public void ApplyQuotaEstimates()
+    {
+        var tracker = AppServices.EnhancementRpc?.Quota;
+        if (tracker is null || Accounts is null) return;
+        foreach (var row in Accounts)
+        {
+            try { row.UpdateQuotaEstimates(tracker.LatestEstimates(row.Model.Email)); }
+            catch (Exception ex) { AppLog.Debug($"[{row.Model.Email}] 读取额度估算失败：{ex.Message}"); }
+        }
+    }
+
     [RelayCommand]
     public async Task RefreshAsync()
     {
@@ -473,6 +538,7 @@ public partial class AccountsViewModel : ObservableObject
                 clientsByAccountId.TryGetValue(a.Id, out var clientList);
                 return new AccountRowVm(a, clientList is { Count: > 0 }, clientList);
             }));
+            ApplyQuotaEstimates();
 
             var primaryAcc = primaryId is not null ? accounts.FirstOrDefault(a => a.Id == primaryId) : null;
             var primaryClients = primaryId is not null && clientsByAccountId.TryGetValue(primaryId, out var pc)

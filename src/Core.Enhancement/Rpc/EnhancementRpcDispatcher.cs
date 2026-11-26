@@ -27,6 +27,21 @@ public sealed class EnhancementRpcOptions
     public Func<double>? Now { get; init; }
 }
 
+/// <summary>一个会话的用量与参考费用（"参考费用"页的一行）。</summary>
+public sealed record SessionUsageRow(
+    string ConversationId,
+    string Title,
+    string Model,
+    int RequestCount,
+    double TotalTokens,
+    double OutputTokens,
+    double? CacheHitPercent,
+    double? Tps,
+    double? AverageTtftMs,
+    int TurnCount,
+    double? CostUsd,
+    DateTimeOffset? UpdatedAt);
+
 /// <summary>
 /// 应答注入脚本发来的调用（移植上游 native-host.mjs 里的 RPC 分发，不含 SSH 远程、WSL、多账号与带代理重启）。
 /// 任何异常都会被宿主转成 {error} 回给页面，这里只管按方法名分发。
@@ -65,13 +80,54 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
     /// <summary>最近一次会话状态（供本软件界面显示"当前会话"）。</summary>
     public JsonObject? LastState { get; private set; }
 
-    private static HttpClient? _defaultClient;
-
-    private static Task<HttpResponseMessage> DefaultSend(HttpRequestMessage request, CancellationToken ct)
+    /// <summary>最近若干个会话的用量与参考费用（供本软件的"参考费用"页显示）；解析较慢，放在线程池上执行。</summary>
+    public Task<List<SessionUsageRow>> GetRecentSessionUsageAsync(int limit = 12, CancellationToken ct = default) => Task.Run(() =>
     {
-        _defaultClient ??= new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        return _defaultClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        JsonArray? rates = _pricing.Get()["rates"] as JsonArray;
+        string pricingMode = _options.Settings.Get().PricingMode;
+        var rows = new List<SessionUsageRow>();
+        foreach (var entry in _sessions.ListRecentConversations(_options.AntigravityDataDirectory).Take(Math.Clamp(limit, 1, 50)))
+        {
+            ct.ThrowIfCancellationRequested();
+            string? id = Js.Text(entry?["conversationId"]);
+            if (id is null) continue;
+            JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory);
+            JsonObject? telemetry = parsed["telemetry"] as JsonObject;
+            rows.Add(new SessionUsageRow(
+                ConversationId: id,
+                Title: Js.Text(entry?["title"]) ?? "",
+                Model: Js.Text(parsed["modelName"]) ?? "",
+                RequestCount: (int)(Js.Finite(telemetry?["requestCount"]) ?? 0),
+                TotalTokens: Js.Finite(telemetry?["totalTokens"]) ?? 0,
+                OutputTokens: Js.Finite(telemetry?["outputTokens"]) ?? 0,
+                CacheHitPercent: Js.Finite(telemetry?["cacheHitPercent"]),
+                Tps: Js.Finite(telemetry?["tps"]),
+                AverageTtftMs: Js.Finite(telemetry?["avgTtftMs"]),
+                TurnCount: (int)(Js.Finite(telemetry?["turnCount"]) ?? 0),
+                CostUsd: Pricing.EstimateRequestsCost(parsed["requests"]?.AsArray().OfType<JsonObject>(), rates, pricingMode),
+                UpdatedAt: Js.Finite(entry?["updatedAtMs"]) is { } updated ? DateTimeOffset.FromUnixTimeMilliseconds((long)updated) : null));
+        }
+        return rows;
+    }, ct);
+
+    /// <summary>按当前口径取一份单价表副本（供"参考费用"页显示）。</summary>
+    public JsonObject GetPricing()
+    {
+        JsonObject pricing = _pricing.Get();
+        pricing["mode"] = _options.Settings.Get().PricingMode;
+        return pricing;
     }
+
+    /// <summary>手动检查上游是否发布了新版本（供本软件的增强页使用）；网络失败时抛异常。</summary>
+    public Task<JsonObject> CheckUpstreamAsync(CancellationToken ct = default) => _updates.CheckAsync(InjectionBundle.Version, ct);
+
+    /// <summary>从官方价目页更新单价表（供本软件的"参考费用"页使用）；页面取不到或格式变了时抛异常。</summary>
+    public Task<JsonObject> RefreshPricingAsync(CancellationToken ct = default) => _pricing.RefreshAsync(ct);
+
+    private static readonly HttpClient DefaultClient = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    private static Task<HttpResponseMessage> DefaultSend(HttpRequestMessage request, CancellationToken ct) =>
+        DefaultClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
     public async Task<JsonObject?> HandleAsync(JsonElement request, CancellationToken ct)
     {
@@ -227,7 +283,7 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         JsonObject dashboard = _dashboard.Build(_options.AntigravityDataDirectory, Flag(request, "force"));
         EnhancementSettings settings = _options.Settings.Get();
         string pricingMode = settings.PricingMode.Length > 0 ? settings.PricingMode : "standard";
-        return _quota.Observe(
+        JsonObject reply = _quota.Observe(
             groups,
             dashboard["requests"] as JsonArray,
             _pricing.Get()["rates"] as JsonArray,
@@ -235,7 +291,12 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             Text(request, "accountKey"),
             _options.KnownAccountCount(),
             pricingMode);
+        QuotaObserved?.Invoke(Text(request, "accountKey").Trim().ToLowerInvariant());
+        return reply;
     }
+
+    /// <summary>页面报告了一次额度快照，本机的满额估算已更新（参数是账号邮箱，可能为空串）。</summary>
+    public event Action<string>? QuotaObserved;
 
     private JsonObject Search(JsonElement request)
     {
