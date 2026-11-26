@@ -422,7 +422,7 @@ public class EnhancementAppTests
                         CheckSidebar(window, size, problems);
 
                         var main = (MainViewModel)window.DataContext;
-                    FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
+                        FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
                         foreach (string page in new[] { "enhancement", "pricing" })
                         {
                             main.Navigate(page);
@@ -431,8 +431,10 @@ public class EnhancementAppTests
                             var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
                             Assert.Equal(page == "enhancement" ? typeof(EnhancementView) : typeof(PricingView), view.GetType());
                             CheckPage(view, size, page, problems);
+                            // 被选中的导航项是半粗体、字更宽：换一页就把侧栏再量一遍，让最长的那一项也在选中态下被检查到
+                            CheckSidebar(window, size + "/" + page, problems);
                         }
-                        window.UpdateLayout();   // 检查截断时会临时重新测量个别单元格，这里恢复一致的排版
+                        window.UpdateLayout();   // 检查文字时会临时重新测量个别元素，这里恢复一致的排版
                     }
                 }
             }
@@ -517,13 +519,8 @@ public class EnhancementAppTests
             problems.Add($"[{size}] 导航列表与底部工具区重叠（列表底部 {Bottom(navigation, sidebar):0.#}，工具区顶部 {Top(bottomTools, sidebar):0.#}）");
 
         foreach (var element in new FrameworkElement[] { brand, navigation, bottomTools }.Concat(buttons))
-            CollectClipping(element, problems, size, "侧栏");
-        foreach (var button in buttons)
-        {
-            var label = Descendants(button).OfType<TextBlock>().Last();
-            if (label.ActualWidth + PixelTolerance < label.DesiredSize.Width || label.ActualHeight + PixelTolerance < label.DesiredSize.Height)
-                problems.Add($"[{size}] 导航项「{label.Text}」的文字放不下（需要 {label.DesiredSize.Width:0.#}×{label.DesiredSize.Height:0.#}，实际 {label.ActualWidth:0.#}×{label.ActualHeight:0.#}）");
-        }
+            CollectClipping(element, sidebar, problems, size, "侧栏");
+        CollectTextProblems(Descendants(sidebar).OfType<TextBlock>(), sidebar, size, "侧栏", problems);
     }
 
     private static void CheckPage(FrameworkElement view, string size, string page, List<string> problems)
@@ -531,11 +528,7 @@ public class EnhancementAppTests
         if (view.ActualWidth <= 700 || view.ActualHeight <= 500)
             problems.Add($"[{size}/{page}] 页面没有可用的排版空间：{view.ActualWidth:0}×{view.ActualHeight:0}");
 
-        foreach (var text in Descendants(view).OfType<TextBlock>())
-        {
-            if (text.Visibility != Visibility.Visible || text.Text.Length == 0 || text.ActualWidth <= 0 || text.ActualHeight <= 0) continue;
-            CollectClipping(text, problems, size, page);
-        }
+        CollectTextProblems(Descendants(view).OfType<TextBlock>(), view, size, page, problems);
 
         foreach (var comboBox in Descendants(view).OfType<ComboBox>())
         {
@@ -563,24 +556,58 @@ public class EnhancementAppTests
             foreach (var cell in Descendants(view).OfType<TextBlock>())
             {
                 if (cell.TextTrimming == TextTrimming.None || cell.Visibility != Visibility.Visible || cell.Text.Length == 0) continue;
-                if (Grid.GetColumn(cell) != 0 && IsTrimmed(cell))
+                if (Grid.GetColumn(cell) != 0 && IsWiderThanItsBox(cell))
                     problems.Add($"[{size}/{page}] 数值单元格「{cell.Text}」被截成省略号（需要 {WantedWidth(cell):0}px，只有 {cell.RenderSize.Width:0}px）");
             }
 
             // 自检：长标题在最小窗口下一定是被截断的。连它都测不出截断的话，说明上面的截断检查本身是坏的
-            if (size.StartsWith("1040×680", StringComparison.Ordinal) && !IsTrimmed(Descendants(view).OfType<TextBlock>().First(text => text.Text.StartsWith("帮我把侧栏排版修一下"))))
+            if (size.StartsWith("1040×680", StringComparison.Ordinal) && !IsWiderThanItsBox(Descendants(view).OfType<TextBlock>().First(text => text.Text.StartsWith("帮我把侧栏排版修一下"))))
                 problems.Add($"[{size}/{page}] 自检失败：最小窗口下长标题应当被截断，却没有测出来");
         }
     }
 
-    /// <summary>用无限宽度把这段文字重新量一次，看它在实际分配到的宽度里是否放得下（放不下就会被截成省略号）。</summary>
-    private static bool IsTrimmed(TextBlock text)
+    /// <summary>
+    /// 逐段文字检查：它和它的祖先没有被挤小；不换行也不省略的文字必须完整放得下——
+    /// 这类文字放不下时不会报错，只会把开头或结尾悄悄裁掉，所以要用无限宽度重新量一次来比对。
+    /// </summary>
+    private static void CollectTextProblems(IEnumerable<TextBlock> texts, FrameworkElement scope, string size, string where, List<string> problems)
+    {
+        foreach (var text in texts)
+        {
+            if (text.Visibility != Visibility.Visible || text.ActualWidth <= 0 || text.ActualHeight <= 0) continue;
+            string content = TextOf(text);
+            if (content.Length == 0) continue;
+            CollectClipping(text, scope, problems, size, where);
+            if (text.TextWrapping == TextWrapping.NoWrap && text.TextTrimming == TextTrimming.None && IsWiderThanItsBox(text))
+                problems.Add($"[{size}/{where}] 不换行的文字「{content}」放不下，会被裁掉（需要 {WantedWidth(text):0}px，只有 {text.RenderSize.Width:0}px）");
+        }
+    }
+
+    private static string TextOf(TextBlock text)
+    {
+        if (text.Text.Length > 0) return text.Text;
+        var builder = new System.Text.StringBuilder();
+        foreach (var run in text.Inlines.OfType<System.Windows.Documents.Run>()) builder.Append(run.Text);
+        return builder.ToString();
+    }
+
+    private static readonly PropertyInfo PreviousConstraintProperty =
+        typeof(UIElement).GetProperty("PreviousConstraint", AppTestHost.Private)!;
+
+    /// <summary>
+    /// 用无限宽度把这段文字重新量一次，看它是否比实际分配到的宽度还宽。
+    /// 不换行的文字一旦更宽，不省略的会被裁掉、省略的会显示成省略号。
+    /// 量完必须马上按元素原来的约束量回去：否则它会一直记着"上次是按无限宽量的"，下一轮排版就不再按真实约束量，后面的测量全部失真。
+    /// </summary>
+    private static bool IsWiderThanItsBox(TextBlock text)
     {
         double arranged = text.RenderSize.Width;
+        var constraint = (Size?)PreviousConstraintProperty.GetValue(text);
         text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        bool trimmed = WantedWidth(text) > arranged + 0.5;
-        text.InvalidateMeasure();   // 随后的 UpdateLayout 会按原来的约束重新量回去
-        return trimmed;
+        bool wider = WantedWidth(text) > arranged + 0.5;
+        if (constraint is { } original) text.Measure(original);
+        else text.InvalidateMeasure();
+        return wider;
     }
 
     private static void CheckColumnWidth(FrameworkElement view, string header, double minimum, string size, List<string> problems)
@@ -591,20 +618,33 @@ public class EnhancementAppTests
     }
 
     /// <summary>
-    /// WPF 在给某个元素安排的空间比它自己需要的小时，会给它加一层裁剪（窗口太窄、表格放不下就是这样）。
-    /// 沿可视树往上走到滚动区为止，看有没有哪一层被这样挤小了。
+    /// 检查一段内容会不会被裁掉，从它一直查到 scope（页面用它自己、侧栏用侧栏边框；滚动区再往上不管）：
+    /// 1. 哪一层祖先被安排的空间比它自己需要的小——WPF 这时会给它加一层裁剪（窗口太窄、表格放不下就是这样）；
+    /// 2. 它有没有伸出哪一层祖先的范围——容器对外申报的"需要尺寸"会被钳制，光看第 1 条发现不了"子元素伸到了容器外面"。
     /// </summary>
-    private static void CollectClipping(FrameworkElement element, List<string> problems, string size, string where)
+    private static void CollectClipping(FrameworkElement element, FrameworkElement scope, List<string> problems, string size, string where)
     {
-        for (DependencyObject? current = element; current is not null && current is not ScrollContentPresenter; current = VisualTreeHelper.GetParent(current))
+        Rect bounds = BoundsIn(element, scope);
+        for (DependencyObject? current = VisualTreeHelper.GetParent(element); current is not null && current is not ScrollContentPresenter; current = VisualTreeHelper.GetParent(current))
         {
-            if (current is FrameworkElement squeezed && IsSqueezed(squeezed))
+            if (current is not FrameworkElement ancestor) continue;
+            if (IsSqueezed(ancestor))
             {
                 problems.Add(
-                    $"[{size}/{where}] 「{Describe(element)}」被裁切：{squeezed.GetType().Name} 需要 {WantedWidth(squeezed):0.#}×{WantedHeight(squeezed):0.#}" +
-                    $"，实际只拿到 {squeezed.RenderSize.Width:0.#}×{squeezed.RenderSize.Height:0.#}");
+                    $"[{size}/{where}] 「{Describe(element)}」被裁切：{ancestor.GetType().Name} 需要 {WantedWidth(ancestor):0.#}×{WantedHeight(ancestor):0.#}" +
+                    $"，实际只拿到 {ancestor.RenderSize.Width:0.#}×{ancestor.RenderSize.Height:0.#}");
                 return;
             }
+            Rect ancestorBounds = BoundsIn(ancestor, scope);
+            if (bounds.Left < ancestorBounds.Left - PixelTolerance || bounds.Right > ancestorBounds.Right + PixelTolerance
+                || bounds.Top < ancestorBounds.Top - PixelTolerance || bounds.Bottom > ancestorBounds.Bottom + PixelTolerance)
+            {
+                problems.Add(
+                    $"[{size}/{where}] 「{Describe(element)}」伸出了 {ancestor.GetType().Name} 的范围" +
+                    $"（它在 {bounds.Left:0.#}–{bounds.Right:0.#}，容器在 {ancestorBounds.Left:0.#}–{ancestorBounds.Right:0.#}）");
+                return;
+            }
+            if (ReferenceEquals(ancestor, scope)) break;
         }
     }
 
