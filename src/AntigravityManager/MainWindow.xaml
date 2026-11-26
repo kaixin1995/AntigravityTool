@@ -205,11 +205,11 @@
                                    HorizontalAlignment="Center" Margin="0,12,0,0"/>
                     </StackPanel>
 
-                    <!-- 主导航列表 -->
-                    <StackPanel Margin="0,8,0,0">
+                    <!-- 主导航列表（没有滚动条：7 项连同上下间距必须能放进最小窗口高度 680，有排版测试把关） -->
+                    <StackPanel Margin="0,6,0,0">
                         <TextBlock Text="工作台" FontSize="11" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.7"
-                                   Margin="24,4,0,8"/>
+                                   Margin="24,4,0,6"/>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
                                      IsChecked="{Binding IsDashboardPage, Mode=OneWay}"

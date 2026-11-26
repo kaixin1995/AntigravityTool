@@ -118,6 +118,13 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         return pricing;
     }
 
+    /// <summary>
+    /// 一条单价在指定日期实际生效的价格（供"参考费用"页显示）：standard 始终用正式价，promo 在优惠截止前用优惠价。
+    /// 费用估算用的也是这条规则，页面上看到的价格与算出来的参考费用因此始终一致。date 形如 2026-12-01。
+    /// </summary>
+    public static JsonObject? EffectiveRate(JsonObject? rate, string pricingMode, string? date = null) =>
+        Pricing.ActiveRate(rate, pricingMode == "standard" ? "standard" : "promo", date);
+
     /// <summary>手动检查上游是否发布了新版本（供本软件的增强页使用）；网络失败时抛异常。</summary>
     public Task<JsonObject> CheckUpstreamAsync(CancellationToken ct = default) => _updates.CheckAsync(InjectionBundle.Version, ct);
 

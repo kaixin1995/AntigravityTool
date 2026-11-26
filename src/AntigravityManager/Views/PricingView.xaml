@@ -48,7 +48,7 @@
                 </StackPanel>
             </Grid>
 
-            <!-- 单价表 -->
+            <!-- 单价表。固定列合计 456px，弹性列给"模型与价格安排"：最小窗口宽度（内容区约 710px）下也放得下，有排版测试把关 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                 <StackPanel>
                     <TextBlock Text="模型单价" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
@@ -58,46 +58,49 @@
 
                     <Grid Margin="0,0,0,2">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="216"/>
-                            <ColumnDefinition Width="76"/>
-                            <ColumnDefinition Width="76"/>
-                            <ColumnDefinition Width="90"/>
-                            <ColumnDefinition Width="90"/>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="214"/>
+                            <ColumnDefinition Width="66"/>
+                            <ColumnDefinition Width="66"/>
+                            <ColumnDefinition Width="82"/>
+                            <ColumnDefinition Width="82"/>
+                            <ColumnDefinition Width="160"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="模型" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="0" Text="模型与价格安排" Style="{StaticResource TableHead}"/>
                         <TextBlock Grid.Column="1" Text="输入" Style="{StaticResource TableHead}" TextAlignment="Right"/>
                         <TextBlock Grid.Column="2" Text="输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
                         <TextBlock Grid.Column="3" Text="缓存读取" Style="{StaticResource TableHead}" TextAlignment="Right"/>
                         <TextBlock Grid.Column="4" Text="缓存写入" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="5" Text="价格安排" Style="{StaticResource TableHead}"/>
-                        <TextBlock Grid.Column="6" Text="来源 / 核对日期" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="5" Text="来源 / 核对日期" Style="{StaticResource TableHead}"/>
                     </Grid>
 
                     <ItemsControl ItemsSource="{Binding Rates}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{StaticResource TableRow}">
+                                <Border Style="{StaticResource TableRow}" ToolTip="{Binding Model}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="216"/>
-                                            <ColumnDefinition Width="76"/>
-                                            <ColumnDefinition Width="76"/>
-                                            <ColumnDefinition Width="90"/>
-                                            <ColumnDefinition Width="90"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="214"/>
+                                            <ColumnDefinition Width="66"/>
+                                            <ColumnDefinition Width="66"/>
+                                            <ColumnDefinition Width="82"/>
+                                            <ColumnDefinition Width="82"/>
+                                            <ColumnDefinition Width="160"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{Binding Model}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                        <!-- 模型名下方是价格安排（限时优惠 / 调价时间）；没有安排时这一行不占高度 -->
+                                        <StackPanel Grid.Column="0" ToolTip="{Binding Schedule}">
+                                            <TextBlock Text="{Binding Model}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding Schedule}" Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.Warning}"/>
+                                        </StackPanel>
                                         <TextBlock Grid.Column="1" Text="{Binding Input}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
                                         <TextBlock Grid.Column="2" Text="{Binding Output}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
                                         <TextBlock Grid.Column="3" Text="{Binding Cache}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
                                         <TextBlock Grid.Column="4" Text="{Binding CacheWrite}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="5" Text="{Binding Schedule}" Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.Warning}"/>
-                                        <TextBlock Grid.Column="6" Style="{StaticResource TableCell}">
-                                            <Run Text="{Binding Source, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding VerifiedAt, Mode=OneWay}"/>
-                                        </TextBlock>
+                                        <StackPanel Grid.Column="5" ToolTip="{Binding Source}">
+                                            <TextBlock Text="{Binding Source}" Style="{StaticResource TableCell}"/>
+                                            <TextBlock Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.ContentMuted}">
+                                                <Run Text="核对 "/><Run Text="{Binding VerifiedAt, Mode=OneWay}"/>
+                                            </TextBlock>
+                                        </StackPanel>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -106,7 +109,8 @@
                 </StackPanel>
             </Border>
 
-            <!-- 最近会话 -->
+            <!-- 最近会话。每个会话占两行：第一行是标题与最后活动时间，第二行是模型与各项数值。
+                 固定列合计 554px，弹性列留给标题：最小窗口宽度下标题一列仍有 130px 左右，有排版测试把关 -->
             <Border Style="{DynamicResource Card}">
                 <StackPanel>
                     <Grid Margin="0,0,0,4">
@@ -127,28 +131,22 @@
                     <Grid Margin="0,0,0,2">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="204"/>
-                            <ColumnDefinition Width="46"/>
-                            <ColumnDefinition Width="52"/>
-                            <ColumnDefinition Width="80"/>
-                            <ColumnDefinition Width="72"/>
+                            <ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="112"/>
+                            <ColumnDefinition Width="62"/>
+                            <ColumnDefinition Width="92"/>
+                            <ColumnDefinition Width="58"/>
                             <ColumnDefinition Width="76"/>
-                            <ColumnDefinition Width="92"/>
-                            <ColumnDefinition Width="64"/>
-                            <ColumnDefinition Width="92"/>
-                            <ColumnDefinition Width="96"/>
+                            <ColumnDefinition Width="84"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="会话" Style="{StaticResource TableHead}"/>
-                        <TextBlock Grid.Column="1" Text="模型" Style="{StaticResource TableHead}"/>
-                        <TextBlock Grid.Column="2" Text="轮次" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="3" Text="请求" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="4" Text="总 token" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="5" Text="输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="6" Text="缓存命中" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="7" Text="平均速度" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="8" Text="首字" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="9" Text="参考费用" Style="{StaticResource TableHead}" TextAlignment="Right"/>
-                        <TextBlock Grid.Column="10" Text="最后活动" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="0" Text="会话 / 模型" Style="{StaticResource TableHead}"/>
+                        <TextBlock Grid.Column="1" Text="轮次 / 请求" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="2" Text="Token 总 / 输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="3" Text="缓存命中" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="4" Text="平均速度" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="5" Text="首字" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="6" Text="参考费用" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        <TextBlock Grid.Column="7" Text="最后活动" Style="{StaticResource TableHead}" TextAlignment="Right"/>
                     </Grid>
 
                     <ItemsControl ItemsSource="{Binding Sessions}">
@@ -156,30 +154,30 @@
                             <DataTemplate>
                                 <Border Style="{StaticResource TableRow}" ToolTip="{Binding Row.Title}">
                                     <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="204"/>
-                                            <ColumnDefinition Width="46"/>
-                                            <ColumnDefinition Width="52"/>
-                                            <ColumnDefinition Width="80"/>
-                                            <ColumnDefinition Width="72"/>
+                                            <ColumnDefinition Width="70"/>
+                                            <ColumnDefinition Width="112"/>
+                                            <ColumnDefinition Width="62"/>
+                                            <ColumnDefinition Width="92"/>
+                                            <ColumnDefinition Width="58"/>
                                             <ColumnDefinition Width="76"/>
-                                            <ColumnDefinition Width="92"/>
-                                            <ColumnDefinition Width="64"/>
-                                            <ColumnDefinition Width="92"/>
-                                            <ColumnDefinition Width="96"/>
+                                            <ColumnDefinition Width="84"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{Binding Title}" Style="{StaticResource TableCell}" ToolTip="{Binding Row.Title}"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding Model}" Style="{StaticResource TableCell}"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding TurnCount}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="3" Text="{Binding Requests}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="4" Text="{Binding TotalTokens}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="5" Text="{Binding OutputTokens}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="6" Text="{Binding CacheHit}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="7" Text="{Binding Speed}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="8" Text="{Binding Ttft}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
-                                        <TextBlock Grid.Column="9" Text="{Binding Cost}" Style="{StaticResource TableCell}" TextAlignment="Right" FontWeight="SemiBold"/>
-                                        <TextBlock Grid.Column="10" Text="{Binding Updated}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Title}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="7" Grid.RowSpan="2" Text="{Binding Updated}" Style="{StaticResource TableCell}" TextAlignment="Right"
+                                                   Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Model}" Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.ContentMuted}" ToolTip="{Binding Model}"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding TurnsAndRequests}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding Tokens}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="3" Text="{Binding CacheHit}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="4" Text="{Binding Speed}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="5" Text="{Binding Ttft}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="6" Text="{Binding Cost}" Style="{StaticResource TableCell}" TextAlignment="Right" FontWeight="SemiBold"/>
                                     </Grid>
                                 </Border>
                             </DataTemplate>

@@ -34,6 +34,10 @@ public sealed class SessionUsageVm
     public string Requests => $"{Row.RequestCount}";
     public string TotalTokens => EnhancementFormat.Compact(Row.TotalTokens);
     public string OutputTokens => EnhancementFormat.Compact(Row.OutputTokens);
+    /// <summary>表格里的合并列："轮次 / 请求"。</summary>
+    public string TurnsAndRequests => $"{Row.TurnCount} / {Row.RequestCount}";
+    /// <summary>表格里的合并列："Token 总 / 输出"。</summary>
+    public string Tokens => $"{TotalTokens} / {OutputTokens}";
     public string CacheHit => Row.CacheHitPercent is { } percent ? $"{percent:0.0}%" : "—";
     public string Speed => Row.Tps is { } tps ? $"{tps:0.0} tok/s" : "—";
     public string Ttft => Row.AverageTtftMs is { } ttft ? $"{ttft / 1000:0.00} s" : "—";
@@ -80,7 +84,7 @@ public partial class PricingViewModel : ObservableObject
 
     partial void OnSelectedPricingModeChanged(OptionVm? value)
     {
-        if (_suppressWrites || value is null || value.Value == AppServices.EnhancementSettings.Get().PricingMode) return;
+        if (_suppressWrites || value is null || value.Value == CurrentPricingMode()) return;
         _ = ApplyPricingModeAsync(value.Value);
     }
 
@@ -107,8 +111,7 @@ public partial class PricingViewModel : ObservableObject
         _suppressWrites = true;
         try
         {
-            string mode = AppServices.EnhancementSettings.Get().PricingMode;
-            SelectedPricingMode = PricingModes.FirstOrDefault(option => option.Value == mode) ?? PricingModes[0];
+            SelectedPricingMode = PricingModes.FirstOrDefault(option => option.Value == CurrentPricingMode()) ?? PricingModes[0];
         }
         finally
         {
@@ -116,52 +119,75 @@ public partial class PricingViewModel : ObservableObject
         }
     }
 
+    /// <summary>当前定价口径；增强功能没有初始化成功时按"正式标准价"显示。</summary>
+    private static string CurrentPricingMode() => AppServices.EnhancementSettings?.Get().PricingMode ?? "standard";
+
     private void ReloadRates()
     {
+        if (AppServices.EnhancementRpc is null)
+        {
+            // 增强功能没能初始化（多半是数据目录写不进去）：这一页只给出说明，不影响账号与进程代理
+            Rates.Clear();
+            StatusText = "增强功能没有初始化成功，暂时读不到单价表；重启本软件后仍然如此的话，请到「运行日志」里查看原因。";
+            return;
+        }
         JsonObject pricing = AppServices.EnhancementRpc.GetPricing();
-        string mode = AppServices.EnhancementSettings.Get().PricingMode;
-        bool promo = mode != "standard";
-        string today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd");
+        string mode = CurrentPricingMode();
+        string today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
         var rows = new List<PricingRateVm>();
         foreach (var node in pricing["rates"]!.AsArray())
         {
             if (node is not JsonObject rate) continue;
-            double input = Number(rate["input"]) ?? 0, output = Number(rate["output"]) ?? 0, cache = Number(rate["cache"]) ?? 0;
-            string until = rate["until"]?.GetValue<string>() ?? "";
-            JsonObject? next = rate["next"] as JsonObject;
-            bool promoActive = promo && until.Length > 0 && next is not null && string.CompareOrdinal(today, until) < 0;
-            if (!promo && next is not null && until.Length > 0)
-            {
-                input = Number(next["input"]) ?? input;
-                output = Number(next["output"]) ?? output;
-                cache = Number(next["cache"]) ?? cache;
-            }
-            string source = rate["source"]?.GetValue<string>() ?? "";
-            string schedule = until.Length > 0 && next is not null
-                ? (promo ? $"优惠至 {until}，之后 {Money(Number(next["input"]) ?? 0)} / {Money(Number(next["cache"]) ?? 0)} / {Money(Number(next["output"]) ?? 0)}" : $"自 {until} 起执行的新价")
-                : "";
-            double? cacheWrite = Number(rate["cacheWrite"]);
-            rows.Add(new PricingRateVm
-            {
-                Model = rate["model"]?.GetValue<string>() ?? "",
-                Input = input,
-                Output = output,
-                Cache = cache,
-                CacheWrite = cacheWrite is { } write ? Money(write) : "—",
-                Schedule = schedule,
-                Source = source.Contains("cloud.google.com", StringComparison.Ordinal) ? "合作方（Vertex AI）" : "官方 API（AI Studio）",
-                VerifiedAt = rate["verifiedAt"]?.GetValue<string>() ?? "",
-            });
+            rows.Add(BuildRate(rate, mode, today));
         }
         Rates.Clear();
         foreach (var row in rows) Rates.Add(row);
+        StatusText = BuildStatus(pricing, mode != "standard");
+    }
 
+    /// <summary>
+    /// 把单价表里的一条整理成表格里的一行。生效价格与费用估算走同一条规则：
+    /// 正式标准价口径始终显示正式价；含限时优惠价口径在优惠截止前显示优惠价，截止后同样显示正式价。
+    /// </summary>
+    internal static PricingRateVm BuildRate(JsonObject rate, string pricingMode, string today)
+    {
+        JsonObject active = EnhancementRpcDispatcher.EffectiveRate(rate, pricingMode, today) ?? rate;
+        double input = Number(active["input"]) ?? 0, output = Number(active["output"]) ?? 0, cache = Number(active["cache"]) ?? 0;
+        string until = rate["until"]?.GetValue<string>() ?? "";
+        JsonObject? next = rate["next"] as JsonObject;
+        bool promo = pricingMode != "standard";
+        bool scheduled = until.Length > 0 && next is not null;
+        bool promoRunning = promo && scheduled && string.CompareOrdinal(today, until) < 0;
+        string schedule = !scheduled ? ""
+            : promoRunning
+                ? $"限时优惠至 {until}，之后 {Money(Number(next!["input"]) ?? 0)} / {Money(Number(next!["cache"]) ?? 0)} / {Money(Number(next!["output"]) ?? 0)}"
+            : promo ? $"限时优惠已于 {until} 结束"
+            : string.CompareOrdinal(today, until) < 0 ? $"自 {until} 起执行的新价" : "";
+        double? cacheWrite = Number(rate["cacheWrite"]);
+        string source = rate["source"]?.GetValue<string>() ?? "";
+        return new PricingRateVm
+        {
+            Model = rate["model"]?.GetValue<string>() ?? "",
+            Input = input,
+            Output = output,
+            Cache = cache,
+            CacheWrite = cacheWrite is { } write ? Money(write) : "—",
+            Schedule = schedule,
+            Source = source.Contains("cloud.google.com", StringComparison.Ordinal) ? "合作方（Vertex AI）" : "官方 API（AI Studio）",
+            VerifiedAt = rate["verifiedAt"]?.GetValue<string>() ?? "",
+        };
+    }
+
+    /// <summary>单价来源说明。checkedAt 是快照日期或在线更新时间。</summary>
+    internal static string BuildStatus(JsonObject pricing, bool promo)
+    {
         string status = pricing["status"]?.GetValue<string>() ?? "snapshot";
         string checkedAt = pricing["checkedAt"]?.GetValue<string>() ?? "";
-        StatusText = status == "live"
-            ? $"单价来自官方价目页，更新于 {checkedAt}（口径：{(promo ? "含限时优惠" : "正式标准价")}）"
-            : $"内置单价快照（{pricing["checkedAt"]?.GetValue<string>() ?? ""}），点「从官方页面更新」可获取最新价格（口径：{(promo ? "含限时优惠" : "正式标准价")}）";
+        string scope = promo ? "含限时优惠" : "正式标准价";
+        return status == "live"
+            ? $"单价来自官方价目页，更新于 {checkedAt}（口径：{scope}）"
+            : $"内置单价快照（{checkedAt}），点「从官方页面更新」可获取最新价格（口径：{scope}）";
     }
 
     [RelayCommand]

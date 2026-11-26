@@ -195,7 +195,7 @@
         </Setter>
     </Style>
 
-    <!-- ===== 左侧边栏导航按钮 ===== -->
+    <!-- ===== 左侧边栏导航按钮（上下内边距 9：7 个导航项在最小窗口高度 680 下也放得下） ===== -->
     <Style x:Key="SidebarNavButton" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource Font.Sans}"/>
         <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
@@ -206,7 +206,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="bd" Background="Transparent" CornerRadius="10" Padding="12,10">
+                    <Border x:Name="bd" Background="Transparent" CornerRadius="10" Padding="12,9">
                         <Grid>
                             <Border x:Name="pill" Width="3" Height="18" CornerRadius="2"
                                     Background="{DynamicResource Brush.Primary}"

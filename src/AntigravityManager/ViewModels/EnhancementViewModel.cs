@@ -80,7 +80,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     public IReadOnlyList<OptionVm> PricingModes { get; } =
         [new("standard", "正式标准价"), new("promo", "含限时优惠价")];
     public IReadOnlyList<OptionVm> HaloWindows { get; } =
-        [new("auto", "自动（取 5 小时与周额度中较低者）"), new("weekly", "周额度"), new("5h", "5 小时额度")];
+        [new("auto", "自动（取较低者）"), new("weekly", "周额度"), new("5h", "5 小时额度")];
     public IReadOnlyList<OptionVm> BeamPalettes { get; } =
         [new("gemini", "Gemini"), new("aurora", "极光"), new("colorful", "缤纷"), new("neon", "霓虹"), new("accent", "主题色"), new("quota", "随额度变化")];
     public IReadOnlyList<OptionVm> ContextLimits { get; } =
@@ -204,6 +204,14 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         ScriptVersion = status.ScriptVersion;
         ClientVersion = status.ClientVersion;
         ShowRestartButton = false;
+        if (AppServices.EnhancementSettings is null || AppServices.EnhancementRpc is null)
+        {
+            // 增强功能没能初始化（多半是数据目录写不进去）：如实说明，不影响账号与进程代理
+            StatusTitle = "增强功能没有初始化成功";
+            StatusDetail = "重启本软件后仍然如此的话，请到「运行日志」里查看原因。账号管理与进程代理不受影响。";
+            StatusKind = "error";
+            return;
+        }
         switch (status.State)
         {
             case EnhancementConnectionState.Connected:
@@ -308,7 +316,8 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         _suppressWrites = true;
         try
         {
-            IsEnabled = settings.Enabled;
+            // 增强功能没能初始化时总开关显示为关闭：设置里的默认值虽然是开启，但这时打开也没有效果
+            IsEnabled = AppServices.EnhancementSettings is not null && settings.Enabled;
             SelectedLanguage = Pick(Languages, settings.Language);
             SelectedPricingMode = Pick(PricingModes, settings.PricingMode);
             SelectedHaloWindow = Pick(HaloWindows, settings.ComposerQuotaHaloWindow);

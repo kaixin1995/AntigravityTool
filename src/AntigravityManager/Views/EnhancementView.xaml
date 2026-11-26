@@ -146,10 +146,11 @@
             </Border>
 
             <Grid Margin="0,0,0,14">
+                <!-- 左右 5:4：右侧下拉框的文字区在最小窗口宽度下约 150px，选项文字放得下（有排版测试把关） -->
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="3*"/>
+                    <ColumnDefinition Width="5*"/>
                     <ColumnDefinition Width="14"/>
-                    <ColumnDefinition Width="2*"/>
+                    <ColumnDefinition Width="4*"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- 功能开关 -->
@@ -207,6 +208,7 @@
                                           ItemsSource="{Binding PricingModes}" SelectedItem="{Binding SelectedPricingMode}" DisplayMemberPath="Label"/>
                                 <TextBlock Grid.Row="2" Grid.Column="0" Text="光环周期" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                 <ComboBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
+                                          ToolTip="光环取哪个额度周期的剩余量；自动 = 取 5 小时与周额度中较低的一项"
                                           ItemsSource="{Binding HaloWindows}" SelectedItem="{Binding SelectedHaloWindow}" DisplayMemberPath="Label"/>
                                 <TextBlock Grid.Row="3" Grid.Column="0" Text="流光配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                 <ComboBox Grid.Row="3" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
