@@ -220,7 +220,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 dotnet build src\AntigravityManager.sln -c Release
 # 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
 
-# 2. 运行全量自动化单元测试（共 256 项 xUnit 用例；其中 AntigravityManager.Tests 会在屏幕外
+# 2. 运行全量自动化单元测试（共 258 项 xUnit 用例；其中 AntigravityManager.Tests 会在屏幕外
 #    真实显示一次主窗口来量排版，所以需要有桌面会话，不能在无桌面的环境里跑）
 dotnet test src\AntigravityManager.sln -c Release --no-build
 
@@ -278,7 +278,7 @@ AntigravityTool/
 │   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、结构化日志）
 │   ├── Core.Enhancement/     # Antigravity 增强层（内嵌界面脚本与其拼接、调试端口注入宿主、本地会话统计引擎、页面调用应答、参考单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests / AntigravityManager.Tests，256 个用例；AntigravityManager.Tests 覆盖主程序的开关写入、宿主启停、页面加载、代理实测与窗口排版，Core.Enhancement.Tests 里的 StandInRehearsalTests 可在不重启客户端的情况下演练注入）
+│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests / Core.Enhancement.Tests / AntigravityManager.Tests，258 个用例；AntigravityManager.Tests 覆盖主程序的开关写入、宿主启停、页面加载、代理实测与窗口排版，Core.Enhancement.Tests 里的 StandInRehearsalTests 可在不重启客户端的情况下演练注入）
 └── README.md
 ```
 

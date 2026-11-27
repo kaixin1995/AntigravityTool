@@ -24,7 +24,7 @@
 `InjectionBundle.Version`（当前见该文件顶部）必须和 `native-client.js`、`native-ui.js` 第 2 行写死的版本号一致，否则页面永远不会报告"健康"，宿主会不停重注入。
 测试 `InjectionBundleTests.Version_matches_literal_written_inside_scripts` 会在不一致时失败。
 
-实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 替身演练通过（2026-11-27，注入、内部绑定与宿主通信正常，登录后的界面效果尚未实机验证）。
+实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 实机验证通过（2026-11-27：注入健康，汉化、Powertools 入口、上下文圆环、速度统计、额度光环、计时与进度、改动摘要都出现，页面依赖的全部调用在真实数据上正常）。
 
 ## Antigravity 升级后怎么重新适配
 
@@ -55,7 +55,9 @@
    ```powershell
    $env:AGY_LIVE_CDP = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveInjectionTests   # 接入并检查健康状态
    $env:AGY_LIVE_E2E = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveEndToEndTests  # 端到端：所有调用在真实数据上的回复形状
+   $env:AGY_LIVE_CONVERSATION = "1";  dotnet test src\tests\Core.Enhancement.Tests --filter LiveInjectionTests   # 用真实分发器观察至少 35 秒：页面里的增强元素、看板缓存过期后的重复调用；截图在 %TEMP%\agy-live-conversation.jpg
    ```
+   最后一项默认探测当前页面；加上 `$env:AGY_LIVE_CONVERSATION_NAVIGATE = "1"` 会先把客户端整页跳转到最近更新的一个会话，这样才能看到输入框旁的圆环、速度、光环等元素。
 9. **上游还没适配时**：需要自己改 `native-bindings.js` 里的特征。它为每个需要的内部对象保存了一段函数源码特征，在页面的 `main.js` 里查找唯一匹配。
    拿新客户端的 `main.js`（页面地址栏同源下的 `/main.js`），对比旧特征找出变化，更新特征串即可；改完记得更新 `InjectionBundle.Version`，并放弃"原样内嵌"的承诺——在提交说明里写清楚改了什么，方便下次再同步。
 
