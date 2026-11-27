@@ -41,12 +41,65 @@
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="口径" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <ComboBox Style="{DynamicResource Select}" Width="150" Margin="0,0,10,0"
+                    <ComboBox Style="{DynamicResource Select}" Width="144" Margin="0,0,8,0"
                               ItemsSource="{Binding PricingModes}" SelectedItem="{Binding SelectedPricingMode}" DisplayMemberPath="Label"/>
-                    <Button Style="{DynamicResource BtnPrimary}" Content="从官方页面更新" MinWidth="128"
+                    <Button Style="{DynamicResource BtnSecondary}" Content="刷新统计" MinWidth="84" Margin="0,0,8,0"
+                            Command="{Binding RefreshSessionsCommand}"/>
+                    <Button Style="{DynamicResource BtnPrimary}" Content="更新单价" MinWidth="88"
+                            ToolTip="从官方价目页拉取最新 API 单价"
                             Command="{Binding RefreshOnlineCommand}"/>
                 </StackPanel>
             </Grid>
+
+            <!-- 本地用量汇总看板（接入本地会话数据库 + 账号时间线） -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="本地用量汇总" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ComboBox Style="{DynamicResource Select}" Width="140" Margin="0,0,8,0"
+                                      ItemsSource="{Binding SummaryRanges}" SelectedItem="{Binding SelectedSummaryRange}" DisplayMemberPath="Label"/>
+                            <ComboBox Style="{DynamicResource Select}" Width="172"
+                                      ItemsSource="{Binding SummaryAccounts}" SelectedItem="{Binding SelectedSummaryAccount}" DisplayMemberPath="Label"/>
+                        </StackPanel>
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Top">
+                            <TextBlock Text="请求次数" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                            <TextBlock Text="{Binding SummaryRequestsText}" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,3,0,2"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" VerticalAlignment="Top">
+                            <TextBlock Text="Token 总量 / 输出" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                            <TextBlock Text="{Binding SummaryTokensText}" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,3,0,2"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="4" VerticalAlignment="Top">
+                            <TextBlock Text="平均缓存命中" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                            <TextBlock Text="{Binding SummaryCacheHitText}" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,3,0,2"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="6" VerticalAlignment="Top">
+                            <TextBlock Text="汇总参考费用" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                            <TextBlock Text="{Binding SummaryCostText}" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Primary}" TextWrapping="Wrap" Margin="0,3,0,2"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
 
             <!-- 单价表。固定列合计 456px，弹性列给"模型与价格安排"：最小窗口宽度（内容区约 710px）下也放得下，有排版测试把关 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
@@ -117,10 +170,13 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="最近会话的参考费用" Style="{DynamicResource TextSection}"/>
+                        <TextBlock Grid.Column="0" Text="最近会话的参考费用" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
                         <TextBlock Grid.Column="1" Text="{Binding TotalCostText}" Style="{DynamicResource TextMuted}" FontSize="12"
-                                   VerticalAlignment="Center" TextAlignment="Right"/>
+                                   VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,10,0"/>
+                        <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Width="148"
+                                  ItemsSource="{Binding SessionLimits}" SelectedItem="{Binding SelectedSessionLimit}" DisplayMemberPath="Label"/>
                     </Grid>
                     <TextBlock Text="按本机保存的会话记录统计，全部在本地计算。参考费用只用于横向比较用量，不代表订阅套餐的实际计费。"
                                Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,14"/>

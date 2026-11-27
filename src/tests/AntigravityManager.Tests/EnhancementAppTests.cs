@@ -61,9 +61,39 @@ public class EnhancementAppTests
         try
         {
             var ring = vm.Features.Single(feature => feature.Key == "contextRing");
-            Assert.Equal(20, vm.Features.Count);
-            Assert.Equal(20, vm.Features.Select(feature => feature.Key).Distinct().Count());
+            Assert.Equal(22, vm.Features.Count);
+            Assert.Equal(22, vm.Features.Select(feature => feature.Key).Distinct().Count());
             Assert.True(ring.IsOn);
+
+            var efficientIo = vm.Features.Single(feature => feature.Key == "efficientIO");
+            Assert.False(efficientIo.IsOn);
+            AppTestHost.RunOnUi(() => efficientIo.IsOn = true);
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().EfficientIO, "并行检索写入设置");
+            AppTestHost.RunOnUi(() => efficientIo.IsOn = false);
+            await AppTestHost.UntilAsync(() => !AppServices.EnhancementSettings.Get().EfficientIO, "并行检索恢复");
+
+            AppTestHost.RunOnUi(() => vm.SelectedSidebarProjectLimit = vm.SidebarProjectLimits.Single(o => o.Value == "10"));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().SidebarProjectLimit == 10, "侧栏会话数写入设置");
+            AppTestHost.RunOnUi(() => vm.SelectedSidebarProjectLimit = vm.SidebarProjectLimits.Single(o => o.Value == "0"));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().SidebarProjectLimit == 0, "侧栏会话数恢复");
+
+            AppTestHost.RunOnUi(() =>
+            {
+                vm.SelectedBubblePreset = vm.BubblePresets.Single(o => o.Value == "custom");
+                vm.BubbleColor = "#11AA88";
+                vm.BubbleStrength = 45;
+            });
+            Assert.True(vm.IsCustomBubblePreset);
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().UserBubblePreset == "custom"
+                && AppServices.EnhancementSettings.Get().UserBubbleColor == "#11AA88"
+                && AppServices.EnhancementSettings.Get().UserBubbleStrength == 45, "自定义气泡颜色与浓度写入");
+            AppTestHost.RunOnUi(() =>
+            {
+                vm.SelectedBubblePreset = vm.BubblePresets.Single(o => o.Value == "accent");
+                vm.BubbleColor = "#2F75C3";
+                vm.BubbleStrength = 20;
+            });
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().UserBubblePreset == "accent", "气泡配色恢复");
 
             AppTestHost.RunOnUi(() => ring.IsOn = false);
             await AppTestHost.UntilAsync(() => !AppServices.EnhancementSettings.Get().ContextRing, "开关写入设置");
@@ -294,14 +324,21 @@ public class EnhancementAppTests
                 pricingPage.Refresh();
                 var enhancementPage = new EnhancementViewModel(() => Task.CompletedTask);
                 enhancementPage.IsEnabled = true;   // 写不进去：开关应回到关闭状态
+                enhancementPage.SelectedLanguage = enhancementPage.Languages.Last();
+                enhancementPage.SelectedContextLimit = enhancementPage.ContextLimits.Last();
+                enhancementPage.SelectedSidebarProjectLimit = enhancementPage.SidebarProjectLimits.Last();
                 return (pricingPage, enhancementPage);
             });
+            await pricing.RefreshOnlineAsync();
+            await enhancement.CheckUpstreamUpdateAsync();
             await AppTestHost.UntilAsync(() => !pricing.IsLoadingSessions, "会话统计结束");
             await AppTestHost.IdleOnUiAsync();
 
             Assert.Empty(pricing.Rates);
             Assert.Contains("没有初始化成功", pricing.StatusText);
             Assert.StartsWith("统计失败", pricing.SessionStatusText);
+            Assert.Contains("没有初始化成功", pricing.SessionStatusText);
+            Assert.Contains("没有初始化成功", enhancement.UpstreamUpdateText);
             Assert.False(enhancement.IsEnabled);
             Assert.Equal(("增强功能没有初始化成功", "error", false), Status(enhancement));
             Assert.Equal("", ProcessKiller.CreateClientStartInfo(DesktopExe).Arguments);
@@ -450,6 +487,32 @@ public class EnhancementAppTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    [Fact]
+    public async Task Disabling_enhancement_from_in_page_settings_stops_the_host()
+    {
+        _ = Host;
+        try
+        {
+            Assert.True(await AppServices.SetEnhancementSettingsAsync([("enabled", JsonValue.Create(true))]));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementHost is not null, "宿主已启动", HostTimeout);
+
+            // 模拟用户在 Antigravity 页面内把总开关关掉
+            using var doc = JsonDocument.Parse("""{"method":"settings.set","settings":{"enabled":false}}""");
+            var reply = await AppServices.EnhancementRpc.HandleAsync(doc.RootElement, CancellationToken.None);
+            Assert.NotNull(reply);
+            Assert.False(reply!["enabled"]!.GetValue<bool>());
+
+            await AppTestHost.UntilAsync(
+                () => AppServices.EnhancementHost is null && AppServices.EnhancementStatus.State == EnhancementConnectionState.Disabled,
+                "页面关闭总开关后宿主自动停止", HostTimeout);
+            Assert.Equal(EnhancementConnectionState.Disabled, AppServices.EnhancementStatus.State);
+        }
+        finally
+        {
+            await AppServices.SetEnhancementSettingsAsync([("enabled", JsonValue.Create(false))]);
+        }
+    }
+
     /// <summary>把「当前会话」卡片填上接近真实上限的数值：长模型名、长阶段说明、位数多的数字，头部同时出现两个按钮。</summary>
     private static void FillCurrentSessionCard(EnhancementViewModel vm)
     {
@@ -467,6 +530,8 @@ public class EnhancementAppTests
         vm.StatusDetail = "Antigravity 2.34.0 · 脚本 v2.16.3 · 脚本与页面双向通信正常";
         vm.StatusKind = "success";
         vm.ShowRestartButton = true;
+        vm.HasScriptOverrides = true;
+        vm.ScriptSourceSummary = "当前：热覆盖脚本 v2.17.0（覆盖 11 个文件，内置 v2.16.3）";
     }
 
     /// <summary>接近真实上限的几行会话：长标题、长模型名、位数多的数值，用来检验各列宽度够不够。</summary>

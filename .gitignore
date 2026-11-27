@@ -21,8 +21,9 @@ logs/
 *.log
 data/
 
-# ===== 本机对照样本（含真实对话内容，只用于差分测试，绝不入库） =====
+# ===== 本地对照样本与 AI 临时计划目录（绝不入库） =====
 .local/
+.zcode/
 
 # ===== 原生二进制资产（体积大且来自 GPL 项目 Releases，不入库；见 assets/bin/README.md） =====
 src/assets/bin/*.bin

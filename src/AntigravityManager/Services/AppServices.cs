@@ -38,6 +38,8 @@ public static class AppServices
     // ---- Antigravity 增强（注入脚本 + 本地会话统计）----
     /// <summary>增强数据目录：settings.json、pricing.json、quota-samples.json、account-timeline.json 等。</summary>
     public static string EnhancementDataDirectory => Path.Combine(AppPaths.DataDirectory, "enhancement");
+    /// <summary>外部热覆盖脚本目录：存在白名单脚本时免重新编译优先加载，清空即回退内置脚本。</summary>
+    public static string EnhancementScriptOverrideDirectory => Path.Combine(EnhancementDataDirectory, "scripts-override");
     public static JsonFileEnhancementSettingsStore EnhancementSettings { get; private set; } = null!;
     public static EnhancementRpcDispatcher EnhancementRpc { get; private set; } = null!;
     /// <summary>注入宿主；增强关闭时为 null。</summary>
@@ -50,6 +52,9 @@ public static class AppServices
     public static event Action<EnhancementSettings>? EnhancementSettingsChanged;
 
     private static readonly SemaphoreSlim EnhancementRestartGate = new(1, 1);
+    private static readonly object EnhancementSettingsSnapshotGate = new();
+    private static EnhancementSettings? _lastEnhancementSettings;
+    private static int _suppressHostSyncFromChangedEvent;
 
     /// <summary>仅供测试：把注入宿主指向固定的调试端口文件路径，免得测试碰到本机真实运行的 Antigravity。</summary>
     internal static string? EnhancementPortFileOverride { get; set; }
@@ -93,16 +98,45 @@ public static class AppServices
         try
         {
             EnhancementSettings = new JsonFileEnhancementSettingsStore(EnhancementDataDirectory);
+            lock (EnhancementSettingsSnapshotGate)
+                _lastEnhancementSettings = EnhancementSettings.Get();
             EnhancementSettings.Changed += () =>
             {
-                try { EnhancementSettingsChanged?.Invoke(EnhancementSettings.Get()); }
+                EnhancementSettings current = EnhancementSettings.Get();
+                EnhancementSettings? previousToSync = null;
+                if (Volatile.Read(ref _suppressHostSyncFromChangedEvent) == 0)
+                {
+                    lock (EnhancementSettingsSnapshotGate)
+                    {
+                        if (_lastEnhancementSettings is null || !_lastEnhancementSettings.SameAs(current))
+                        {
+                            previousToSync = _lastEnhancementSettings;
+                            _lastEnhancementSettings = current;
+                        }
+                    }
+                }
+                if (previousToSync is not null)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await AfterEnhancementSettingsChangedAsync(previousToSync, current).ConfigureAwait(false); }
+                        catch (Exception ex) { AppLog.Warn($"[enhancement] 响应设置变更失败：{ex.Message}"); }
+                    });
+                }
+                try { EnhancementSettingsChanged?.Invoke(current); }
                 catch (Exception ex) { AppLog.Warn($"[enhancement] 通知设置变化失败：{ex.Message}"); }
             };
             EnhancementRpc = new EnhancementRpcDispatcher(new EnhancementRpcOptions
             {
                 Settings = EnhancementSettings,
                 DataDirectory = EnhancementDataDirectory,
-                // 出站请求（价目页、上游发布）沿用本软件的自身代理模式
+                ScriptOverrideDirectory = EnhancementScriptOverrideDirectory,
+                KnownAccountCount = () =>
+                {
+                    try { return AccountStore?.ListAll().Count ?? 0; }
+                    catch { return 0; }
+                },
+                // 出站请求（价目页、上游发布、热更新脚本）沿用本软件的自身代理模式
                 SendHttp = (request, ct) => GoogleApiClientFactory.GetClient(GetSelfProxyOptions())
                     .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct),
             });
@@ -112,6 +146,21 @@ public static class AppServices
         {
             // 增强是附加功能：初始化失败只记录日志，不影响账号与进程代理
             AppLog.Error($"[enhancement] 增强功能初始化失败：{ex.Message}", ex);
+        }
+    }
+
+    /// <summary>本软件切号成功后，同步写入增强模块的账号时间线，保证多账号满额估算与看板按账号统计准确归属。</summary>
+    public static void RecordSwitchedAccountForEnhancement(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email) || EnhancementRpc is null) return;
+        try
+        {
+            int knownCount = AccountStore?.ListAll().Count ?? 0;
+            EnhancementRpc.Quota.RecordAccount(email, null, knownCount);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"[enhancement] 同步切号时间线失败：{ex.Message}");
         }
     }
 
@@ -135,9 +184,10 @@ public static class AppServices
                 }
             }
 
+            string effectiveVersion = InjectionBundle.GetOverrideInfo(EnhancementScriptOverrideDirectory).EffectiveVersion;
             if (!EnhancementSettings.Get().Enabled)
             {
-                SetEnhancementStatus(new EnhancementStatus(EnhancementConnectionState.Disabled, "增强已关闭", 0, "", "", InjectionBundle.Version));
+                SetEnhancementStatus(new EnhancementStatus(EnhancementConnectionState.Disabled, "增强已关闭", 0, "", "", effectiveVersion));
                 return;
             }
 
@@ -146,11 +196,12 @@ public static class AppServices
                 Settings = EnhancementSettings,
                 Rpc = EnhancementRpc,
                 PortFile = EnhancementPortFileOverride ?? Core.Enhancement.EnhancementPaths.DevToolsPortFile(),
+                ScriptOverrideDirectory = EnhancementScriptOverrideDirectory,
             });
             host.StatusChanged += SetEnhancementStatus;
             EnhancementHost = host;
             host.Start();
-            AppLog.Info($"[enhancement] 注入宿主已启动，脚本版本 {InjectionBundle.Version}");
+            AppLog.Info($"[enhancement] 注入宿主已启动，脚本版本 {effectiveVersion}");
         }
         finally
         {
@@ -176,11 +227,22 @@ public static class AppServices
         EnhancementSettings previous = EnhancementSettings.Get();
         var changes = new JsonObject();
         foreach (var (key, value) in patch) changes[key] = value.DeepClone();
-        EnhancementSettings? next = EnhancementSettings.SetPatch(JsonSerializer.SerializeToElement(changes), out string? error);
-        if (next is null)
+        EnhancementSettings? next;
+        Interlocked.Increment(ref _suppressHostSyncFromChangedEvent);
+        try
         {
-            AppLog.Warn($"[enhancement] 设置未保存：{error}");
-            return false;
+            next = EnhancementSettings.SetPatch(JsonSerializer.SerializeToElement(changes), out string? error);
+            if (next is null)
+            {
+                AppLog.Warn($"[enhancement] 设置未保存：{error}");
+                return false;
+            }
+            lock (EnhancementSettingsSnapshotGate)
+                _lastEnhancementSettings = next;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _suppressHostSyncFromChangedEvent);
         }
         await AfterEnhancementSettingsChangedAsync(previous, next).ConfigureAwait(false);
         return true;

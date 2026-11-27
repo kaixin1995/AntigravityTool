@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _toastTimer;
 
     private TrayService? _tray;
+    private Action<string>? _quotaObservedHandler;
+    private Action<Core.Enhancement.EnhancementStatus>? _enhancementTrayHandler;
     private System.Timers.Timer? _autoRefreshTimer;
     private CancellationTokenSource _lifetimeCts = new();
     private DateTimeOffset? _lastAutoRefreshAt;
@@ -66,7 +68,8 @@ public partial class MainWindow : Window
         // Antigravity 里每次刷新额度都会让本机重新估算"满额值多少"，账号页的提示随之更新
         if (AppServices.EnhancementRpc is not null)
         {
-            AppServices.EnhancementRpc.QuotaObserved += _ => Dispatcher.BeginInvoke(accounts.ApplyQuotaEstimates);
+            _quotaObservedHandler = _ => Dispatcher.BeginInvoke(accounts.ApplyQuotaEstimates);
+            AppServices.EnhancementRpc.QuotaObserved += _quotaObservedHandler;
         }
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
@@ -145,10 +148,28 @@ public partial class MainWindow : Window
                     return;
                 }
                 var result = await AppServices.SwitchService.SwitchAllInstalledAsync(acc);
+                if (result.Success)
+                    AppServices.RecordSwitchedAccountForEnhancement(acc.Email);
                 ShowToast(result.Message);
                 await _vm.Dashboard.RefreshAsync();
                 await _vm.Accounts.RefreshAsync();
-            });
+            },
+            reinjectEnhancement: () => Dispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    if (AppServices.EnhancementStatus.State == Core.Enhancement.EnhancementConnectionState.Connected)
+                        await _vm.Enhancement.ReinjectAsync();
+                    else
+                    {
+                        _vm.Navigate("enhancement");
+                        Show();
+                        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                        Activate();
+                    }
+                }
+                catch (Exception ex) { AppLog.Error($"托盘增强操作失败：{ex.Message}", ex); }
+            }));
         _tray.ExitRequested += () =>
         {
             if (Application.Current is App app)
@@ -161,6 +182,13 @@ public partial class MainWindow : Window
             }
         };
         _tray.UpdateProxyState(AppServices.Proxy.State);
+        _tray.UpdateEnhancementState(AppServices.EnhancementStatus);
+        _enhancementTrayHandler = st =>
+        {
+            if (_preparedForExit) return;
+            Dispatcher.BeginInvoke(() => _tray?.UpdateEnhancementState(st));
+        };
+        AppServices.EnhancementStatusChanged += _enhancementTrayHandler;
 
         AppServices.Proxy.StateChanged += OnProxyStateChanged;
         AppServices.AccountStore.Changed += OnAccountsChanged;
@@ -379,6 +407,10 @@ public partial class MainWindow : Window
         try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         if (AppServices.Proxy is not null) AppServices.Proxy.StateChanged -= OnProxyStateChanged;
         if (AppServices.AccountStore is not null) AppServices.AccountStore.Changed -= OnAccountsChanged;
+        if (_quotaObservedHandler is not null && AppServices.EnhancementRpc is not null)
+            AppServices.EnhancementRpc.QuotaObserved -= _quotaObservedHandler;
+        if (_enhancementTrayHandler is not null)
+            AppServices.EnhancementStatusChanged -= _enhancementTrayHandler;
         AppServices.ConfigSaved -= OnConfigSaved;
 
         try { _toastTimer.Stop(); } catch { }

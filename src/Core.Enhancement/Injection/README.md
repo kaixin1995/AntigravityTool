@@ -1,7 +1,29 @@
-# 注入脚本维护说明
+# 注入脚本维护与二次开发说明
 
 这个目录里的脚本是 Antigravity 增强功能的"界面层"：本软件通过调试端口把它们注入 Antigravity 的页面，由它们改造界面（汉化、上下文圆环、速度统计、阶段汇报、额度光环、流光、会话分支、Powertools 页面等）。
-脚本来自开源项目 [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（**MIT**，许可证见同目录 `LICENSE-agy-powertools.txt`），**原样内嵌、不做修改**。
+脚本初始基线来自开源项目 [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（**MIT**，许可证见同目录 `LICENSE-agy-powertools.txt`），现已作为**本软件自有模块独立维护**，可按个人需求自由裁剪、二次开发，也可随时交给 AI 助手完成升级适配。
+
+> **给 AI 助手的专属操作手册**：仓库已内置 [`.agent/skills/maintain-enhancement/SKILL.md`](../../../../.agent/skills/maintain-enhancement/SKILL.md) 与自动化脚本 [`scripts/adapt-antigravity.ps1`](../../../../scripts/adapt-antigravity.ps1)。以后 Antigravity 升级或需要定制功能时，直接让 AI 按该技能执行即可。
+
+## 最快维护与二次开发方式（两条捷径）
+
+### 捷径 A：免重新编译「热覆盖目录」2 秒实时调试
+软件支持从 `%APPDATA%\AntigravityAccountManager\enhancement\scripts-override\` 优先加载同名脚本（支持只放 1 个修改后的文件，其余自动回退内置脚本）：
+1. 修改本目录下的任意脚本（例如 `native-bindings.js` / `native-ui.js` / `native-panels.js` / `native-i18n.js`）；
+2. 运行 `.\scripts\adapt-antigravity.ps1 -HotDeploy`（或直接把文件拖进增强页里的「热覆盖目录」）；
+3. 在软件「Antigravity 增强」页点击右上角 **「重新注入」**，无需重新编译 C#、无需重启 Antigravity，2 秒看到实机效果；改坏了点 **「恢复内置」** 立刻回滚。
+
+### 捷径 B：Antigravity 升级后一行命令自动诊断
+```powershell
+# 1. 不重启客户端：检查版本 + 跑单元测试 + 替身演练
+.\scripts\adapt-antigravity.ps1 -Check -WithStandIn
+
+# 2. 如果报不兼容：自动导出当前客户端 /main.js 并逐条扫描 native-bindings.js 签名定位失效项
+.\scripts\adapt-antigravity.ps1 -Diagnose
+
+# 3. 可选：仅查看上游新版对某个文件改了什么（绝不覆盖你的自定义修改）
+.\scripts\adapt-antigravity.ps1 -DiffUpstream -File native-bindings.js
+```
 
 ## 文件与作用
 

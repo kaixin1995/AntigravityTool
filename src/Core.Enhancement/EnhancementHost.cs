@@ -61,6 +61,9 @@ public sealed class EnhancementHostOptions
     public string DeclarationCacheDirectory { get; init; } =
         Path.Combine(EnhancementPaths.AntigravityDataDirectory(), "plugin_data", "antigravity-account-manager", "native-components");
 
+    /// <summary>可选的外部热覆盖脚本目录（为空或不存在时全部使用内置脚本）。</summary>
+    public string? ScriptOverrideDirectory { get; init; }
+
     /// <summary>注入到页面"关于"区块里的项目信息。</summary>
     public string ProjectJson { get; init; } =
         "{\"name\":\"Antigravity Account Manager\",\"githubUrl\":\"https://github.com/kaixin1995/AntigravityTool\"}";
@@ -114,7 +117,8 @@ public sealed class EnhancementHost : IAsyncDisposable
     public EnhancementHost(EnhancementHostOptions options)
     {
         _options = options;
-        _status = new EnhancementStatus(EnhancementConnectionState.Disabled, "", 0, "", "", InjectionBundle.Version);
+        string scriptVersion = InjectionBundle.GetOverrideInfo(options.ScriptOverrideDirectory).EffectiveVersion;
+        _status = new EnhancementStatus(EnhancementConnectionState.Disabled, "", 0, "", "", scriptVersion);
     }
 
     /// <summary>连接状态变化（每次轮询后也会刷新）。</summary>
@@ -198,13 +202,18 @@ public sealed class EnhancementHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// 强制重新注入所有已接入的窗口：先让页面里的旧实例自行清理，再注入当前设置下的新脚本。
-    /// 用于本软件界面修改了设置，或绑定失败后用户手动重试。
+    /// 强制重新注入所有已接入的窗口：先让页面里的旧实例自行清理，再更新页面级持久化脚本并注入当前设置下的新脚本。
+    /// 用于本软件界面修改了设置、热覆盖脚本更新、或绑定失败后用户手动重试。
     /// </summary>
     public async Task ReinjectAllAsync(CancellationToken ct = default)
     {
         List<ClientSession> sessions;
-        lock (_gate) sessions = _clients.Values.ToList();
+        List<SwarmSession> swarms;
+        lock (_gate)
+        {
+            sessions = _clients.Values.ToList();
+            swarms = _swarms.Values.ToList();
+        }
         foreach (var session in sessions)
         {
             session.FailedBoots = 0;
@@ -212,12 +221,36 @@ public sealed class EnhancementHost : IAsyncDisposable
             try
             {
                 await session.Client.EvaluateAsync("globalThis.__agyPowertools?.dispose()", ct: ct).ConfigureAwait(false);
-                await InjectAsync(session, ct).ConfigureAwait(false);
+                string source = NativeSource(session);
+                if (session.ScriptId.Length > 0)
+                {
+                    try { await session.Client.SendAsync("Page.removeScriptToEvaluateOnNewDocument", new JsonObject { ["identifier"] = session.ScriptId }, ct: ct).ConfigureAwait(false); }
+                    catch (CdpException) { }
+                    session.ScriptId = "";
+                }
+                try
+                {
+                    var installed = await session.Client.SendAsync("Page.addScriptToEvaluateOnNewDocument", new JsonObject { ["source"] = source }, ct: ct).ConfigureAwait(false);
+                    session.ScriptId = Text(installed, "identifier");
+                }
+                catch (CdpException) { }
+                var result = await session.Client.EvaluateAsync(source, ct: ct).ConfigureAwait(false);
+                if (result.ExceptionText is { Length: > 0 } exception) throw new CdpException(exception);
+                session.LastInjectAt = Now;
             }
             catch (CdpException)
             {
                 // 窗口正在跳转或已关闭，下一轮轮询会重新接入
             }
+        }
+        foreach (var swarm in swarms)
+        {
+            try
+            {
+                await swarm.Client.EvaluateAsync("globalThis.__agyLocalization?.dispose()", ct: ct).ConfigureAwait(false);
+                await swarm.Client.EvaluateAsync(SwarmSource(), ct: ct).ConfigureAwait(false);
+            }
+            catch (CdpException) { }
         }
         await CheckNowAsync(ct).ConfigureAwait(false);
     }
@@ -524,7 +557,7 @@ public sealed class EnhancementHost : IAsyncDisposable
     }
 
     private string NativeSource(ClientSession session) =>
-        InjectionBundle.NativeSource(session.Origin, session.DeclaredNames, _options.Settings.Get().ToJson(), _options.ProjectJson);
+        InjectionBundle.NativeSource(session.Origin, session.DeclaredNames, _options.Settings.Get().ToJson(), _options.ProjectJson, _options.ScriptOverrideDirectory);
 
     private async Task<IReadOnlyList<string>> DiscoverAsync(ClientSession session, CancellationToken ct)
     {
@@ -704,7 +737,7 @@ public sealed class EnhancementHost : IAsyncDisposable
     private string SwarmSource()
     {
         var settings = _options.Settings.Get();
-        return InjectionBundle.SwarmI18nSource(settings.Enabled, settings.Language);
+        return InjectionBundle.SwarmI18nSource(settings.Enabled, settings.Language, _options.ScriptOverrideDirectory);
     }
 
     private async Task<PageHealth> EvaluateHealthAsync(ClientSession session, CancellationToken ct)
@@ -834,7 +867,8 @@ public sealed class EnhancementHost : IAsyncDisposable
                 : !anyHealthy && compatibilityError.Length > 0
                     ? EnhancementConnectionState.Incompatible
                     : EnhancementConnectionState.Connected;
-            status = new EnhancementStatus(state, _lastStatusMessage, sessions.Count, clientVersion, compatibilityError, InjectionBundle.Version);
+            string scriptVersion = InjectionBundle.GetOverrideInfo(_options.ScriptOverrideDirectory).EffectiveVersion;
+            status = new EnhancementStatus(state, _lastStatusMessage, sessions.Count, clientVersion, compatibilityError, scriptVersion);
             _status = status;
         }
         StatusChanged?.Invoke(status);

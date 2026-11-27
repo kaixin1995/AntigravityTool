@@ -1,5 +1,6 @@
 using System.Windows;
 using Core.Common.Logging;
+using Core.Enhancement;
 using WinForms = System.Windows.Forms;
 
 namespace AntigravityManager.App.Services;
@@ -17,6 +18,7 @@ public sealed class TrayService : IDisposable
     private readonly Func<string, Task> _quickSwitchById;
     private readonly WinForms.ToolStripMenuItem _accountsMenu;
     private readonly WinForms.ToolStripMenuItem _proxyItem;
+    private readonly WinForms.ToolStripMenuItem _enhancementItem;
     private int _disposed;
     private int _balloonShown;
 
@@ -26,7 +28,8 @@ public sealed class TrayService : IDisposable
         Window mainWindow,
         Action toggleProxy,
         Action refreshAllQuotas,
-        Func<string, Task> quickSwitchById)
+        Func<string, Task> quickSwitchById,
+        Action? reinjectEnhancement = null)
     {
         _mainWindow = mainWindow;
         _quickSwitchById = quickSwitchById;
@@ -52,6 +55,19 @@ public sealed class TrayService : IDisposable
             catch (Exception ex) { AppLog.Error($"托盘切换代理异常：{ex.Message}", ex); }
         };
         _menu.Items.Add(_proxyItem);
+
+        _enhancementItem = new WinForms.ToolStripMenuItem("Antigravity 增强：等待连接（点击重注入）");
+        _enhancementItem.Click += (_, _) =>
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            try
+            {
+                if (reinjectEnhancement is not null) reinjectEnhancement();
+                else ShowMain();
+            }
+            catch (Exception ex) { AppLog.Error($"托盘重注入增强异常：{ex.Message}", ex); }
+        };
+        _menu.Items.Add(_enhancementItem);
 
         var refreshItem = new WinForms.ToolStripMenuItem("立即刷新全部配额");
         refreshItem.Click += (_, _) =>
@@ -142,6 +158,23 @@ public sealed class TrayService : IDisposable
 
     public void UpdateProxyText(bool running)
         => UpdateProxyState(running ? Core.Proxy.Controller.ProxyState.Started : Core.Proxy.Controller.ProxyState.Stopped);
+
+    public void UpdateEnhancementState(EnhancementStatus status)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            _enhancementItem.Text = status.State switch
+            {
+                EnhancementConnectionState.Connected => $"Antigravity 增强：已连接 {status.ConnectedWindows} 窗口（点此重注入）",
+                EnhancementConnectionState.Incompatible => "Antigravity 增强：不兼容（点此查看/重试）",
+                EnhancementConnectionState.WaitingForClient => "Antigravity 增强：等待主窗口",
+                EnhancementConnectionState.MissingDebugPort => "Antigravity 增强：等待带调试端口启动",
+                _ => "Antigravity 增强：已关闭",
+            };
+        }
+        catch (ObjectDisposedException) { }
+    }
 
     private void ShowMain()
     {

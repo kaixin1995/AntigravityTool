@@ -72,7 +72,10 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _sessionProgress = "";
     [ObservableProperty] private string _sessionCost = "";
     [ObservableProperty] private bool _isCheckingUpstream;
+    [ObservableProperty] private bool _isSyncingUpstream;
     [ObservableProperty] private string _upstreamUpdateText = "尚未检查";
+    [ObservableProperty] private bool _hasScriptOverrides;
+    [ObservableProperty] private string _scriptSourceSummary = $"当前：内置脚本 v{InjectionBundle.Version}";
 
     public ObservableCollection<FeatureToggleVm> Features { get; } = [];
     public IReadOnlyList<OptionVm> Languages { get; } =
@@ -85,6 +88,8 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         [new("gemini", "Gemini"), new("aurora", "极光"), new("colorful", "缤纷"), new("neon", "霓虹"), new("accent", "主题色"), new("quota", "随额度变化")];
     public IReadOnlyList<OptionVm> ContextLimits { get; } =
         [new("0", "自动（跟随模型）"), new("256000", "256K"), new("500000", "500K"), new("1000000", "1M")];
+    public IReadOnlyList<OptionVm> SidebarProjectLimits { get; } =
+        [new("0", "默认 (6 条)"), new("1", "1 条"), new("2", "2 条"), new("3", "3 条"), new("4", "4 条"), new("5", "5 条"), new("10", "10 条"), new("-1", "全部展开")];
     public IReadOnlyList<OptionVm> OverviewRanges { get; } =
         [new("weeklyQuota", "本周额度周期"), new("today", "今天"), new("24h", "最近 24 小时"), new("yesterday", "昨天"), new("week", "本周"), new("month", "本月"), new("30d", "最近 30 天"), new("all", "全部")];
     public IReadOnlyList<OptionVm> BubblePresets { get; } =
@@ -95,10 +100,18 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     [ObservableProperty] private OptionVm? _selectedHaloWindow;
     [ObservableProperty] private OptionVm? _selectedBeamPalette;
     [ObservableProperty] private OptionVm? _selectedContextLimit;
+    [ObservableProperty] private OptionVm? _selectedSidebarProjectLimit;
     [ObservableProperty] private OptionVm? _selectedOverviewRange;
-    [ObservableProperty] private OptionVm? _selectedBubblePreset;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCustomBubblePreset))]
+    private OptionVm? _selectedBubblePreset;
     [ObservableProperty] private string _bubbleColor = "#2F75C3";
-    [ObservableProperty] private int _bubbleStrength = 20;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BubbleStrengthText))]
+    private int _bubbleStrength = 20;
+
+    public bool IsCustomBubblePreset => string.Equals(SelectedBubblePreset?.Value, "custom", StringComparison.Ordinal);
+    public string BubbleStrengthText => $"{BubbleStrength}%";
 
     // 下拉框变化 → 写入对应设置（值与存储相同或正在回填时不写）
     partial void OnSelectedLanguageChanged(OptionVm? value) => ApplyString("language", value, static s => s.Language);
@@ -110,11 +123,21 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedContextLimitChanged(OptionVm? value)
     {
-        if (_suppressWrites || value is null) return;
+        if (_suppressWrites || value is null || AppServices.EnhancementSettings is null) return;
         if (int.TryParse(value.Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int limit)
             && limit != AppServices.EnhancementSettings.Get().ContextLimit)
         {
             _ = SetAsync("contextLimit", JsonValue.Create(limit));
+        }
+    }
+
+    partial void OnSelectedSidebarProjectLimitChanged(OptionVm? value)
+    {
+        if (_suppressWrites || value is null || AppServices.EnhancementSettings is null) return;
+        if (int.TryParse(value.Value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out int limit)
+            && limit != AppServices.EnhancementSettings.Get().SidebarProjectLimit)
+        {
+            _ = SetAsync("sidebarProjectLimit", JsonValue.Create(limit));
         }
     }
 
@@ -160,12 +183,15 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         Features.Add(new FeatureToggleVm("sshCommandPaste", "SSH 命令粘贴识别", "识别剪贴板里的 SSH 命令并一键填入"));
         Features.Add(new FeatureToggleVm("fileContextMenu", "文件右键菜单", "文件路径上右键：打开、定位、复制路径、选择应用打开"));
         Features.Add(new FeatureToggleVm("sessionSearch", "会话全文搜索", "在本机所有会话记录里搜索文字与代码"));
+        Features.Add(new FeatureToggleVm("stageUpdates", "阶段汇报提示词", "引导 Agent 在工作中实时汇报当前阶段进度"));
+        Features.Add(new FeatureToggleVm("efficientIO", "并行检索与读取", "引导 Agent 同轮合并搜索与读取文件，减少来回轮次加快响应"));
         foreach (var feature in Features) feature.Toggled += OnFeatureToggled;
 
         AppServices.EnhancementSettingsChanged += OnSettingsChanged;
         AppServices.EnhancementStatusChanged += OnHostStatusChanged;
         ReloadFromSettings();
         RefreshStatus();
+        RefreshScriptOverrideInfo();
 
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => Tick(), Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
         _timer.Start();
@@ -323,6 +349,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
             SelectedHaloWindow = Pick(HaloWindows, settings.ComposerQuotaHaloWindow);
             SelectedBeamPalette = Pick(BeamPalettes, settings.ComposerWorkingBeamPalette);
             SelectedContextLimit = Pick(ContextLimits, settings.ContextLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            SelectedSidebarProjectLimit = Pick(SidebarProjectLimits, settings.SidebarProjectLimit.ToString(System.Globalization.CultureInfo.InvariantCulture));
             SelectedOverviewRange = Pick(OverviewRanges, settings.OverviewRange);
             SelectedBubblePreset = Pick(BubblePresets, settings.UserBubblePreset);
             BubbleColor = settings.UserBubbleColor;
@@ -360,6 +387,8 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         "sshCommandPaste" => settings.SshCommandPaste,
         "fileContextMenu" => settings.FileContextMenu,
         "sessionSearch" => settings.SessionSearch,
+        "stageUpdates" => settings.StageUpdates,
+        "efficientIO" => settings.EfficientIO,
         _ => false,
     };
 
@@ -367,7 +396,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
 
     private void ApplyString(string key, OptionVm? option, Func<EnhancementSettings, string> current)
     {
-        if (_suppressWrites || option is null || option.Value == current(AppServices.EnhancementSettings.Get())) return;
+        if (_suppressWrites || option is null || AppServices.EnhancementSettings is null || option.Value == current(AppServices.EnhancementSettings.Get())) return;
         _ = SetAsync(key, JsonValue.Create(option.Value));
     }
 
@@ -410,28 +439,46 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task ReinjectAsync()
     {
+        RefreshScriptOverrideInfo();
         if (AppServices.EnhancementHost is not { } host)
         {
             _toast?.Invoke("增强已关闭，请先打开总开关");
             return;
         }
         await host.ReinjectAllAsync();
-        _toast?.Invoke("已重新注入脚本");
+        RefreshScriptOverrideInfo();
+        _toast?.Invoke(HasScriptOverrides ? $"已重新注入热覆盖脚本（v{ScriptVersion}）" : "已重新注入内置脚本");
+    }
+
+    public void RefreshScriptOverrideInfo()
+    {
+        var info = InjectionBundle.GetOverrideInfo(AppServices.EnhancementScriptOverrideDirectory);
+        HasScriptOverrides = info.IsActive;
+        ScriptVersion = info.EffectiveVersion;
+        ScriptSourceSummary = info.IsActive
+            ? $"当前：热覆盖脚本 v{info.EffectiveVersion}（覆盖 {info.OverriddenFiles.Count} 个文件，内置 v{info.EmbeddedVersion}）"
+            : $"当前：软件内置脚本 v{info.EmbeddedVersion}（可放文件到热覆盖目录免编译调试）";
     }
 
     [RelayCommand]
     public async Task CheckUpstreamUpdateAsync()
     {
         if (IsCheckingUpstream) return;
+        if (AppServices.EnhancementRpc is null)
+        {
+            UpstreamUpdateText = "增强功能没有初始化成功，无法检查上游更新";
+            return;
+        }
         IsCheckingUpstream = true;
         try
         {
             JsonObject result = await AppServices.EnhancementRpc.CheckUpstreamAsync();
             string status = Text(result, "status");
+            string currentVer = AppServices.EnhancementRpc.EffectiveScriptVersion;
             UpstreamUpdateText = status switch
             {
-                "available" => $"上游已发布 v{Text(result, "version")}（当前内嵌 v{InjectionBundle.Version}），可按「维护说明」同步脚本。\n{Text(result, "releaseUrl")}",
-                "current" => $"内嵌脚本已是上游最新版本（v{InjectionBundle.Version}）",
+                "available" => $"上游参考项目已发布 v{Text(result, "version")}（当前 v{currentVer}），可参考适配变动或用热覆盖试跑。\n{Text(result, "releaseUrl")}",
+                "current" => $"当前脚本（v{currentVer}）与上游最新版本一致",
                 "rate-limited" => "GitHub 接口限流，请稍后再试",
                 "no-release" => "上游仓库暂时没有发布版本",
                 _ => "上游的发布信息无法识别",
@@ -448,10 +495,84 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    public async Task SyncUpstreamScriptsAsync()
+    {
+        if (IsSyncingUpstream) return;
+        if (AppServices.EnhancementRpc is null)
+        {
+            UpstreamUpdateText = "增强功能没有初始化成功，无法拉取热覆盖脚本";
+            return;
+        }
+        if (MessageBox.Show(
+                "将从上游参考仓库拉取最新 11 个脚本到「热覆盖目录」，用于紧急适配或测试新版本。\n\n• 不会修改软件内置脚本，随时可点「恢复内置」回滚\n• 如果您已有本地热覆盖修改，将会被覆盖\n\n继续吗？",
+                "拉取上游脚本到热覆盖目录", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+
+        IsSyncingUpstream = true;
+        UpstreamUpdateText = "正在从 GitHub 拉取并校验上游脚本…";
+        try
+        {
+            var res = await AppServices.EnhancementRpc.SyncUpstreamScriptsAsync();
+            RefreshScriptOverrideInfo();
+            if (AppServices.EnhancementHost is { } host)
+                await host.ReinjectAllAsync();
+            UpstreamUpdateText = $"已拉取上游 {res.Tag}（v{res.Version}，{res.FileCount} 个脚本）到热覆盖目录并自动重新注入。";
+            _toast?.Invoke($"热覆盖脚本已更新至 v{res.Version}");
+        }
+        catch (Exception ex)
+        {
+            UpstreamUpdateText = $"拉取失败：{ex.Message}";
+        }
+        finally
+        {
+            IsSyncingUpstream = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task ClearScriptOverridesAsync()
+    {
+        if (AppServices.EnhancementRpc is null) return;
+        int removed = AppServices.EnhancementRpc.ClearScriptOverrides();
+        RefreshScriptOverrideInfo();
+        if (AppServices.EnhancementHost is { } host)
+            await host.ReinjectAllAsync();
+        UpstreamUpdateText = removed > 0
+            ? $"已清除 {removed} 个热覆盖文件，恢复使用软件内置脚本 v{InjectionBundle.Version}。"
+            : $"当前已在使用内置脚本 v{InjectionBundle.Version}。";
+        _toast?.Invoke("已恢复内置增强脚本");
+    }
+
+    [RelayCommand]
+    public void OpenOverrideDirectory()
+    {
+        try
+        {
+            string dir = AppServices.EnhancementScriptOverrideDirectory;
+            System.IO.Directory.CreateDirectory(dir);
+            string readmePath = System.IO.Path.Combine(dir, "README-热覆盖说明.txt");
+            if (!System.IO.File.Exists(readmePath))
+            {
+                System.IO.File.WriteAllText(readmePath,
+                    "将修改后的增强脚本（如 native-bindings.js / native-ui.js / native-panels.js / native-i18n.js）放到本目录，\r\n" +
+                    "然后在软件「Antigravity 增强」页点击右上角「重新注入」即可免重新编译立刻生效。\r\n" +
+                    "清空本目录或在软件里点击「恢复内置」即可立即回退到内置脚本。\r\n",
+                    new System.Text.UTF8Encoding(false));
+            }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _toast?.Invoke($"打开热覆盖目录失败：{ex.Message}");
+        }
+    }
+
+    [RelayCommand]
     public void OpenDataDirectory()
     {
         try
         {
+            System.IO.Directory.CreateDirectory(AppServices.EnhancementDataDirectory);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppServices.EnhancementDataDirectory) { UseShellExecute = true });
         }
         catch (Exception ex)

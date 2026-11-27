@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Windows;
 using AntigravityManager.App.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -5,6 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
 using Core.Common.Discovery;
+using Core.Enhancement;
 using Core.Proxy.Controller;
 
 namespace AntigravityManager.App.ViewModels;
@@ -13,6 +15,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly Action<ProxyState>? _proxyStateHandler;
     private readonly Action<string>? _proxyHealthHandler;
+    private readonly Action<EnhancementStatus>? _enhancementStatusHandler;
     private int _disposed;
 
     public DashboardViewModel Dashboard { get; }
@@ -48,8 +51,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private string _proxyHealthTooltip = "进程代理未启动";
 
+    // 侧边栏「Antigravity 增强」实时状态指示灯（绿=已连接 / 黄=等待调试端口 / 红=不兼容或初始化失败）
+    [ObservableProperty] private bool _isEnhancementConnected;
+    [ObservableProperty] private bool _isEnhancementWarning;
+    [ObservableProperty] private bool _isEnhancementError;
+    [ObservableProperty] private string _enhancementSidebarTooltip = "Antigravity 增强未启动";
+
     [ObservableProperty]
     private int _accountCount;
+
+    public string AppVersionText { get; } = BuildAppVersionText();
+
+    private static string BuildAppVersionText()
+    {
+        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        if (ver is null) return "v1.1.0  ·  Windows x64";
+        string text = ver.Revision > 0
+            ? $"v{ver.Major}.{ver.Minor}.{ver.Build}.{ver.Revision}"
+            : $"v{ver.Major}.{ver.Minor}.{ver.Build}";
+        return $"{text}  ·  Windows x64";
+    }
 
     // 侧边栏常驻「当前激活账号」胶囊（任何页面一眼确认当前登录的是哪个账号）
     [ObservableProperty] private bool _hasActiveAccount;
@@ -124,10 +145,38 @@ public partial class MainViewModel : ObservableObject, IDisposable
             AppServices.Proxy.HealthMessageChanged += _proxyHealthHandler;
         }
 
+        // 侧边栏增强状态指示灯：不兼容或未带调试端口启动时一眼可见
+        ApplyEnhancementStatus(AppServices.EnhancementStatus);
+        _enhancementStatusHandler = st => Application.Current?.Dispatcher.BeginInvoke(() => ApplyEnhancementStatus(st));
+        AppServices.EnhancementStatusChanged += _enhancementStatusHandler;
+
         Accounts.PropertyChanged += (_, ev) =>
         {
             if (ev.PropertyName == nameof(AccountsViewModel.TotalCount))
                 AccountCount = Accounts.TotalCount;
+        };
+    }
+
+    private void ApplyEnhancementStatus(EnhancementStatus status)
+    {
+        if (AppServices.EnhancementSettings is null || AppServices.EnhancementRpc is null)
+        {
+            IsEnhancementConnected = false;
+            IsEnhancementWarning = false;
+            IsEnhancementError = true;
+            EnhancementSidebarTooltip = "Antigravity 增强初始化失败，请查看运行日志";
+            return;
+        }
+        IsEnhancementConnected = status.State == EnhancementConnectionState.Connected;
+        IsEnhancementWarning = status.State is EnhancementConnectionState.MissingDebugPort or EnhancementConnectionState.WaitingForClient;
+        IsEnhancementError = status.State == EnhancementConnectionState.Incompatible;
+        EnhancementSidebarTooltip = status.State switch
+        {
+            EnhancementConnectionState.Connected => $"Antigravity 增强已连接 {status.ConnectedWindows} 个窗口（脚本 v{status.ScriptVersion}）",
+            EnhancementConnectionState.Incompatible => $"Antigravity 增强与当前客户端不兼容：{status.CompatibilityError}",
+            EnhancementConnectionState.WaitingForClient => "调试接口已就绪，等待 Antigravity 主窗口",
+            EnhancementConnectionState.MissingDebugPort => "增强已开启，等待从本软件启动 Antigravity",
+            _ => "Antigravity 增强已关闭",
         };
     }
 
@@ -232,6 +281,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Enhancement.Dispose();
+        if (_enhancementStatusHandler is not null)
+            AppServices.EnhancementStatusChanged -= _enhancementStatusHandler;
         if (AppServices.Proxy is not null)
         {
             if (_proxyStateHandler is not null) AppServices.Proxy.StateChanged -= _proxyStateHandler;

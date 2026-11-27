@@ -69,11 +69,23 @@ public partial class PricingViewModel : ObservableObject
 {
     public ObservableCollection<PricingRateVm> Rates { get; } = [];
     public ObservableCollection<SessionUsageVm> Sessions { get; } = [];
+    public ObservableCollection<OptionVm> SummaryAccounts { get; } = [new("", "全部账号")];
 
     public IReadOnlyList<OptionVm> PricingModes { get; } =
         [new("standard", "正式标准价"), new("promo", "含限时优惠价")];
+    public IReadOnlyList<OptionVm> SummaryRanges { get; } =
+        [new("all", "全部时间"), new("today", "今天"), new("7d", "近 7 天"), new("30d", "近 30 天")];
+    public IReadOnlyList<OptionVm> SessionLimits { get; } =
+        [new("12", "最近 12 条"), new("30", "最近 30 条")];
 
     [ObservableProperty] private OptionVm? _selectedPricingMode;
+    [ObservableProperty] private OptionVm? _selectedSummaryRange;
+    [ObservableProperty] private OptionVm? _selectedSummaryAccount;
+    [ObservableProperty] private OptionVm? _selectedSessionLimit;
+    [ObservableProperty] private string _summaryRequestsText = "0 次";
+    [ObservableProperty] private string _summaryTokensText = "0";
+    [ObservableProperty] private string _summaryCacheHitText = "—";
+    [ObservableProperty] private string _summaryCostText = "$0.0000";
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private string _sessionStatusText = "";
     [ObservableProperty] private string _totalCostText = "";
@@ -82,10 +94,37 @@ public partial class PricingViewModel : ObservableObject
     private bool _suppressWrites;
     private int _sessionLoad;
 
+    public PricingViewModel()
+    {
+        _suppressWrites = true;
+        SelectedSummaryRange = SummaryRanges[0];
+        SelectedSummaryAccount = SummaryAccounts[0];
+        SelectedSessionLimit = SessionLimits[0];
+        _suppressWrites = false;
+    }
+
     partial void OnSelectedPricingModeChanged(OptionVm? value)
     {
         if (_suppressWrites || value is null || value.Value == CurrentPricingMode()) return;
         _ = ApplyPricingModeAsync(value.Value);
+    }
+
+    partial void OnSelectedSummaryRangeChanged(OptionVm? value)
+    {
+        if (_suppressWrites || value is null) return;
+        _ = LoadSummaryAsync();
+    }
+
+    partial void OnSelectedSummaryAccountChanged(OptionVm? value)
+    {
+        if (_suppressWrites || value is null) return;
+        _ = LoadSummaryAsync();
+    }
+
+    partial void OnSelectedSessionLimitChanged(OptionVm? value)
+    {
+        if (_suppressWrites || value is null) return;
+        _ = LoadSessionsAsync();
     }
 
     private async Task ApplyPricingModeAsync(string mode)
@@ -96,6 +135,7 @@ public partial class PricingViewModel : ObservableObject
             return;
         }
         ReloadRates();
+        _ = LoadSummaryAsync();
         _ = LoadSessionsAsync();
     }
 
@@ -103,7 +143,14 @@ public partial class PricingViewModel : ObservableObject
     {
         ReloadFromSettings();
         ReloadRates();
+        _ = LoadSummaryAsync();
         _ = LoadSessionsAsync();
+    }
+
+    [RelayCommand]
+    public async Task RefreshSessionsAsync()
+    {
+        await Task.WhenAll(LoadSummaryAsync(force: true), LoadSessionsAsync());
     }
 
     public void ReloadFromSettings()
@@ -194,11 +241,17 @@ public partial class PricingViewModel : ObservableObject
     public async Task RefreshOnlineAsync()
     {
         if (IsRefreshingPrices) return;
+        if (AppServices.EnhancementRpc is null)
+        {
+            StatusText = "增强功能没有初始化成功，暂时无法从官方页面更新单价。";
+            return;
+        }
         IsRefreshingPrices = true;
         try
         {
             await AppServices.EnhancementRpc.RefreshPricingAsync();
             ReloadRates();
+            _ = LoadSummaryAsync();
             _ = LoadSessionsAsync();
         }
         catch (Exception ex)
@@ -211,14 +264,67 @@ public partial class PricingViewModel : ObservableObject
         }
     }
 
+    private async Task LoadSummaryAsync(bool force = false)
+    {
+        if (AppServices.EnhancementRpc is null)
+        {
+            SummaryRequestsText = "—";
+            SummaryTokensText = "—";
+            SummaryCacheHitText = "—";
+            SummaryCostText = "—";
+            return;
+        }
+        try
+        {
+            string range = SelectedSummaryRange?.Value ?? "all";
+            string? account = SelectedSummaryAccount?.Value;
+            UsageSummaryResult summary = await AppServices.EnhancementRpc.GetUsageSummaryAsync(range, account, force);
+            SummaryRequestsText = summary.ErrorCount > 0
+                ? $"{summary.TotalRequests} 次（错 {summary.ErrorCount}）"
+                : $"{summary.TotalRequests} 次";
+            SummaryTokensText = $"{EnhancementFormat.Compact(summary.TotalTokens)} / 出 {EnhancementFormat.Compact(summary.OutputTokens)}";
+            SummaryCacheHitText = summary.CacheHitPercent is { } hit ? $"{hit:0.0}%" : "—";
+            SummaryCostText = summary.PricedRequests > 0 ? $"≈ ${summary.TotalCostUsd:0.0000}" : "—";
+
+            // 同步可用账号筛选列表（保持当前选中项）
+            var desired = new List<OptionVm> { new("", "全部账号") };
+            foreach (var email in summary.AccountEmails) desired.Add(new(email, email));
+            if (!desired.Select(d => d.Value).SequenceEqual(SummaryAccounts.Select(a => a.Value)))
+            {
+                string currentKey = SelectedSummaryAccount?.Value ?? "";
+                _suppressWrites = true;
+                try
+                {
+                    SummaryAccounts.Clear();
+                    foreach (var opt in desired) SummaryAccounts.Add(opt);
+                    SelectedSummaryAccount = SummaryAccounts.FirstOrDefault(a => a.Value == currentKey) ?? SummaryAccounts[0];
+                }
+                finally { _suppressWrites = false; }
+            }
+        }
+        catch
+        {
+            // 汇总卡片静默回退，不干扰下方列表
+        }
+    }
+
     private async Task LoadSessionsAsync()
     {
         int load = ++_sessionLoad;
+        if (AppServices.EnhancementRpc is null)
+        {
+            Sessions.Clear();
+            TotalCostText = "";
+            SessionStatusText = "统计失败：增强功能没有初始化成功";
+            IsLoadingSessions = false;
+            return;
+        }
         IsLoadingSessions = true;
         SessionStatusText = "正在统计最近会话…";
         try
         {
-            List<SessionUsageRow> rows = await AppServices.EnhancementRpc.GetRecentSessionUsageAsync(12);
+            int limit = int.TryParse(SelectedSessionLimit?.Value, out var parsedLimit) ? parsedLimit : 12;
+            List<SessionUsageRow> rows = await AppServices.EnhancementRpc.GetRecentSessionUsageAsync(limit);
             if (load != _sessionLoad) return;
             Sessions.Clear();
             foreach (var row in rows.OrderByDescending(row => row.UpdatedAt)) Sessions.Add(new SessionUsageVm(row));

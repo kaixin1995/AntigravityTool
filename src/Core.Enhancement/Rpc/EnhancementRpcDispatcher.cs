@@ -21,11 +21,25 @@ public sealed class EnhancementRpcOptions
     /// <summary>本软件里已保存的账号数（决定账号使用时间线第一条记录从何时算起）。</summary>
     public Func<int> KnownAccountCount { get; init; } = () => 0;
 
+    /// <summary>可选的外部热覆盖脚本目录（为空时不启用外部覆盖）。</summary>
+    public string? ScriptOverrideDirectory { get; init; }
+
     /// <summary>出站 HTTP（按本软件的自身代理模式发出）；不提供时使用系统默认。</summary>
     public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SendHttp { get; init; }
 
     public Func<double>? Now { get; init; }
 }
+
+/// <summary>按时间范围与账号汇总的本地用量与参考费用（供「参考费用」页顶部的看板汇总卡展示）。</summary>
+public sealed record UsageSummaryResult(
+    int TotalRequests,
+    int PricedRequests,
+    int ErrorCount,
+    double TotalTokens,
+    double OutputTokens,
+    double? CacheHitPercent,
+    double TotalCostUsd,
+    IReadOnlyList<string> AccountEmails);
 
 /// <summary>一个会话的用量与参考费用（"参考费用"页的一行）。</summary>
 public sealed record SessionUsageRow(
@@ -57,6 +71,7 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
     private readonly PricingStore _pricing;
     private readonly QuotaTracker _quota;
     private readonly UpdateChecker _updates;
+    private readonly UpstreamScriptSyncer _syncer;
     private readonly LocalFiles _files = new();
 
     /// <summary>用户在 Antigravity 的设置页里改了增强设置（已经写入存储）。</summary>
@@ -66,12 +81,14 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
     {
         _options = options;
         double Now() => options.Now?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var send = options.SendHttp ?? DefaultSend;
         _database = new ConversationDatabaseReader();
         _sessions = new SessionParser(_database, Now);
         _dashboard = new UsageDashboard(_database, Now);
-        _pricing = new PricingStore(options.DataDirectory, options.SendHttp ?? DefaultSend);
+        _pricing = new PricingStore(options.DataDirectory, send);
         _quota = new QuotaTracker(options.DataDirectory, Now);
-        _updates = new UpdateChecker(options.DataDirectory, options.SendHttp ?? DefaultSend, Now);
+        _updates = new UpdateChecker(options.DataDirectory, send, Now);
+        _syncer = new UpstreamScriptSyncer(send);
     }
 
     /// <summary>额度容量估算（供本软件界面读取）。</summary>
@@ -125,8 +142,91 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
     public static JsonObject? EffectiveRate(JsonObject? rate, string pricingMode, string? date = null) =>
         Pricing.ActiveRate(rate, pricingMode == "standard" ? "standard" : "promo", date);
 
+    /// <summary>当前生效的脚本版本（有外部热覆盖时取覆盖脚本的版本，否则为内置版本）。</summary>
+    public string EffectiveScriptVersion => InjectionBundle.GetOverrideInfo(_options.ScriptOverrideDirectory).EffectiveVersion;
+
+    /// <summary>查询外部热覆盖脚本目录的状态。</summary>
+    public ScriptOverrideInfo GetScriptOverrideInfo() => InjectionBundle.GetOverrideInfo(_options.ScriptOverrideDirectory);
+
+    /// <summary>从上游 GitHub Release 一键拉取最新脚本写入热覆盖目录（免重新编译生效）。</summary>
+    public Task<ScriptSyncResult> SyncUpstreamScriptsAsync(string? tag = null, CancellationToken ct = default) =>
+        _syncer.SyncAsync(_options.ScriptOverrideDirectory ?? Path.Combine(_options.DataDirectory, "scripts-override"), tag, ct);
+
+    /// <summary>清空外部热覆盖脚本，回退到软件内置脚本。</summary>
+    public int ClearScriptOverrides() =>
+        UpstreamScriptSyncer.ClearOverrides(_options.ScriptOverrideDirectory ?? Path.Combine(_options.DataDirectory, "scripts-override"));
+
+    /// <summary>按时间范围与账号邮箱汇总本机全部会话的用量与参考费用（供「参考费用」页看板展示）。</summary>
+    public Task<UsageSummaryResult> GetUsageSummaryAsync(string range = "all", string? accountEmail = null, bool force = false, CancellationToken ct = default) => Task.Run(() =>
+    {
+        ct.ThrowIfCancellationRequested();
+        JsonObject data = _dashboard.Build(_options.AntigravityDataDirectory, force);
+        JsonArray? rates = _pricing.Get()["rates"] as JsonArray;
+        string pricingMode = _options.Settings.Get().PricingMode;
+        string normalizedAccount = (accountEmail ?? "").Trim().ToLowerInvariant();
+
+        double nowMs = Now;
+        double cutoffMs = range switch
+        {
+            "today" => new DateTimeOffset(DateTimeOffset.FromUnixTimeMilliseconds((long)nowMs).ToLocalTime().Date).ToUnixTimeMilliseconds(),
+            "7d" => nowMs - 7.0 * 24 * 60 * 60 * 1000,
+            "30d" => nowMs - 30.0 * 24 * 60 * 60 * 1000,
+            _ => double.NegativeInfinity,
+        };
+
+        int totalRequests = 0;
+        int pricedRequests = 0;
+        int errorCount = 0;
+        double totalTokens = 0;
+        double outputTokens = 0;
+        double inputTokens = 0;
+        double cacheReadTokens = 0;
+        double totalCostUsd = 0;
+
+        foreach (var req in data["requests"]!.AsArray().OfType<JsonObject>())
+        {
+            double ts = Js.Finite(req["timestampMs"]) ?? 0;
+            if (cutoffMs > 0 && ts < cutoffMs) continue;
+            if (normalizedAccount.Length > 0)
+            {
+                string email = _quota.EmailAt(ts);
+                if (!string.Equals(email, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
+            }
+
+            totalRequests++;
+            double inp = Js.Number(req["inputTokens"]);
+            double cr = Js.Number(req["cacheReadTokens"]);
+            double outp = Js.Number(req["outputTokens"]);
+            inputTokens += inp;
+            cacheReadTokens += cr;
+            outputTokens += outp;
+            totalTokens += inp + cr + outp;
+            if (Js.Truthy(req["error"])) errorCount++;
+
+            if (Pricing.EstimateCost(req, rates, pricingMode) is { } cost)
+            {
+                pricedRequests++;
+                totalCostUsd += cost;
+            }
+        }
+
+        double? cacheHit = inputTokens + cacheReadTokens > 0
+            ? cacheReadTokens / (inputTokens + cacheReadTokens) * 100.0
+            : null;
+
+        return new UsageSummaryResult(
+            TotalRequests: totalRequests,
+            PricedRequests: pricedRequests,
+            ErrorCount: errorCount,
+            TotalTokens: totalTokens,
+            OutputTokens: outputTokens,
+            CacheHitPercent: cacheHit,
+            TotalCostUsd: totalCostUsd,
+            AccountEmails: _quota.Accounts());
+    }, ct);
+
     /// <summary>手动检查上游是否发布了新版本（供本软件的增强页使用）；网络失败时抛异常。</summary>
-    public Task<JsonObject> CheckUpstreamAsync(CancellationToken ct = default) => _updates.CheckAsync(InjectionBundle.Version, ct);
+    public Task<JsonObject> CheckUpstreamAsync(CancellationToken ct = default) => _updates.CheckAsync(EffectiveScriptVersion, ct);
 
     /// <summary>从官方价目页更新单价表（供本软件的"参考费用"页使用）；页面取不到或格式变了时抛异常。</summary>
     public Task<JsonObject> RefreshPricingAsync(CancellationToken ct = default) => _pricing.RefreshAsync(ct);
@@ -147,9 +247,9 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             case "settings.set": return ApplySettingsPatch(request);
             case "dashboard": return Dashboard(request);
             case "sessions.search": return Search(request);
-            case "update.check": return _updates.RecordResult(await _updates.CheckAsync(InjectionBundle.Version, ct).ConfigureAwait(false), InjectionBundle.Version, Text(request, "clientVersion"));
-            case "update.autoCheck": return await _updates.AutoCheckAsync(InjectionBundle.Version, Text(request, "clientVersion"), Flag(request, "force"), _options.Settings.Get().AutoCheckUpdates, ct).ConfigureAwait(false);
-            case "update.dismiss": return _updates.Dismiss(Text(request, "version"), InjectionBundle.Version);
+            case "update.check": return _updates.RecordResult(await _updates.CheckAsync(EffectiveScriptVersion, ct).ConfigureAwait(false), EffectiveScriptVersion, Text(request, "clientVersion"));
+            case "update.autoCheck": return await _updates.AutoCheckAsync(EffectiveScriptVersion, Text(request, "clientVersion"), Flag(request, "force"), _options.Settings.Get().AutoCheckUpdates, ct).ConfigureAwait(false);
+            case "update.dismiss": return _updates.Dismiss(Text(request, "version"), EffectiveScriptVersion);
             case "update.install": throw new InvalidOperationException("增强脚本内嵌在本软件里，请更新 Antigravity Account Manager，无法在 Antigravity 内自动安装");
             case "update.status": return new JsonObject { ["status"] = "idle" };
             case "pricing.refresh": return await _pricing.RefreshAsync(ct).ConfigureAwait(false);

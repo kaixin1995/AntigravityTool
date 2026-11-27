@@ -206,6 +206,8 @@ public partial class AccountRowVm : ObservableObject
     public string Gemini5hEstimate { get; private set; } = "";
     public string ClaudeWeeklyEstimate { get; private set; } = "";
     public string Claude5hEstimate { get; private set; } = "";
+    public string QuotaEstimateBadgeText { get; private set; } = "";
+    public bool HasAnyQuotaEstimate => QuotaEstimateBadgeText.Length > 0;
 
     private static string WithEstimate(string tooltip, string estimate) =>
         estimate.Length == 0 ? tooltip : $"{tooltip}\n{estimate}";
@@ -213,13 +215,30 @@ public partial class AccountRowVm : ObservableObject
     /// <summary>用增强功能记录的最新估算刷新四个额度桶的提示；传 null 表示没有估算（清空）。</summary>
     public void UpdateQuotaEstimates(System.Text.Json.Nodes.JsonArray? estimates)
     {
-        GeminiWeeklyEstimate = EstimateText(FindEstimate(estimates, isClaude: false, weekly: true));
-        Gemini5hEstimate = EstimateText(FindEstimate(estimates, isClaude: false, weekly: false));
-        ClaudeWeeklyEstimate = EstimateText(FindEstimate(estimates, isClaude: true, weekly: true));
-        Claude5hEstimate = EstimateText(FindEstimate(estimates, isClaude: true, weekly: false));
+        var gWk = FindEstimate(estimates, isClaude: false, weekly: true);
+        var g5h = FindEstimate(estimates, isClaude: false, weekly: false);
+        var cWk = FindEstimate(estimates, isClaude: true, weekly: true);
+        var c5h = FindEstimate(estimates, isClaude: true, weekly: false);
+        GeminiWeeklyEstimate = EstimateText(gWk);
+        Gemini5hEstimate = EstimateText(g5h);
+        ClaudeWeeklyEstimate = EstimateText(cWk);
+        Claude5hEstimate = EstimateText(c5h);
+
+        var summaryParts = new List<string>(2);
+        if (ShortEstimate(gWk ?? g5h, gWk is not null ? "G周" : "G5H") is { } gShort) summaryParts.Add(gShort);
+        if (ShortEstimate(cWk ?? c5h, cWk is not null ? "C周" : "C5H") is { } cShort) summaryParts.Add(cShort);
+        QuotaEstimateBadgeText = summaryParts.Count > 0 ? $"满额估算：{string.Join(" · ", summaryParts)}" : "";
+
         foreach (string name in new[] { nameof(GeminiWeeklyTip), nameof(Gemini5hTip), nameof(ClaudeWeeklyTip), nameof(Claude5hTip),
-                     nameof(GeminiWeeklyEstimate), nameof(Gemini5hEstimate), nameof(ClaudeWeeklyEstimate), nameof(Claude5hEstimate) })
+                     nameof(GeminiWeeklyEstimate), nameof(Gemini5hEstimate), nameof(ClaudeWeeklyEstimate), nameof(Claude5hEstimate),
+                     nameof(QuotaEstimateBadgeText), nameof(HasAnyQuotaEstimate) })
             OnPropertyChanged(name);
+    }
+
+    private static string? ShortEstimate(System.Text.Json.Nodes.JsonObject? estimate, string tag)
+    {
+        double? dollars = Number(estimate?["estimateUsd"]);
+        return dollars is { } usd && usd > 0 ? $"{tag} ≈${usd:0.##}" : null;
     }
 
     private static System.Text.Json.Nodes.JsonObject? FindEstimate(System.Text.Json.Nodes.JsonArray? estimates, bool isClaude, bool weekly)
@@ -703,6 +722,8 @@ public partial class AccountsViewModel : ObservableObject
         try
         {
             var result = await AppServices.SwitchService.SwitchAllInstalledAsync(row.Model);
+            if (result.Success)
+                AppServices.RecordSwitchedAccountForEnhancement(row.Model.Email);
             Toast?.Invoke(result.Message);
             await RefreshAsync();
             if (result.Success)

@@ -198,6 +198,9 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="界面语言" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
@@ -216,34 +219,83 @@
                                 <TextBlock Grid.Row="4" Grid.Column="0" Text="上下文上限" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                 <ComboBox Grid.Row="4" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
                                           ItemsSource="{Binding ContextLimits}" SelectedItem="{Binding SelectedContextLimit}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="5" Grid.Column="0" Text="概览范围" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                                <TextBlock Grid.Row="5" Grid.Column="0" Text="侧栏会话数" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                 <ComboBox Grid.Row="5" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
+                                          ToolTip="控制 Antigravity 侧栏每个项目默认展示的会话数量"
+                                          ItemsSource="{Binding SidebarProjectLimits}" SelectedItem="{Binding SelectedSidebarProjectLimit}" DisplayMemberPath="Label"/>
+                                <TextBlock Grid.Row="6" Grid.Column="0" Text="概览范围" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                                <ComboBox Grid.Row="6" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
                                           ItemsSource="{Binding OverviewRanges}" SelectedItem="{Binding SelectedOverviewRange}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="6" Grid.Column="0" Text="气泡配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                <ComboBox Grid.Row="6" Grid.Column="1" Style="{DynamicResource Select}"
+                                <TextBlock Grid.Row="7" Grid.Column="0" Text="气泡配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="7" Grid.Column="1" Style="{DynamicResource Select}"
                                           ItemsSource="{Binding BubblePresets}" SelectedItem="{Binding SelectedBubblePreset}" DisplayMemberPath="Label"/>
+
+                                <!-- 选中自定义气泡配色时展开颜色与浓度微调 -->
+                                <TextBlock Grid.Row="8" Grid.Column="0" Text="自定义颜色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,10,0,0"
+                                           Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}"/>
+                                <Grid Grid.Row="8" Grid.Column="1" Margin="0,10,0,0"
+                                      Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="26"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" Style="{DynamicResource Input}" Padding="10,6"
+                                             Text="{Binding BubbleColor, UpdateSourceTrigger=PropertyChanged}"
+                                             ToolTip="十六进制颜色，如 #2F75C3"/>
+                                    <Border Grid.Column="2" Height="26" CornerRadius="6"
+                                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                            Background="{Binding BubbleColor}"/>
+                                </Grid>
+
+                                <TextBlock Grid.Row="9" Grid.Column="0" Text="着色浓度" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,10,0,0"
+                                           Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}"/>
+                                <Grid Grid.Row="9" Grid.Column="1" Margin="0,10,0,0"
+                                      Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="42"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Slider Grid.Column="0" Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                                            VerticalAlignment="Center" Value="{Binding BubbleStrength, Mode=TwoWay}"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding BubbleStrengthText}" FontSize="12"
+                                               Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}"
+                                               Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center" TextAlignment="Right"/>
+                                </Grid>
                             </Grid>
                         </StackPanel>
                     </Border>
 
-                    <!-- 维护 -->
+                    <!-- 维护与热覆盖调试 -->
                     <Border Style="{DynamicResource Card}">
                         <StackPanel>
-                            <TextBlock Text="维护" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                            <TextBlock Text="增强脚本内嵌在本软件里。Antigravity 升级后如果提示不兼容，按「维护说明」重新同步脚本即可。"
-                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
-                            <TextBlock Style="{DynamicResource TextMuted}" FontSize="12" Margin="0,0,0,10">
-                                <Run Text="脚本版本 v"/><Run Text="{Binding ScriptVersion, Mode=OneWay}"/>
-                                <Run Text="  ·  客户端 "/><Run Text="{Binding ClientVersion, Mode=OneWay}"/>
+                            <TextBlock Text="维护与自定义调试" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                            <TextBlock Text="支持免重新编译热覆盖：把自行修改或适配后的脚本放入热覆盖目录，点「重新注入」即可秒级生效，改坏可一键恢复内置。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <TextBlock Text="{Binding ScriptSourceSummary}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                       TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <TextBlock Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12">
+                                <Run Text="脚本 v"/><Run Text="{Binding ScriptVersion, Mode=OneWay}"/>
+                                <Run Text=" · 客户端 "/><Run Text="{Binding ClientVersion, Mode=OneWay}"/>
                             </TextBlock>
-                            <StackPanel Orientation="Horizontal">
-                                <Button Style="{DynamicResource BtnSecondary}" Content="检查上游更新" MinWidth="112" Margin="0,0,10,0"
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource BtnSecondary}" Content="热覆盖目录" MinWidth="92" Margin="0,0,8,8"
+                                        ToolTip="打开 scripts-override 目录，放入修改后的脚本后点右上角「重新注入」免编译调试"
+                                        Command="{Binding OpenOverrideDirectoryCommand}"/>
+                                <Button Style="{DynamicResource BtnSecondary}" Content="检查上游动态" MinWidth="104" Margin="0,0,8,8"
                                         Command="{Binding CheckUpstreamUpdateCommand}"/>
-                                <Button Style="{DynamicResource BtnGhost}" Content="打开数据目录" MinWidth="100"
+                                <Button Style="{DynamicResource BtnGhost}" Content="拉取上游热更新" MinWidth="108" Margin="0,0,8,8"
+                                        ToolTip="从上游仓库拉取最新脚本到热覆盖目录用于紧急适配或测试（不改动内置脚本）"
+                                        Command="{Binding SyncUpstreamScriptsCommand}"/>
+                                <Button Style="{DynamicResource BtnGhost}" Content="恢复内置" MinWidth="82" Margin="0,0,8,8"
+                                        Visibility="{Binding HasScriptOverrides, Converter={StaticResource BoolToVis}}"
+                                        Command="{Binding ClearScriptOverridesCommand}"/>
+                                <Button Style="{DynamicResource BtnGhost}" Content="数据目录" MinWidth="82" Margin="0,0,0,8"
                                         Command="{Binding OpenDataDirectoryCommand}"/>
-                            </StackPanel>
+                            </WrapPanel>
                             <TextBlock Text="{Binding UpstreamUpdateText}" Style="{DynamicResource TextMuted}" FontSize="12"
-                                       TextWrapping="Wrap" Margin="0,10,0,0"/>
+                                       TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

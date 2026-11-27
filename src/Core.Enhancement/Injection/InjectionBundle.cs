@@ -5,10 +5,26 @@ using System.Text.RegularExpressions;
 
 namespace Core.Enhancement.Injection;
 
+/// <summary>外部热覆盖脚本目录的当前状态（空目录表示完全使用内置脚本）。</summary>
+public sealed record ScriptOverrideInfo(
+    bool IsActive,
+    string EffectiveVersion,
+    string EmbeddedVersion,
+    IReadOnlyList<string> OverriddenFiles,
+    string DirectoryPath);
+
+/// <summary>一次解析后的生效脚本集合（内置脚本 + 可选外部热覆盖）。</summary>
+public sealed record ResolvedScriptBundle(
+    string EffectiveVersion,
+    bool HasOverrides,
+    IReadOnlyList<string> OverriddenFiles,
+    IReadOnlyDictionary<string, string> Sources);
+
 /// <summary>
 /// 内嵌注入脚本：上游 agy-powertools 的 lib/ 脚本原样内嵌（见同目录 README.md）。
 /// 这里只按上游 native-host.mjs 的 nativeSource() / swarmI18nSource() 规则拼接，并把换行统一成 LF；
 /// 不改动任何脚本内容，升级时整文件覆盖即可。
+/// 同时支持可选的外部热覆盖目录（scripts-override），便于客户端升级后免重新编译快速适配。
 /// </summary>
 public static class InjectionBundle
 {
@@ -52,18 +68,74 @@ public static class InjectionBundle
     /// <summary>取某个内嵌脚本（已统一为 LF；四个内联模块已去掉 export）。</summary>
     public static string GetSource(string fileName) => Sources.Value[fileName];
 
+    /// <summary>查询外部热覆盖目录状态；未配置或目录内无受支持的脚本文件时返回内置版本信息。</summary>
+    public static ScriptOverrideInfo GetOverrideInfo(string? overrideDirectory)
+    {
+        var resolved = ResolveBundle(overrideDirectory);
+        return new ScriptOverrideInfo(
+            IsActive: resolved.HasOverrides,
+            EffectiveVersion: resolved.EffectiveVersion,
+            EmbeddedVersion: Version,
+            OverriddenFiles: resolved.OverriddenFiles,
+            DirectoryPath: overrideDirectory ?? "");
+    }
+
+    /// <summary>解析当前生效的脚本集：优先读取外部热覆盖目录中存在的白名单脚本，其余回退到内嵌资源。</summary>
+    public static ResolvedScriptBundle ResolveBundle(string? overrideDirectory)
+    {
+        var embedded = Sources.Value;
+        if (string.IsNullOrWhiteSpace(overrideDirectory) || !Directory.Exists(overrideDirectory))
+            return new ResolvedScriptBundle(Version, false, Array.Empty<string>(), embedded);
+
+        Dictionary<string, string>? merged = null;
+        List<string>? overridden = null;
+        foreach (var name in FileNames)
+        {
+            string candidate = Path.Combine(overrideDirectory, name);
+            if (!File.Exists(candidate)) continue;
+            string raw;
+            try
+            {
+                var info = new FileInfo(candidate);
+                if (info.Length is <= 0 or > 4 * 1024 * 1024) continue;
+                raw = File.ReadAllText(candidate, Encoding.UTF8);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            merged ??= new Dictionary<string, string>(embedded, StringComparer.Ordinal);
+            overridden ??= new List<string>();
+            merged[name] = NormalizeScript(name, raw);
+            overridden.Add(name);
+        }
+
+        if (merged is null || overridden is null || overridden.Count == 0)
+            return new ResolvedScriptBundle(Version, false, Array.Empty<string>(), embedded);
+
+        string effectiveVersion = ReadVersionLiteralFromSource(merged["native-client.js"])
+            ?? ReadVersionLiteralFromSource(merged["native-ui.js"])
+            ?? Version;
+        return new ResolvedScriptBundle(effectiveVersion, true, overridden, merged);
+    }
+
     /// <summary>
     /// 注入到主窗口的脚本。参数含义与上游 nativeSource(origin, declaredNames) 一致，
     /// 只是把"读设置、读项目信息"换成由调用方传入已序列化的 JSON。
     /// </summary>
-    public static string NativeSource(string origin, IReadOnlyList<string>? declaredNames, string settingsJson, string projectJson)
+    public static string NativeSource(string origin, IReadOnlyList<string>? declaredNames, string settingsJson, string projectJson) =>
+        NativeSource(origin, declaredNames, settingsJson, projectJson, overrideDirectory: null);
+
+    /// <summary>带可选外部热覆盖目录的注入脚本拼接；overrideDirectory 为空或无覆盖文件时与内嵌版本逐字节一致。</summary>
+    public static string NativeSource(string origin, IReadOnlyList<string>? declaredNames, string settingsJson, string projectJson, string? overrideDirectory)
     {
-        var sources = Sources.Value;
+        var bundle = ResolveBundle(overrideDirectory);
+        var sources = bundle.Sources;
         string namesJson = JsonSerializer.Serialize(declaredNames ?? Array.Empty<string>(), Json);
 
         var sb = new StringBuilder(1_100_000);
         sb.Append("if(location.origin===").Append(Quote(origin))
-          .Append(" && window===window.top && (globalThis.__agyPowertools?.version!==").Append(Quote(Version))
+          .Append(" && window===window.top && (globalThis.__agyPowertools?.version!==").Append(Quote(bundle.EffectiveVersion))
           .Append("||globalThis.__agyPowertools?.status?.healthy===false) && !globalThis.__agyNativeBootPending){\n")
           .Append("globalThis.__agyInitialSettings=").Append(settingsJson).Append(";\n")
           .Append(" globalThis.__agyProject=").Append(projectJson).Append(";\n")
@@ -91,9 +163,13 @@ public static class InjectionBundle
     }
 
     /// <summary>注入到 Swarm 看板 iframe 的脚本（只做繁体化），对应上游 swarmI18nSource(settings)。</summary>
-    public static string SwarmI18nSource(bool enabled, string language)
+    public static string SwarmI18nSource(bool enabled, string language) =>
+        SwarmI18nSource(enabled, language, overrideDirectory: null);
+
+    /// <summary>带可选外部热覆盖目录的 Swarm 看板注入脚本。</summary>
+    public static string SwarmI18nSource(bool enabled, string language, string? overrideDirectory)
     {
-        var sources = Sources.Value;
+        var sources = ResolveBundle(overrideDirectory).Sources;
         string initialJson = "{\"enabled\":" + (enabled ? "true" : "false") + ",\"language\":" + Quote(language) + "}";
         string applyJson = Quote(enabled ? language : "en");
         return "if(/^plugin:\\/\\/swarm--swarm_board-/i.test(location.href)){\n"
@@ -104,13 +180,23 @@ public static class InjectionBundle
     }
 
     /// <summary>内嵌脚本里写死的 version 字面量（用于测试提醒同步 <see cref="Version"/>）。</summary>
-    internal static string? ReadVersionLiteral(string fileName)
+    internal static string? ReadVersionLiteral(string fileName) =>
+        ReadVersionLiteralFromSource(GetSource(fileName));
+
+    internal static string? ReadVersionLiteralFromSource(string source)
     {
-        var match = Regex.Match(GetSource(fileName), @"^[ \t]*const version ?= ?'([0-9]+(?:\.[0-9]+)+)'", RegexOptions.Multiline);
+        var match = Regex.Match(source, @"^[ \t]*const version ?= ?'([0-9]+(?:\.[0-9]+)+)'", RegexOptions.Multiline);
         return match.Success ? match.Groups[1].Value : null;
     }
 
     internal static string Quote(string value) => JsonSerializer.Serialize(value, Json);
+
+    private static string NormalizeScript(string name, string raw)
+    {
+        string source = raw.Replace("\r\n", "\n");
+        if (ExportStrippedFiles.Contains(name)) source = source.Replace("export function", "function");
+        return source;
+    }
 
     private static IReadOnlyDictionary<string, string> LoadAll()
     {
@@ -121,9 +207,7 @@ public static class InjectionBundle
             using var stream = assembly.GetManifestResourceStream(ResourcePrefix + name)
                 ?? throw new InvalidOperationException($"缺少内嵌脚本 {name}");
             using var reader = new StreamReader(stream, Encoding.UTF8);
-            string source = reader.ReadToEnd().Replace("\r\n", "\n");
-            if (ExportStrippedFiles.Contains(name)) source = source.Replace("export function", "function");
-            result[name] = source;
+            result[name] = NormalizeScript(name, reader.ReadToEnd());
         }
         return result;
     }
