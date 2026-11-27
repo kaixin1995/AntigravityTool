@@ -133,10 +133,12 @@ public partial class PricingViewModel : ObservableObject
     [ObservableProperty] private string _summaryCostSubText = "单次均价 —";
     [ObservableProperty] private bool _hasModelBreakdowns;
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsOverviewTab))]
     [NotifyPropertyChangedFor(nameof(IsSessionsTab))]
     [NotifyPropertyChangedFor(nameof(IsRequestsTab))]
     [NotifyPropertyChangedFor(nameof(IsErrorsTab))]
-    private string _detailTab = "sessions"; // sessions | requests | errors
+    [NotifyPropertyChangedFor(nameof(IsRatesTab))]
+    private string _activeTab = "overview"; // overview | sessions | requests | errors | rates
     [ObservableProperty] private string _requestsTabLabel = "请求事件 (0)";
     [ObservableProperty] private string _errorsTabLabel = "错误事件 (0)";
     [ObservableProperty] private bool _hasRecentRequests;
@@ -149,14 +151,16 @@ public partial class PricingViewModel : ObservableObject
     private bool _suppressWrites;
     private int _sessionLoad;
 
-    public bool IsSessionsTab => DetailTab == "sessions";
-    public bool IsRequestsTab => DetailTab == "requests";
-    public bool IsErrorsTab => DetailTab == "errors";
+    public bool IsOverviewTab => ActiveTab == "overview";
+    public bool IsSessionsTab => ActiveTab == "sessions";
+    public bool IsRequestsTab => ActiveTab == "requests";
+    public bool IsErrorsTab => ActiveTab == "errors";
+    public bool IsRatesTab => ActiveTab == "rates";
 
     [RelayCommand]
-    public void SetDetailTab(string tab)
+    public void SetActiveTab(string tab)
     {
-        DetailTab = tab is "requests" or "errors" ? tab : "sessions";
+        ActiveTab = tab is "overview" or "sessions" or "requests" or "errors" or "rates" ? tab : "overview";
     }
 
     public PricingViewModel()

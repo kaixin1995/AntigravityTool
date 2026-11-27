@@ -205,11 +205,11 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 维护与热覆盖调试 -->
+                    <!-- 本地维护与热覆盖调试（完全独立维护，不再依赖上游更新） -->
                     <Border Style="{DynamicResource Card}">
                         <StackPanel>
-                            <TextBlock Text="维护与自定义调试" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                            <TextBlock Text="支持免重新编译热覆盖：把自行修改或适配后的脚本放入热覆盖目录，点「重新注入」即可秒级生效，改坏可一键恢复内置。"
+                            <TextBlock Text="本地维护与热覆盖调试" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                            <TextBlock Text="本增强模块已独立自研维护，支持免重新编译热覆盖：由 AI 或手动修改脚本放入热覆盖目录后，点右上角「重新注入」即可秒级生效。"
                                        Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
                             <TextBlock Text="{Binding ScriptSourceSummary}" Style="{DynamicResource TextMuted}" FontSize="12"
                                        TextWrapping="Wrap" Margin="0,0,0,6"/>
@@ -221,19 +221,12 @@
                                 <Button Style="{DynamicResource BtnSecondary}" Content="热覆盖目录" MinWidth="92" Margin="0,0,8,8"
                                         ToolTip="打开 scripts-override 目录，放入修改后的脚本后点右上角「重新注入」免编译调试"
                                         Command="{Binding OpenOverrideDirectoryCommand}"/>
-                                <Button Style="{DynamicResource BtnSecondary}" Content="检查上游动态" MinWidth="104" Margin="0,0,8,8"
-                                        Command="{Binding CheckUpstreamUpdateCommand}"/>
-                                <Button Style="{DynamicResource BtnGhost}" Content="拉取上游热更新" MinWidth="108" Margin="0,0,8,8"
-                                        ToolTip="从上游仓库拉取最新脚本到热覆盖目录用于紧急适配或测试（不改动内置脚本）"
-                                        Command="{Binding SyncUpstreamScriptsCommand}"/>
                                 <Button Style="{DynamicResource BtnGhost}" Content="恢复内置" MinWidth="82" Margin="0,0,8,8"
                                         Visibility="{Binding HasScriptOverrides, Converter={StaticResource BoolToVis}}"
                                         Command="{Binding ClearScriptOverridesCommand}"/>
                                 <Button Style="{DynamicResource BtnGhost}" Content="数据目录" MinWidth="82" Margin="0,0,0,8"
                                         Command="{Binding OpenDataDirectoryCommand}"/>
                             </WrapPanel>
-                            <TextBlock Text="{Binding UpstreamUpdateText}" Style="{DynamicResource TextMuted}" FontSize="12"
-                                       TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

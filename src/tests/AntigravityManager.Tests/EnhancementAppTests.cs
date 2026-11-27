@@ -438,11 +438,26 @@ public class EnhancementAppTests
                         foreach (string page in new[] { "enhancement", "pricing" })
                         {
                             main.Navigate(page);
-                            if (page == "pricing") AddSampleSessions(main.Pricing);
-                            window.UpdateLayout();
-                            var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                            Assert.Equal(page == "enhancement" ? typeof(EnhancementView) : typeof(PricingView), view.GetType());
-                            CheckPage(view, size, page, problems);
+                            if (page == "pricing")
+                            {
+                                AddSampleSessions(main.Pricing);
+                                foreach (string tab in new[] { "overview", "sessions", "requests", "errors", "rates" })
+                                {
+                                    main.Pricing.SetActiveTab(tab);
+                                    window.UpdateLayout();
+                                    var pricingView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                    Assert.Equal(typeof(PricingView), pricingView.GetType());
+                                    CheckPage(pricingView, size, $"pricing/{tab}", problems);
+                                }
+                                main.Pricing.SetActiveTab("overview");
+                            }
+                            else
+                            {
+                                window.UpdateLayout();
+                                var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                Assert.Equal(typeof(EnhancementView), view.GetType());
+                                CheckPage(view, size, page, problems);
+                            }
                             // 被选中的导航项是半粗体、字更宽：换一页就把侧栏再量一遍，让最长的那一项也在选中态下被检查到
                             CheckSidebar(window, size + "/" + page, problems);
                         }
@@ -552,7 +567,7 @@ public class EnhancementAppTests
         var buttons = navigation.Children.OfType<RadioButton>().ToList();
 
         Assert.Equal(
-            ["仪表盘", "账号管理", "进程代理", "Antigravity 增强", "参考费用", "运行日志", "系统设置"],
+            ["仪表盘", "账号管理", "进程代理", "Antigravity 增强", "用量与费用", "运行日志", "系统设置"],
             buttons.Select(NavigationText));
 
         // 导航列表没有滚动条：放不下的话最后几项会被裁掉。

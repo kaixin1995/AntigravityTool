@@ -112,26 +112,25 @@
       .agy-beam-fallback-svg[data-active=true]{opacity:1}
       @keyframes agy-beam-dash{from{stroke-dashoffset:0}to{stroke-dashoffset:-100}}
       .agy-beam-fallback-arc{animation:agy-beam-dash 2.8s linear infinite}
-      @keyframes agy-running-row-pulse{0%,100%{box-shadow:inset 3.5px 0 0 #10b981,0 0 0 1px rgba(16,185,129,.34)}50%{box-shadow:inset 3.5px 0 0 #34d399,0 0 0 1px rgba(16,185,129,.62),0 0 12px rgba(16,185,129,.18)}}
-      @keyframes agy-running-dot-ping{0%{box-shadow:0 0 0 0 rgba(16,185,129,.75)}70%{box-shadow:0 0 0 5px rgba(16,185,129,0)}100%{box-shadow:0 0 0 0 rgba(16,185,129,0)}}
-      [data-agy-running-conv="1"]{position:relative;border-radius:8px;background:linear-gradient(90deg,rgba(16,185,129,.22) 0%,rgba(16,185,129,.08) 100%)!important;box-shadow:inset 3.5px 0 0 #10b981,0 0 0 1px rgba(16,185,129,.34);animation:agy-running-row-pulse 2s ease-in-out infinite;transition:background 180ms ease,box-shadow 180ms ease}
-      [data-agy-running-conv="1"]:hover{background:linear-gradient(90deg,rgba(16,185,129,.28) 0%,rgba(16,185,129,.12) 100%)!important}
-      .dark [data-agy-running-conv="1"]{background:linear-gradient(90deg,rgba(16,185,129,.28) 0%,rgba(16,185,129,.10) 100%)!important}
-      .dark [data-agy-running-conv="1"]:hover{background:linear-gradient(90deg,rgba(16,185,129,.35) 0%,rgba(16,185,129,.15) 100%)!important}
-      [data-agy-running-conv="1"] a[href^="/c/"]{background:transparent!important;color:#047857!important;font-weight:600}
+      @keyframes agy-running-row-pulse{0%,100%{box-shadow:0 0 0 1px rgba(16,185,129,.42),0 1px 4px rgba(16,185,129,.10)}50%{box-shadow:0 0 0 1.5px rgba(16,185,129,.78),0 0 12px rgba(16,185,129,.22)}}
+      [data-agy-running-conv="1"]{border-radius:10px!important;background:rgba(16,185,129,.10)!important;box-shadow:0 0 0 1px rgba(16,185,129,.42),0 1px 4px rgba(16,185,129,.10);animation:agy-running-row-pulse 2.2s ease-in-out infinite;transition:background 180ms ease,box-shadow 180ms ease}
+      [data-agy-running-conv="1"]:hover{background:rgba(16,185,129,.16)!important}
+      .dark [data-agy-running-conv="1"]{background:rgba(16,185,129,.15)!important;box-shadow:0 0 0 1px rgba(52,211,153,.46),0 1px 6px rgba(16,185,129,.16)}
+      .dark [data-agy-running-conv="1"]:hover{background:rgba(16,185,129,.22)!important}
+      [data-agy-running-conv="1"] a[href^="/c/"]{background:transparent!important;border-color:transparent!important;color:#047857!important;font-weight:600}
       .dark [data-agy-running-conv="1"] a[href^="/c/"]{color:#34d399!important}
-      [data-agy-running-conv="1"] a[href^="/c/"]::before{content:"";display:inline-block;width:7px;height:7px;border-radius:999px;background:#10b981;margin-right:6px;flex-shrink:0;animation:agy-running-dot-ping 1.6s ease-out infinite}
+      [data-agy-running-conv="1"] svg{color:#10b981!important}
+      .dark [data-agy-running-conv="1"] svg{color:#34d399!important}
       a[href^="/c/"][data-agy-running-conv="1"]{color:#047857!important;font-weight:600}
       .dark a[href^="/c/"][data-agy-running-conv="1"]{color:#34d399!important}
-      a[href^="/c/"][data-agy-running-conv="1"]::before{content:"";display:inline-block;width:7px;height:7px;border-radius:999px;background:#10b981;margin-right:6px;flex-shrink:0;animation:agy-running-dot-ping 1.6s ease-out infinite}
-      @media(prefers-reduced-motion:reduce){.agy-beam-fallback-arc,[data-agy-running-conv="1"],[data-agy-running-conv="1"] a[href^="/c/"]::before,a[href^="/c/"][data-agy-running-conv="1"]::before{animation:none}}
+      @media(prefers-reduced-motion:reduce){.agy-beam-fallback-arc,[data-agy-running-conv="1"]{animation:none}}
       [data-agy-powertools-root="ring"],[data-agy-powertools-root="progress"],[data-agy-powertools-root="overview-quota"]{animation:agy-soft-in 140ms ease-out both}
     .agy-composer-quota{display:inline-flex;align-items:center;gap:8px;margin-left:4px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.12)) 65%,transparent);border:1px solid color-mix(in srgb,var(--border,rgba(128,128,128,.2)) 80%,transparent);font-size:11px;line-height:1.2;color:var(--muted-foreground,inherit);user-select:none;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:border-color 140ms ease,background-color 140ms ease}
     .agy-composer-quota:hover{border-color:color-mix(in srgb,var(--foreground,currentColor) 26%,transparent);background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.18)) 95%,transparent)}
-    .agy-cq-item{display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}
+    .agy-cq-item{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
     .agy-cq-label{font-size:10.5px;font-weight:600;color:var(--muted-foreground,inherit)}
-    .agy-cq-track{width:34px;height:4px;border-radius:999px;background:color-mix(in srgb,var(--muted-foreground,#94a3b8) 24%,transparent);overflow:hidden;flex-shrink:0}
-    .agy-cq-fill{height:100%;border-radius:999px;transition:width 240ms ease}
+    .agy-cq-track{display:inline-flex;align-items:stretch;width:40px;height:5px;border-radius:999px;background:color-mix(in srgb,var(--muted-foreground,#94a3b8) 26%,transparent);overflow:hidden;flex-shrink:0}
+    .agy-cq-fill{display:block;height:100%;border-radius:999px;transition:width 240ms ease}
     .agy-cq-pct{font-size:10.5px;font-weight:700}
     .agy-cq-sep{width:1px;height:10px;background:color-mix(in srgb,var(--border,rgba(128,128,128,.35)) 90%,transparent);flex-shrink:0}
       .agy-composer-footer:has([data-agy-powertools-root="ring"],[data-agy-powertools-root="subagent-composer"]) > :first-child{overflow:hidden}
@@ -2302,26 +2301,22 @@
         float r = min(u_radius, min(hs.x, hs.y));
         vec2 p = pos - (vec2(u_pad) + hs);
         float sd = sdRoundedBox(p, hs, r);
-        if (sd > u_pad) { gl_FragColor = vec4(0.0); return; }
+        // 严格只渲染边框与极窄外光晕，距边框向内超过 2.4px 直接透明，绝不染色输入框内部
+        if (sd > u_pad || sd < -2.4) { gl_FragColor = vec4(0.0); return; }
+        float distOut = max(0.0, sd);
         float distIn = max(0.0, -sd);
-        float outsideMask = 1.0 - smoothstep(0.0, 4.4, max(0.0, sd));
-        float insideMask = smoothstep(2.4, -0.4, sd);
         vec4 acc = vec4(0.0);
         float aParam = perimeterParam(p, hs, r);
         float tt = u_arc >= 0.99 ? fract(aParam - u_phase) : (fract(aParam - u_phase) - (1.0 - u_arc)) / u_arc;
         if (tt >= 0.0) {
-          float profile = u_arc >= 0.99 ? (0.76 + 0.24 * pow(sin(PI * clamp(tt, 0.0, 1.0)), 2.0)) : pow(sin(PI * clamp(tt, 0.0, 1.0)), 1.2);
-          float crispBoost = mix(1.12, 1.0, u_dark);
-          float crisp = crispBoost * (1.0 - smoothstep(0.45, 2.05, abs(sd))) * smoothstep(2.1, -0.2, sd);
-          float haloWt = mix(0.46, 0.62, u_dark);
-          float halo = haloWt * exp(-distIn / max(u_glow * 0.14, 0.7)) * outsideMask;
+          float profile = u_arc >= 0.99 ? (0.72 + 0.28 * pow(sin(PI * clamp(tt, 0.0, 1.0)), 2.0)) : pow(sin(PI * clamp(tt, 0.0, 1.0)), 1.2);
+          float crispBoost = mix(1.18, 1.08, u_dark);
+          float crisp = crispBoost * (1.0 - smoothstep(0.55, 1.95, abs(sd)));
+          float outerGlow = mix(0.42, 0.62, u_dark) * exp(-distOut / 2.2) * smoothstep(2.0, 0.0, distIn);
           vec4 c4 = samplePalette(tt);
-          float w = (crisp + halo) * profile * clamp(c4.a, 0.0, 1.0);
+          float w = (crisp + outerGlow) * profile * clamp(c4.a, 0.0, 1.0);
           acc += vec4(c4.rgb * w, w);
         }
-        vec4 blobs = orbitGlowBlobs(p, distIn, hs, r, max(u_glow, 0.001) * 0.72);
-        float blobGain = mix(0.32, 0.54, u_dark) * max(insideMask, 0.24 * outsideMask);
-        acc += blobGain * blobs;
         float total = acc.a;
         if (total <= 0.0001) { gl_FragColor = vec4(0.0); return; }
         vec3 rgb = acc.rgb / total;

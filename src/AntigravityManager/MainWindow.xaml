@@ -296,9 +296,9 @@
                             <StackPanel Orientation="Horizontal">
                                 <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                      StrokeThickness="1.7" StrokeLineJoin="Round"
-                                      Data="M12,3 V21 M16.5,7.5 C16.5,5.6 14.5,5 12,5 C9.5,5 8,6 8,8 C8,10 9.5,10.7 12,11 C15,11.4 16.5,12.3 16.5,14.5 C16.5,16.8 14.5,17.6 12,17.6 C9.5,17.6 7.5,17 7.5,15.5"/>
-                                <TextBlock Text="参考费用" VerticalAlignment="Center"/>
+                                      StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M4,20 H20 M7,16 V11 M12,16 V6 M17,16 V9"/>
+                                <TextBlock Text="用量与费用" VerticalAlignment="Center"/>
                             </StackPanel>
                         </RadioButton>
 
