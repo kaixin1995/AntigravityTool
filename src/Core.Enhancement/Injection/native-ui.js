@@ -23,7 +23,9 @@
     const roots = new Map(), pending = new Map(), changedLabels = new Map(), haloKeys = new WeakMap(), modelFlexAnchors = new WeakMap(), responseDoneCache = new WeakMap();
     let sequence = 0, state = null, lastId = '', busy = false, disposed = false, lastDocStyleKey = '';
     let notify = null;
-    const defaults = { enabled: true, sshCommandPaste: true, compact: true, userBubbleTint: false, userBubblePreset: 'accent', userBubbleColor: '#2F75C3', userBubbleStrength: 20, contextRing: true, speedStats: true, timing: true, toolDetails: true, responseBranch: true, messageEdit: true, fileContextMenu: true, sessionSearch: true, progress: true, overviewQuota: false, titlebarQuickPanel: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', subagentTelemetry: true, keepTurnOutline:true, keepOverviewOpen:true, taskbarBadge:true, macAutoRelaunch:true, autoCheckUpdates:true, autoInstallUpdates:false, multiAccount:false, accountSwitcher:true, accountViewMode:'list', accountQuotaWindow:'5h', autoSwitchAccount:false, proxyEnabled:false, proxyUrl:'', proxyBypass:'localhost,127.0.0.1,::1', proxyForceHttp1:false, stageUpdates:true, efficientIO:false, language: 'zh-CN', overviewRange: 'weeklyQuota', pricingMode: 'standard', contextLimit: 0, sidebarProjectLimit: 0 };
+    const defaults = { enabled: true, sshCommandPaste: false, compact: false, userBubbleTint: false, userBubblePreset: 'accent', userBubbleColor: '#2F75C3', userBubbleStrength: 20, contextRing: true, speedStats: true, timing: false, toolDetails: false, responseBranch: false, messageEdit: false, fileContextMenu: false, sessionSearch: false, progress: false, overviewQuota: true, titlebarQuickPanel: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerWorkingBeam: true, composerWorkingBeamPalette: 'gemini', subagentTelemetry: false, keepTurnOutline: false, keepOverviewOpen: false, taskbarBadge: false, macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, multiAccount: false, accountSwitcher: false, accountViewMode: 'list', accountQuotaWindow: '5h', autoSwitchAccount: false, proxyEnabled: false, proxyUrl: '', proxyBypass: 'localhost,127.0.0.1,::1', proxyForceHttp1: false, stageUpdates: false, efficientIO: false, language: 'zh-CN', overviewRange: 'weeklyQuota', pricingMode: 'standard', contextLimit: 0, sidebarProjectLimit: 0 };
+    const slimOverrides = { sshCommandPaste: false, compact: false, userBubbleTint: false, timing: false, toolDetails: false, responseBranch: false, messageEdit: false, fileContextMenu: false, sessionSearch: false, progress: false, titlebarQuickPanel: false, composerQuotaHalo: false, subagentTelemetry: false, keepTurnOutline: false, keepOverviewOpen: false, taskbarBadge: false, macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, multiAccount: false, accountSwitcher: false, autoSwitchAccount: false, proxyEnabled: false, stageUpdates: false, efficientIO: false, contextLimit: 0, sidebarProjectLimit: 0 };
+    const normalizeRuntimeOptions = raw => ({ ...defaults, ...(raw && typeof raw === 'object' ? raw : {}), ...slimOverrides });
     const userBubblePresets = { accent: 'var(--primary)', slate: '#52647A', ocean: '#2F6FB8', sage: '#3D7A64', sand: '#9A6B3C', plum: '#6F5A8E' };
     const bubbleFgFor = (tint, strength) => {
       if (strength < 60) return '';
@@ -33,7 +35,7 @@
       const lum = 0.299 * parseInt(m[1], 16) + 0.587 * parseInt(m[2], 16) + 0.114 * parseInt(m[3], 16);
       return lum < 150 ? '#ffffff' : '#111827';
     };
-    let options = { ...defaults,...globalThis.__agyInitialSettings }, settingsLoaded = false;
+    let options = normalizeRuntimeOptions(globalThis.__agyInitialSettings), settingsLoaded = false;
     const t = text => globalThis.__agyI18n?.t(text, options.language) || text;
     const toTw = value => options.language === 'zh-TW' && typeof globalThis.__agyToZhTw === 'function' ? globalThis.__agyToZhTw(value) : value;
     const uiText = (zh, en) => options.language === 'en' ? en : toTw(zh);
@@ -318,7 +320,7 @@
         const wasMulti = Boolean(options.multiAccount);
         const proxyPatch = patch && typeof patch === 'object' && ('proxyEnabled' in patch || 'proxyUrl' in patch || 'proxyBypass' in patch || 'proxyForceHttp1' in patch);
         const pricingPatch = patch && typeof patch === 'object' && ('pricingMode' in patch);
-        options = {...defaults,...await request('settings.set', { settings: patch })};
+        options = normalizeRuntimeOptions(await request('settings.set', { settings: patch }));
         applyOptions(); settingsError=''; mount();
         if (!wasMulti && options.multiAccount) {
           void loadAccounts().catch(() => {});
@@ -3760,7 +3762,7 @@
       busy = true;
       const id = currentId();
       try {
-        if (!settingsLoaded) { options = {...defaults,...await request('settings.get')}; settingsLoaded = true; applyOptions(); mount(); syncTaskbarBadge(); emit(); }
+        if (!settingsLoaded) { options = normalizeRuntimeOptions(await request('settings.get')); settingsLoaded = true; applyOptions(); mount(); syncTaskbarBadge(); emit(); }
         if(!options.enabled){ syncTaskbarBadge(); return; }
         const switchedId = id !== lastId;
         if (switchedId) {
@@ -3832,7 +3834,7 @@
           const mainChanged = !prevMain || stateValueSig(prevMain) !== stateValueSig(mainReply);
           let settingsChanged = false;
           if (mainReply.settings && typeof mainReply.settings === 'object') {
-            const merged = { ...defaults, ...mainReply.settings };
+            const merged = normalizeRuntimeOptions(mainReply.settings);
             for (const k of Object.keys(merged)) {
               if (options[k] !== merged[k]) { settingsChanged = true; break; }
             }

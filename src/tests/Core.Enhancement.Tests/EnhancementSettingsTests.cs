@@ -28,17 +28,36 @@ public class EnhancementSettingsTests
     }
 
     [Fact]
-    public void Defaults_follow_upstream_except_three_deliberate_differences()
+    public void Defaults_enable_only_slim_core_features()
     {
         var settings = new EnhancementSettings();
         using var document = JsonDocument.Parse(settings.ToJson());
         var root = document.RootElement;
         Assert.Equal(45, root.EnumerateObject().Count());
-        Assert.Equal(JsonValueKind.True, Value(settings, "composerQuotaHalo").ValueKind);
-        Assert.Equal(JsonValueKind.True, Value(settings, "composerWorkingBeam").ValueKind);
-        Assert.Equal(JsonValueKind.False, Value(settings, "autoCheckUpdates").ValueKind);
-
+        // 核心保留项默认开启
+        Assert.True(Value(settings, "enabled").GetBoolean());
+        Assert.True(Value(settings, "contextRing").GetBoolean());
+        Assert.True(Value(settings, "speedStats").GetBoolean());
+        Assert.True(Value(settings, "overviewQuota").GetBoolean());
+        Assert.True(Value(settings, "composerWorkingBeam").GetBoolean());
         Assert.Equal("zh-CN", Value(settings, "language").GetString());
+        Assert.Equal("gemini", Value(settings, "composerWorkingBeamPalette").GetString());
+
+        // 已做减法的冗余功能默认全部关闭
+        Assert.False(Value(settings, "composerQuotaHalo").GetBoolean());
+        Assert.False(Value(settings, "autoCheckUpdates").GetBoolean());
+        Assert.False(Value(settings, "multiAccount").GetBoolean());
+        Assert.False(Value(settings, "titlebarQuickPanel").GetBoolean());
+        Assert.False(Value(settings, "fileContextMenu").GetBoolean());
+        Assert.False(Value(settings, "sessionSearch").GetBoolean());
+        Assert.False(Value(settings, "subagentTelemetry").GetBoolean());
+        Assert.False(Value(settings, "messageEdit").GetBoolean());
+        Assert.False(Value(settings, "macAutoRelaunch").GetBoolean());
+        Assert.False(Value(settings, "stageUpdates").GetBoolean());
+        Assert.False(Value(settings, "efficientIO").GetBoolean());
+        Assert.False(Value(settings, "compact").GetBoolean());
+        Assert.False(Value(settings, "timing").GetBoolean());
+
         Assert.Equal("weeklyQuota", Value(settings, "overviewRange").GetString());
         Assert.Equal("standard", Value(settings, "pricingMode").GetString());
         Assert.Equal("accent", Value(settings, "userBubblePreset").GetString());
@@ -46,16 +65,7 @@ public class EnhancementSettingsTests
         Assert.Equal(20, Value(settings, "userBubbleStrength").GetInt32());
         Assert.Equal(ProxyUrls.DefaultBypass, Value(settings, "proxyBypass").GetString());
         Assert.Equal("", Value(settings, "proxyUrl").GetString());
-        Assert.False(Value(settings, "multiAccount").GetBoolean());
-        Assert.True(Value(settings, "overviewQuota").GetBoolean());
-        Assert.False(Value(settings, "titlebarQuickPanel").GetBoolean());
-        Assert.True(Value(settings, "fileContextMenu").GetBoolean());
-        Assert.True(Value(settings, "sessionSearch").GetBoolean());
-        Assert.True(Value(settings, "subagentTelemetry").GetBoolean());
-        Assert.True(Value(settings, "messageEdit").GetBoolean());
-        Assert.True(Value(settings, "macAutoRelaunch").GetBoolean());
         Assert.Equal("auto", Value(settings, "composerQuotaHaloWindow").GetString());
-        Assert.Equal("gemini", Value(settings, "composerWorkingBeamPalette").GetString());
         Assert.Equal("list", Value(settings, "accountViewMode").GetString());
         Assert.Equal("5h", Value(settings, "accountQuotaWindow").GetString());
     }

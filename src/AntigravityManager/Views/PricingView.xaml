@@ -63,7 +63,7 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="本地用量汇总" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <ComboBox Style="{DynamicResource Select}" Width="140" Margin="0,0,8,0"
+                            <ComboBox Style="{DynamicResource Select}" Width="162" Margin="0,0,8,0"
                                       ItemsSource="{Binding SummaryRanges}" SelectedItem="{Binding SelectedSummaryRange}" DisplayMemberPath="Label"/>
                             <ComboBox Style="{DynamicResource Select}" Width="172"
                                       ItemsSource="{Binding SummaryAccounts}" SelectedItem="{Binding SelectedSummaryAccount}" DisplayMemberPath="Label"/>

@@ -163,27 +163,10 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     {
         _startProxyAsync = startProxyAsync;
         _toast = toast;
-        Features.Add(new FeatureToggleVm("contextRing", "上下文圆环", "输入框旁显示上下文占用，点开看各类别明细"));
-        Features.Add(new FeatureToggleVm("speedStats", "速度与用量", "输入框旁显示生成速度（token/s）与 token 用量"));
-        Features.Add(new FeatureToggleVm("timing", "计时信息", "显示首字延迟与模型/工具用时"));
-        Features.Add(new FeatureToggleVm("progress", "阶段汇报与任务进度", "右侧显示当前阶段、任务清单与最近活动"));
-        Features.Add(new FeatureToggleVm("subagentTelemetry", "子智能体统计", "统计被调起的子任务的上下文与速度"));
-        Features.Add(new FeatureToggleVm("responseBranch", "会话分支", "从任意一轮分出一条新会话"));
-        Features.Add(new FeatureToggleVm("messageEdit", "编辑消息重发", "修改已发送的消息并重新生成"));
-        Features.Add(new FeatureToggleVm("composerQuotaHalo", "输入框额度光环", "输入框外圈按剩余额度着色"));
-        Features.Add(new FeatureToggleVm("composerWorkingBeam", "工作时流光", "模型工作时输入框外圈流动发光"));
-        Features.Add(new FeatureToggleVm("overviewQuota", "输入框 Gemini 限额进度条", "在输入框底栏 tok/s 右侧直接显示 Gemini 5H 与周限额进度条（点击刷新）"));
-        Features.Add(new FeatureToggleVm("compact", "紧凑排版", "更紧凑的对话排版"));
-        Features.Add(new FeatureToggleVm("toolDetails", "工具调用详情", "展开查看每次工具调用的输入与输出"));
-        Features.Add(new FeatureToggleVm("userBubbleTint", "用户气泡着色", "给自己的消息气泡加底色"));
-        Features.Add(new FeatureToggleVm("keepTurnOutline", "保留轮次大纲", "切换会话时保持轮次大纲展开"));
-        Features.Add(new FeatureToggleVm("keepOverviewOpen", "保持概览展开", "切换会话时保持概览面板展开"));
-        Features.Add(new FeatureToggleVm("taskbarBadge", "任务栏未读提醒", "有待查看的回复时在任务栏图标上提示"));
-        Features.Add(new FeatureToggleVm("sshCommandPaste", "SSH 命令粘贴识别", "识别剪贴板里的 SSH 命令并一键填入"));
-        Features.Add(new FeatureToggleVm("fileContextMenu", "文件右键菜单", "文件路径上右键：打开、定位、复制路径、选择应用打开"));
-        Features.Add(new FeatureToggleVm("sessionSearch", "会话全文搜索", "在本机所有会话记录里搜索文字与代码"));
-        Features.Add(new FeatureToggleVm("stageUpdates", "阶段汇报提示词", "引导 Agent 在工作中实时汇报当前阶段进度"));
-        Features.Add(new FeatureToggleVm("efficientIO", "并行检索与读取", "引导 Agent 同轮合并搜索与读取文件，减少来回轮次加快响应"));
+        Features.Add(new FeatureToggleVm("speedStats", "实时输出速度（tok/s）", "输入框底栏以 400ms 高频实时显示每秒词元输出量，生成结束后回落精确值"));
+        Features.Add(new FeatureToggleVm("overviewQuota", "Gemini 限额进度条", "在输入框底栏直接显示 Gemini 5H 与周限额进度条（悬停看重置倒计时，点击立即刷新）"));
+        Features.Add(new FeatureToggleVm("composerWorkingBeam", "工作时 360° 流光边框", "模型生成期间在输入框完整外边框呈现 360° 流动光效"));
+        Features.Add(new FeatureToggleVm("contextRing", "上下文占用圆环", "在输入框底栏显示当前上下文窗口占用百分比"));
         foreach (var feature in Features) feature.Toggled += OnFeatureToggled;
 
         AppServices.EnhancementSettingsChanged += OnSettingsChanged;

@@ -34,6 +34,7 @@ public static class AppServices
     public static NetFilterDriverService DriverService { get; private set; } = null!;
     public static ProxyController Proxy { get; private set; } = null!;
     public static TrafficStatsService TrafficStats { get; private set; } = null!;
+    public static TrafficHistoryStore TrafficHistory { get; private set; } = null!;
 
     // ---- Antigravity 增强（注入脚本 + 本地会话统计）----
     /// <summary>增强数据目录：settings.json、pricing.json、quota-samples.json、account-timeline.json 等。</summary>
@@ -70,6 +71,8 @@ public static class AppServices
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
+        int retentionDays = Config.General.EffectiveDataRetentionDays;
+        AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
         // UA 覆写（同源校验失败自动回退基线）
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
@@ -86,8 +89,12 @@ public static class AppServices
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
         Proxy = new ProxyController(Aio, DriverService);
         TrafficStats = new TrafficStatsService(Aio);
+        TrafficHistory = new TrafficHistoryStore(AppPaths.DataDirectory);
+        TrafficStats.DeltaSampled += (up, down) =>
+            TrafficHistory.RecordDelta(CurrentActiveAccountEmail(), up, down, Config?.General?.EffectiveDataRetentionDays ?? 30);
 
         InitializeEnhancement();
+        ApplyDataRetentionPolicy(logSummary: false);
 
         // 切号会关闭并重新拉起客户端：拉起时沿用快速启动的参数规则，增强开启的话调试端口不会丢
         Core.Accounts.Switching.ProcessKiller.LaunchArgumentsProvider = ClientLauncherService.DebugPortArgumentsFor;
@@ -136,6 +143,7 @@ public static class AppServices
                     try { return AccountStore?.ListAll().Count ?? 0; }
                     catch { return 0; }
                 },
+                RetentionDays = () => Config?.General?.EffectiveDataRetentionDays ?? 30,
                 // 出站请求（价目页、上游发布、热更新脚本）沿用本软件的自身代理模式
                 SendHttp = (request, ct) => GoogleApiClientFactory.GetClient(GetSelfProxyOptions())
                     .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct),
@@ -266,10 +274,44 @@ public static class AppServices
         if (needsReinjection) await host.ReinjectAllAsync().ConfigureAwait(false);
     }
 
+    /// <summary>解析当前活动 Antigravity 账号邮箱（用于分账号流量明细与日志归属）。</summary>
+    public static string? CurrentActiveAccountEmail()
+    {
+        try
+        {
+            var id = Config?.Switch?.CurrentClassicAccountId
+                ?? Config?.Switch?.CurrentIdeAccountId
+                ?? Config?.Switch?.CurrentAgyAccountId;
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                var matched = AccountStore?.ListAll().FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(matched?.Email)) return matched.Email;
+            }
+            var accounts = EnhancementRpc?.Quota.Accounts();
+            if (accounts is { Count: > 0 }) return accounts[0];
+        }
+        catch { /* ignore */ }
+        return null;
+    }
+
+    /// <summary>统一按配置保留天数（默认 30 天）清理过期的运行日志、代理流量明细与额度/时间线历史。</summary>
+    public static (int LogsDeleted, int TrafficDeleted, int QuotaDeleted) ApplyDataRetentionPolicy(bool logSummary = false)
+    {
+        int days = Config?.General?.EffectiveDataRetentionDays ?? 30;
+        int logs = 0, traffic = 0, quota = 0;
+        try { logs = AppLog.ApplyRetention(AppPaths.LogsDirectory, days); } catch { }
+        try { traffic = TrafficHistory?.Prune(days) ?? 0; } catch { }
+        try { quota = EnhancementRpc?.PruneRetentionData(days) ?? 0; } catch { }
+        if (logSummary || logs > 0 || traffic > 0 || quota > 0)
+            AppLog.Info($"[retention] 已执行数据保留清理（周期 {days} 天）：清理日志 {logs} 个、流量记录 {traffic} 条、额度/时间线 {quota} 条");
+        return (logs, traffic, quota);
+    }
+
     /// <summary>配置热更新（代理设置变化后重建配额刷新器并通知订阅者）。</summary>
     public static void OnConfigSaved()
     {
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
+        ApplyDataRetentionPolicy(logSummary: false);
         QuotaRefresher = BuildRefresher();
         SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
         try { ConfigSaved?.Invoke(); } catch { /* ignore */ }
@@ -313,6 +355,7 @@ public static class AppServices
         }
 
         try { TrafficStats?.Dispose(); } catch { }
+        try { TrafficHistory?.Flush(Config?.General?.EffectiveDataRetentionDays ?? 30); } catch { }
 
         if (Proxy is not null && Proxy.State != ProxyState.Stopped)
         {

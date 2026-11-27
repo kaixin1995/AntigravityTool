@@ -26,6 +26,8 @@ public sealed class TrafficStatsService : IDisposable
     }
 
     public event Action<TrafficSample>? Sampled;
+    /// <summary>每次采样周期内新增的上下行字节数（仅增量，用于按账号持久化统计）。</summary>
+    public event Action<ulong, ulong>? DeltaSampled;
 
     public TrafficStatsService(IAioInterop aio, double intervalSeconds = 1.0)
     {
@@ -117,6 +119,7 @@ public sealed class TrafficStatsService : IDisposable
             double now = _clock.Elapsed.TotalSeconds;
 
             TrafficSample sample;
+            ulong deltaUp = 0, deltaDown = 0;
             lock (_gate)
             {
                 double dt = now - _lastTime;
@@ -131,8 +134,8 @@ public sealed class TrafficStatsService : IDisposable
                 else
                 {
                     // 代理重启会清零原生计数器（up < _lastUp），防止 ulong 无符号下溢
-                    ulong deltaUp = up >= _lastUp ? up - _lastUp : up;
-                    ulong deltaDown = down >= _lastDown ? down - _lastDown : down;
+                    deltaUp = up >= _lastUp ? up - _lastUp : up;
+                    deltaDown = down >= _lastDown ? down - _lastDown : down;
                     sample = new TrafficSample(deltaUp / dt, deltaDown / dt, up, down);
                     _lastUp = up;
                     _lastDown = down;
@@ -140,7 +143,13 @@ public sealed class TrafficStatsService : IDisposable
                 }
             }
             if (Volatile.Read(ref _disposed) == 0)
+            {
                 Sampled?.Invoke(sample);
+                if (deltaUp > 0 || deltaDown > 0)
+                {
+                    try { DeltaSampled?.Invoke(deltaUp, deltaDown); } catch { }
+                }
+            }
             return sample;
         }
         catch
@@ -178,6 +187,7 @@ public sealed class TrafficStatsService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Sampled = null;
+        DeltaSampled = null;
         try { _timer.Stop(); } catch { }
         try { _timer.Dispose(); } catch { }
     }

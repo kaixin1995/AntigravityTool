@@ -36,36 +36,36 @@ public sealed class EnhancementSettings
     }
 
     public bool Enabled { get; set; } = true;
-    public bool SshCommandPaste { get; set; } = true;
-    public bool Compact { get; set; } = true;
+    public bool SshCommandPaste { get; set; }
+    public bool Compact { get; set; }
     public bool UserBubbleTint { get; set; }
     public string UserBubblePreset { get; set; } = "accent";
     public string UserBubbleColor { get; set; } = "#2F75C3";
     public int UserBubbleStrength { get; set; } = 20;
     public bool ContextRing { get; set; } = true;
     public bool SpeedStats { get; set; } = true;
-    public bool Timing { get; set; } = true;
-    public bool ToolDetails { get; set; } = true;
-    public bool ResponseBranch { get; set; } = true;
-    public bool MessageEdit { get; set; } = true;
-    public bool FileContextMenu { get; set; } = true;
-    public bool SessionSearch { get; set; } = true;
-    public bool Progress { get; set; } = true;
+    public bool Timing { get; set; }
+    public bool ToolDetails { get; set; }
+    public bool ResponseBranch { get; set; }
+    public bool MessageEdit { get; set; }
+    public bool FileContextMenu { get; set; }
+    public bool SessionSearch { get; set; }
+    public bool Progress { get; set; }
     public bool OverviewQuota { get; set; } = true;
     public bool TitlebarQuickPanel { get; set; }
-    public bool ComposerQuotaHalo { get; set; } = true;
+    public bool ComposerQuotaHalo { get; set; }
     public string ComposerQuotaHaloWindow { get; set; } = "auto";
     public bool ComposerWorkingBeam { get; set; } = true;
     public string ComposerWorkingBeamPalette { get; set; } = "gemini";
-    public bool SubagentTelemetry { get; set; } = true;
-    public bool KeepTurnOutline { get; set; } = true;
-    public bool KeepOverviewOpen { get; set; } = true;
-    public bool TaskbarBadge { get; set; } = true;
-    public bool MacAutoRelaunch { get; set; } = true;
+    public bool SubagentTelemetry { get; set; }
+    public bool KeepTurnOutline { get; set; }
+    public bool KeepOverviewOpen { get; set; }
+    public bool TaskbarBadge { get; set; }
+    public bool MacAutoRelaunch { get; set; }
     public bool AutoCheckUpdates { get; set; }
     public bool AutoInstallUpdates { get; set; }
     public bool MultiAccount { get; set; }
-    public bool AccountSwitcher { get; set; } = true;
+    public bool AccountSwitcher { get; set; }
     public string AccountViewMode { get; set; } = "list";
     public string AccountQuotaWindow { get; set; } = "5h";
     public bool AutoSwitchAccount { get; set; }
@@ -73,7 +73,7 @@ public sealed class EnhancementSettings
     public string ProxyUrl { get; set; } = "";
     public string ProxyBypass { get; set; } = ProxyUrls.DefaultBypass;
     public bool ProxyForceHttp1 { get; set; }
-    public bool StageUpdates { get; set; } = true;
+    public bool StageUpdates { get; set; }
     public bool EfficientIO { get; set; }
     public string Language { get; set; } = "zh-CN";
     public string OverviewRange { get; set; } = "weeklyQuota";

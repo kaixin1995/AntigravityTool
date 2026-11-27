@@ -12,6 +12,8 @@ public sealed class QuotaTracker
 {
     private const double FiveHoursMs = 5 * 60 * 60 * 1000;
     private const double SevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    private const double OneDayMs = 24 * 60 * 60 * 1000;
+    private const int DefaultRetentionDays = 30;
     private const int MaxTimelineEntries = 256;
     private const string DefaultPricingMode = "promo";
     private static readonly System.Text.Json.JsonSerializerOptions Indented = new()
@@ -22,15 +24,17 @@ public sealed class QuotaTracker
 
     private readonly string _directory;
     private readonly Func<double> _now;
+    private readonly Func<int> _retentionDays;
     private readonly object _gate = new();
     private readonly Dictionary<string, (double AtMs, JsonArray Estimates)> _latest = new(StringComparer.Ordinal);
     private List<JsonObject> _history = new();
     private List<(string Email, double SinceMs)> _timeline = new();
 
-    public QuotaTracker(string directory, Func<double> now)
+    public QuotaTracker(string directory, Func<double> now, Func<int>? retentionDays = null)
     {
         _directory = directory;
         _now = now;
+        _retentionDays = retentionDays ?? (() => DefaultRetentionDays);
         lock (_gate)
         {
             foreach (var entry in ReadArray(HistoryPath))
@@ -212,6 +216,44 @@ public sealed class QuotaTracker
             return output;
         }
     }
+
+    /// <summary>按保留天数清理超过保留期的额度样本与历史账号时间线（保留最新一条早于截断线的基线记录，避免当前账号归属丢失）。</summary>
+    public int Prune(int retentionDays, double? nowMs = null)
+    {
+        int clamped = Math.Clamp(retentionDays <= 0 ? DefaultRetentionDays : retentionDays, 1, 365);
+        lock (_gate)
+        {
+            double now = nowMs ?? Now();
+            double cutoff = now - clamped * OneDayMs;
+            int removedHistory = _history.RemoveAll(sample =>
+            {
+                double at = Js.Finite(sample["lastAt"]) ?? Js.Finite(sample["resetTimeMs"]) ?? double.NaN;
+                return double.IsFinite(at) && at < cutoff;
+            });
+
+            int removedTimeline = 0;
+            if (_timeline.Count > 1)
+            {
+                int firstInWindow = _timeline.FindIndex(entry => entry.SinceMs >= cutoff);
+                int keepFrom = firstInWindow < 0 ? _timeline.Count - 1 : Math.Max(0, firstInWindow - 1);
+                if (keepFrom > 0)
+                {
+                    removedTimeline = keepFrom;
+                    _timeline = _timeline.Skip(keepFrom).ToList();
+                }
+            }
+
+            if (removedHistory > 0)
+            {
+                Directory.CreateDirectory(_directory);
+                File.WriteAllText(HistoryPath, new JsonArray(_history.Select(sample => (JsonNode?)sample.DeepClone()).ToArray()).ToJsonString(Indented));
+            }
+            if (removedTimeline > 0) SaveTimeline();
+            return removedHistory + removedTimeline;
+        }
+    }
+
+    private double RetentionWindowMs() => Math.Clamp(_retentionDays(), 1, 365) * OneDayMs;
 
     /// <summary>某个账号最近一次估算的结果（供本软件界面显示）。</summary>
     public JsonArray? LatestEstimates(string? accountKey)
@@ -419,7 +461,8 @@ public sealed class QuotaTracker
                 }
             }
 
-            _history = _history.Where(sample => (Js.Finite(sample["resetTimeMs"]) ?? double.NaN) > nowMs - SevenDaysMs).TakeLast(96).ToList();
+            double retentionMs = Math.Max(SevenDaysMs, RetentionWindowMs());
+            _history = _history.Where(sample => (Js.Finite(sample["resetTimeMs"]) ?? double.NaN) > nowMs - retentionMs).TakeLast(256).ToList();
             Directory.CreateDirectory(_directory);
             // 用副本组装：直接装进临时数组会让这些节点认它作父节点，下次写入时冲突
             File.WriteAllText(HistoryPath, new JsonArray(_history.Select(sample => (JsonNode?)sample.DeepClone()).ToArray()).ToJsonString(Indented));

@@ -130,6 +130,7 @@ public class FullStackTests
         try
         {
             var settings = new JsonFileEnhancementSettingsStore(data);
+            Assert.NotNull(settings.SetPatch(TestSupport.Json("""{"sessionSearch":true,"fileContextMenu":true}"""), out _));
             var rpc = new EnhancementRpcDispatcher(new EnhancementRpcOptions
             {
                 Settings = settings,

@@ -21,6 +21,9 @@ public sealed class EnhancementRpcOptions
     /// <summary>本软件里已保存的账号数（决定账号使用时间线第一条记录从何时算起）。</summary>
     public Func<int> KnownAccountCount { get; init; } = () => 0;
 
+    /// <summary>本地日志、额度样本与用量明细的保留天数（默认 30 天，支持 1 ~ 365 自定义）。</summary>
+    public Func<int> RetentionDays { get; init; } = () => 30;
+
     /// <summary>可选的外部热覆盖脚本目录（为空时不启用外部覆盖）。</summary>
     public string? ScriptOverrideDirectory { get; init; }
 
@@ -65,13 +68,15 @@ public sealed record RequestEventRow(
     double? CostUsd,
     string Status,
     string Error,
-    DateTimeOffset? Timestamp);
+    DateTimeOffset? Timestamp,
+    string AccountEmail = "");
 
 /// <summary>错误 / 重试事件明细行（承接原 Powertools「错误事件」页）。</summary>
 public sealed record ErrorEventRow(
     string Model,
     string Error,
-    DateTimeOffset? Timestamp);
+    DateTimeOffset? Timestamp,
+    string AccountEmail = "");
 
 /// <summary>完整的本地用量看板数据包（概览 + 模型分布 + 请求事件 + 错误事件）。</summary>
 public sealed record DashboardAnalyticsResult(
@@ -97,7 +102,8 @@ public sealed record SessionUsageRow(
     double? AverageTtftMs,
     int TurnCount,
     double? CostUsd,
-    DateTimeOffset? UpdatedAt);
+    DateTimeOffset? UpdatedAt,
+    string AccountEmail = "");
 
 /// <summary>
 /// 应答注入脚本发来的调用（移植上游 native-host.mjs 里的 RPC 分发，不含 SSH 远程、WSL、多账号与带代理重启）。
@@ -129,10 +135,13 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         _sessions = new SessionParser(_database, Now);
         _dashboard = new UsageDashboard(_database, Now);
         _pricing = new PricingStore(options.DataDirectory, send);
-        _quota = new QuotaTracker(options.DataDirectory, Now);
+        _quota = new QuotaTracker(options.DataDirectory, Now, () => Math.Clamp(options.RetentionDays?.Invoke() ?? 30, 1, 365));
         _updates = new UpdateChecker(options.DataDirectory, send, Now);
         _syncer = new UpstreamScriptSyncer(send);
     }
+
+    /// <summary>按保留天数立即清理超过保留期的额度样本与账号时间线。</summary>
+    public int PruneRetentionData(int retentionDays) => _quota.Prune(retentionDays);
 
     /// <summary>额度容量估算（供本软件界面读取）。</summary>
     public QuotaTracker Quota => _quota;
@@ -140,17 +149,28 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
     /// <summary>最近一次会话状态（供本软件界面显示"当前会话"）。</summary>
     public JsonObject? LastState { get; private set; }
 
-    /// <summary>最近若干个会话的用量与参考费用（供本软件的"参考费用"页显示）；解析较慢，放在线程池上执行。</summary>
-    public Task<List<SessionUsageRow>> GetRecentSessionUsageAsync(int limit = 12, CancellationToken ct = default) => Task.Run(() =>
+    /// <summary>最近若干个会话的用量与参考费用（供本软件的"参考费用"页显示，支持按账号与保留天数过滤）；解析较慢，放在线程池上执行。</summary>
+    public Task<List<SessionUsageRow>> GetRecentSessionUsageAsync(int limit = 12, string? accountEmail = null, CancellationToken ct = default) => Task.Run(() =>
     {
         JsonArray? rates = _pricing.Get()["rates"] as JsonArray;
         string pricingMode = _options.Settings.Get().PricingMode;
+        string normalizedAccount = (accountEmail ?? "").Trim().ToLowerInvariant();
+        int retentionDays = Math.Clamp(_options.RetentionDays?.Invoke() ?? 30, 1, 365);
+        double retentionCutoffMs = Now - retentionDays * 86_400_000.0;
+        int maxRows = Math.Clamp(limit, 1, 50);
+
         var rows = new List<SessionUsageRow>();
-        foreach (var entry in _sessions.ListRecentConversations(_options.AntigravityDataDirectory).Take(Math.Clamp(limit, 1, 50)))
+        foreach (var entry in _sessions.ListRecentConversations(_options.AntigravityDataDirectory))
         {
+            if (rows.Count >= maxRows) break;
             ct.ThrowIfCancellationRequested();
             string? id = Js.Text(entry?["conversationId"]);
             if (id is null) continue;
+            double? updatedAtMs = Js.Finite(entry?["updatedAtMs"]);
+            if (updatedAtMs is { } ts && ts > 0 && ts < retentionCutoffMs) continue;
+            string email = updatedAtMs is { } tsForEmail && tsForEmail > 0 ? _quota.EmailAt(tsForEmail) : "";
+            if (normalizedAccount.Length > 0 && !string.Equals(email, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
+
             JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory);
             JsonObject? telemetry = parsed["telemetry"] as JsonObject;
             rows.Add(new SessionUsageRow(
@@ -165,7 +185,8 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
                 AverageTtftMs: Js.Finite(telemetry?["avgTtftMs"]),
                 TurnCount: (int)(Js.Finite(telemetry?["turnCount"]) ?? 0),
                 CostUsd: Pricing.EstimateRequestsCost(parsed["requests"]?.AsArray().OfType<JsonObject>(), rates, pricingMode),
-                UpdatedAt: Js.Finite(entry?["updatedAtMs"]) is { } updated ? DateTimeOffset.FromUnixTimeMilliseconds((long)updated) : null));
+                UpdatedAt: updatedAtMs is { } updated ? DateTimeOffset.FromUnixTimeMilliseconds((long)updated) : null,
+                AccountEmail: email));
         }
         return rows;
     }, ct);
@@ -216,13 +237,16 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         string normalizedAccount = (accountEmail ?? "").Trim().ToLowerInvariant();
 
         double nowMs = Now;
-        double cutoffMs = range switch
+        int retentionDays = Math.Clamp(_options.RetentionDays?.Invoke() ?? 30, 1, 365);
+        double retentionCutoffMs = nowMs - retentionDays * 86_400_000.0;
+        double rangeCutoffMs = range switch
         {
             "today" => new DateTimeOffset(DateTimeOffset.FromUnixTimeMilliseconds((long)nowMs).ToLocalTime().Date).ToUnixTimeMilliseconds(),
             "7d" => nowMs - 7.0 * 24 * 60 * 60 * 1000,
             "30d" => nowMs - 30.0 * 24 * 60 * 60 * 1000,
-            _ => double.NegativeInfinity,
+            _ => retentionCutoffMs,
         };
+        double cutoffMs = Math.Max(rangeCutoffMs, retentionCutoffMs);
 
         int totalRequests = 0;
         int pricedRequests = 0;
@@ -241,11 +265,8 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         {
             double ts = Js.Finite(req["timestampMs"]) ?? 0;
             if (cutoffMs > 0 && ts < cutoffMs) continue;
-            if (normalizedAccount.Length > 0)
-            {
-                string email = _quota.EmailAt(ts);
-                if (!string.Equals(email, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
-            }
+            string reqEmail = ts > 0 ? _quota.EmailAt(ts) : "";
+            if (normalizedAccount.Length > 0 && !string.Equals(reqEmail, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
 
             totalRequests++;
             double inp = Js.Number(req["inputTokens"]);
@@ -290,7 +311,8 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
                     CostUsd: cost,
                     Status: Js.Text(req["status"]) ?? (isErr ? "error" : "success"),
                     Error: err,
-                    Timestamp: at));
+                    Timestamp: at,
+                    AccountEmail: reqEmail));
             }
         }
 
@@ -299,11 +321,8 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             if (errorRows.Count >= 50) break;
             double ts = Js.Finite(errObj["timestampMs"]) ?? 0;
             if (cutoffMs > 0 && ts < cutoffMs) continue;
-            if (normalizedAccount.Length > 0)
-            {
-                string email = _quota.EmailAt(ts);
-                if (!string.Equals(email, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
-            }
+            string errEmail = ts > 0 ? _quota.EmailAt(ts) : "";
+            if (normalizedAccount.Length > 0 && !string.Equals(errEmail, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
             string message = Js.Text(errObj["error"]) ?? "";
             if (string.IsNullOrWhiteSpace(message)) continue;
             DateTimeOffset? at = ts > 0 && double.IsFinite(ts) && ts < 253402300799999
@@ -312,7 +331,8 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             errorRows.Add(new ErrorEventRow(
                 Model: Js.Text(errObj["model"]) ?? "unknown",
                 Error: message,
-                Timestamp: at));
+                Timestamp: at,
+                AccountEmail: errEmail));
         }
 
         var models = byModel

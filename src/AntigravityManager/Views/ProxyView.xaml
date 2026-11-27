@@ -152,6 +152,49 @@
                 </Grid>
             </Border>
 
+            <!-- 按账号代理流量明细（保留期内，默认 30 天） -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,16"
+                    Visibility="{Binding HasAccountTrafficHistory, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{Binding AccountTrafficTitle}" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="刷新明细" Padding="10,4" FontSize="12"
+                                Command="{Binding RefreshAccountTrafficCommand}"/>
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding AccountTrafficRows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="104"/>
+                                            <ColumnDefinition Width="104"/>
+                                            <ColumnDefinition Width="104"/>
+                                            <ColumnDefinition Width="82"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding AccountEmail}" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding UpText}" FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentSub}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding DownText}" FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentSub}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding TotalText}" FontFamily="{StaticResource Font.Mono}" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Primary}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding DaysText}" FontSize="11.5"
+                                                   Foreground="{DynamicResource Brush.ContentMuted}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
             <!-- ========== 代理目标客户端（Antigravity Desktop + Google Antigravity CLI） ========== -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,16">
                 <StackPanel>

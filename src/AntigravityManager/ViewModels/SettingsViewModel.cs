@@ -20,6 +20,7 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _quietStart;
     [ObservableProperty] private bool _autoStartProxy;
     [ObservableProperty] private bool _autoRestartOnHotSwitchFail = true;
+    [ObservableProperty] private string _dataRetentionDays = "30";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSelfSystem))]
@@ -71,6 +72,27 @@ public partial class SettingsViewModel : ObservableObject
         RefreshIntervalMinutes = Math.Clamp(minutes, 1, 1440).ToString();
     }
 
+    [RelayCommand]
+    public void SetRetentionPreset(string daysText)
+    {
+        if (!int.TryParse(daysText, out var days)) return;
+        DataRetentionDays = Math.Clamp(days, 1, 365).ToString();
+    }
+
+    [RelayCommand]
+    public void PruneExpiredData()
+    {
+        int days = int.TryParse(DataRetentionDays, out var parsed) ? Math.Clamp(parsed, 1, 365) : 30;
+        DataRetentionDays = days.ToString();
+        if (AppServices.Config is not null)
+        {
+            AppServices.Config.General.DataRetentionDays = days;
+            AppServices.ConfigStore?.Save(AppServices.Config);
+        }
+        var (logs, traffic, quota) = AppServices.ApplyDataRetentionPolicy(logSummary: true);
+        Toast?.Invoke($"已按 {days} 天周期完成清理：日志 {logs} 个 · 流量记录 {traffic} 条 · 额度/时间线 {quota} 条");
+    }
+
     public void ReloadFromConfig()
     {
         if (AppServices.Config is null) return;
@@ -83,6 +105,7 @@ public partial class SettingsViewModel : ObservableObject
         AutoStart = c.General.AutoStart;
         QuietStart = c.General.QuietStart;
         AutoStartProxy = c.General.AutoStartProxy;
+        DataRetentionDays = c.General.EffectiveDataRetentionDays.ToString();
         AutoRestartOnHotSwitchFail = c.Switch.AutoRestartOnHotSwitchFail;
         SelfProxyMode = c.Proxy.EffectiveSelfProxyMode;
         SelfRouteSummaryText = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute().SummaryText;
@@ -225,9 +248,11 @@ public partial class SettingsViewModel : ObservableObject
         int interval = int.TryParse(RefreshIntervalMinutes, out var mi) ? Math.Clamp(mi, 1, 1440) : 30;
         int concurrency = int.TryParse(RefreshConcurrency, out var mc) ? Math.Clamp(mc, 1, 10) : 5;
         int slideDelayMs = int.TryParse(RefreshSlideDelayMs, out var md) ? Math.Clamp(md, 0, 5000) : 200;
+        int retentionDays = int.TryParse(DataRetentionDays, out var mr) ? Math.Clamp(mr, 1, 365) : 30;
         RefreshIntervalMinutes = interval.ToString();
         RefreshConcurrency = concurrency.ToString();
         RefreshSlideDelayMs = slideDelayMs.ToString();
+        DataRetentionDays = retentionDays.ToString();
 
         // 2. 应用开机自启计划任务（仅在状态变化时调用 schtasks）
         var c = AppServices.Config;
@@ -252,6 +277,7 @@ public partial class SettingsViewModel : ObservableObject
         c.AutoRefresh.SlideDelayMs = slideDelayMs;
         c.General.QuietStart = QuietStart;
         c.General.AutoStartProxy = AutoStartProxy;
+        c.General.DataRetentionDays = retentionDays;
         c.Switch.AutoRestartOnHotSwitchFail = AutoRestartOnHotSwitchFail;
         c.Proxy.SetSelfProxyMode(SelfProxyMode);
         c.Paths.IdeExecutable = string.IsNullOrWhiteSpace(IdeExecutable) ? null : IdeExecutable.Trim();

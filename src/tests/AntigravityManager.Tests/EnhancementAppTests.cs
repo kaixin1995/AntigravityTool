@@ -61,39 +61,14 @@ public class EnhancementAppTests
         try
         {
             var ring = vm.Features.Single(feature => feature.Key == "contextRing");
-            Assert.Equal(21, vm.Features.Count);
-            Assert.Equal(21, vm.Features.Select(feature => feature.Key).Distinct().Count());
+            Assert.Equal(4, vm.Features.Count);
+            Assert.Equal(["speedStats", "overviewQuota", "composerWorkingBeam", "contextRing"], vm.Features.Select(feature => feature.Key).ToArray());
             Assert.True(ring.IsOn);
 
-            var efficientIo = vm.Features.Single(feature => feature.Key == "efficientIO");
-            Assert.False(efficientIo.IsOn);
-            AppTestHost.RunOnUi(() => efficientIo.IsOn = true);
-            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().EfficientIO, "并行检索写入设置");
-            AppTestHost.RunOnUi(() => efficientIo.IsOn = false);
-            await AppTestHost.UntilAsync(() => !AppServices.EnhancementSettings.Get().EfficientIO, "并行检索恢复");
-
-            AppTestHost.RunOnUi(() => vm.SelectedSidebarProjectLimit = vm.SidebarProjectLimits.Single(o => o.Value == "10"));
-            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().SidebarProjectLimit == 10, "侧栏会话数写入设置");
-            AppTestHost.RunOnUi(() => vm.SelectedSidebarProjectLimit = vm.SidebarProjectLimits.Single(o => o.Value == "0"));
-            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().SidebarProjectLimit == 0, "侧栏会话数恢复");
-
-            AppTestHost.RunOnUi(() =>
-            {
-                vm.SelectedBubblePreset = vm.BubblePresets.Single(o => o.Value == "custom");
-                vm.BubbleColor = "#11AA88";
-                vm.BubbleStrength = 45;
-            });
-            Assert.True(vm.IsCustomBubblePreset);
-            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().UserBubblePreset == "custom"
-                && AppServices.EnhancementSettings.Get().UserBubbleColor == "#11AA88"
-                && AppServices.EnhancementSettings.Get().UserBubbleStrength == 45, "自定义气泡颜色与浓度写入");
-            AppTestHost.RunOnUi(() =>
-            {
-                vm.SelectedBubblePreset = vm.BubblePresets.Single(o => o.Value == "accent");
-                vm.BubbleColor = "#2F75C3";
-                vm.BubbleStrength = 20;
-            });
-            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().UserBubblePreset == "accent", "气泡配色恢复");
+            AppTestHost.RunOnUi(() => vm.SelectedBeamPalette = vm.BeamPalettes.Single(o => o.Value == "aurora"));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().ComposerWorkingBeamPalette == "aurora", "流光配色写入设置");
+            AppTestHost.RunOnUi(() => vm.SelectedBeamPalette = vm.BeamPalettes.Single(o => o.Value == "gemini"));
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().ComposerWorkingBeamPalette == "gemini", "流光配色恢复");
 
             AppTestHost.RunOnUi(() => ring.IsOn = false);
             await AppTestHost.UntilAsync(() => !AppServices.EnhancementSettings.Get().ContextRing, "开关写入设置");

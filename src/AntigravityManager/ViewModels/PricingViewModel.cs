@@ -29,7 +29,8 @@ public sealed class SessionUsageVm
 
     public SessionUsageRow Row { get; }
     public string Title => Row.Title.Length > 40 ? Row.Title[..40] + "…" : Row.Title;
-    public string Model => Row.Model;
+    public string Model => string.IsNullOrWhiteSpace(Row.AccountEmail) ? Row.Model : $"{Row.Model} · {Row.AccountEmail}";
+    public string AccountEmail => Row.AccountEmail;
     public string TurnCount => $"{Row.TurnCount}";
     public string Requests => $"{Row.RequestCount}";
     public string TotalTokens => EnhancementFormat.Compact(Row.TotalTokens);
@@ -77,7 +78,7 @@ public sealed class ModelBreakdownVm(ModelBreakdownRow row)
 public sealed class RequestEventVm(RequestEventRow row)
 {
     public string TimeText => row.Timestamp?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "—";
-    public string Model => row.Model;
+    public string Model => string.IsNullOrWhiteSpace(row.AccountEmail) ? row.Model : $"{row.Model} · {row.AccountEmail}";
     public string TokensText => $"{EnhancementFormat.Compact(row.InputTokens + row.CacheReadTokens + row.OutputTokens)} / {EnhancementFormat.Compact(row.OutputTokens)}";
     public string CacheHitText => row.CacheHitPercent is { } h ? $"{h:0.0}%" : "—";
     public string SpeedText => row.Tps is { } s ? $"{s:0.0} tok/s" : "—";
@@ -85,14 +86,16 @@ public sealed class RequestEventVm(RequestEventRow row)
     public string CostText => row.CostUsd is { } c ? $"${c:0.0000}" : "—";
     public string StatusText => row.Error.Length > 0 ? "错误" : "成功";
     public bool IsError => row.Error.Length > 0;
-    public string TooltipText => row.Error.Length > 0 ? $"{row.Model}\n错误：{row.Error}" : row.Model;
+    public string TooltipText =>
+        (string.IsNullOrWhiteSpace(row.AccountEmail) ? row.Model : $"{row.Model}（{row.AccountEmail}）")
+        + (row.Error.Length > 0 ? $"\n错误：{row.Error}" : "");
 }
 
 /// <summary>错误事件明细行。</summary>
 public sealed class ErrorEventVm(ErrorEventRow row)
 {
     public string TimeText => row.Timestamp?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "—";
-    public string Model => row.Model;
+    public string Model => string.IsNullOrWhiteSpace(row.AccountEmail) ? row.Model : $"{row.Model} · {row.AccountEmail}";
     public string ErrorText => row.Error;
 }
 
@@ -111,8 +114,8 @@ public partial class PricingViewModel : ObservableObject
 
     public IReadOnlyList<OptionVm> PricingModes { get; } =
         [new("standard", "正式标准价"), new("promo", "含限时优惠价")];
-    public IReadOnlyList<OptionVm> SummaryRanges { get; } =
-        [new("all", "全部时间"), new("today", "今天"), new("7d", "近 7 天"), new("30d", "近 30 天")];
+    public ObservableCollection<OptionVm> SummaryRanges { get; } =
+        [new("retention", "保留期 (30天)"), new("today", "今天"), new("7d", "近 7 天"), new("30d", "近 30 天")];
     public IReadOnlyList<OptionVm> SessionLimits { get; } =
         [new("12", "最近 12 条"), new("30", "最近 30 条")];
 
@@ -181,6 +184,7 @@ public partial class PricingViewModel : ObservableObject
     {
         if (_suppressWrites || value is null) return;
         _ = LoadSummaryAsync();
+        _ = LoadSessionsAsync();
     }
 
     partial void OnSelectedSessionLimitChanged(OptionVm? value)
@@ -221,6 +225,14 @@ public partial class PricingViewModel : ObservableObject
         try
         {
             SelectedPricingMode = PricingModes.FirstOrDefault(option => option.Value == CurrentPricingMode()) ?? PricingModes[0];
+            int retentionDays = AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30;
+            string expectedLabel = $"保留期 ({retentionDays}天)";
+            if (SummaryRanges.Count > 0 && SummaryRanges[0].Label != expectedLabel)
+            {
+                bool wasSelected = SelectedSummaryRange?.Value == "retention";
+                SummaryRanges[0] = new OptionVm("retention", expectedLabel);
+                if (wasSelected) SelectedSummaryRange = SummaryRanges[0];
+            }
         }
         finally
         {
@@ -376,9 +388,18 @@ public partial class PricingViewModel : ObservableObject
             HasRecentErrors = RecentErrors.Count > 0;
             ErrorsTabLabel = $"错误事件 ({summary.ErrorCount})";
 
-            // 同步可用账号筛选列表（保持当前选中项）
+            // 同步可用账号筛选列表（合并已保存账号与时间线账号，保持当前选中项）
+            var emailSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var email in summary.AccountEmails)
+                if (!string.IsNullOrWhiteSpace(email)) emailSet.Add(email.Trim());
+            try
+            {
+                foreach (var acc in AppServices.AccountStore?.ListAll() ?? [])
+                    if (!string.IsNullOrWhiteSpace(acc.Email)) emailSet.Add(acc.Email.Trim());
+            }
+            catch { /* ignore */ }
             var desired = new List<OptionVm> { new("", "全部账号") };
-            foreach (var email in summary.AccountEmails) desired.Add(new(email, email));
+            foreach (var email in emailSet.OrderBy(e => e, StringComparer.OrdinalIgnoreCase)) desired.Add(new(email.ToLowerInvariant(), email));
             if (!desired.Select(d => d.Value).SequenceEqual(SummaryAccounts.Select(a => a.Value)))
             {
                 string currentKey = SelectedSummaryAccount?.Value ?? "";
@@ -414,7 +435,8 @@ public partial class PricingViewModel : ObservableObject
         try
         {
             int limit = int.TryParse(SelectedSessionLimit?.Value, out var parsedLimit) ? parsedLimit : 12;
-            List<SessionUsageRow> rows = await AppServices.EnhancementRpc.GetRecentSessionUsageAsync(limit);
+            string? account = SelectedSummaryAccount?.Value;
+            List<SessionUsageRow> rows = await AppServices.EnhancementRpc.GetRecentSessionUsageAsync(limit, account);
             if (load != _sessionLoad) return;
             Sessions.Clear();
             foreach (var row in rows.OrderByDescending(row => row.UpdatedAt)) Sessions.Add(new SessionUsageVm(row));

@@ -236,7 +236,9 @@ public class EnhancementHostTests
             connection.Methods);
         Assert.Equal("""{"name":"__agyPowertoolsHost"}""", connection.Parameters["Runtime.addBinding"].ToJsonString());
         string injected = Assert.Single(connection.Expressions, expression => expression.StartsWith(InjectionPrefix, StringComparison.Ordinal));
-        Assert.Contains("\"composerQuotaHalo\":true", injected);
+        Assert.Contains("\"composerWorkingBeam\":true", injected);
+        Assert.Contains("\"overviewQuota\":true", injected);
+        Assert.Contains("\"composerQuotaHalo\":false", injected);
         Assert.Contains("\"autoCheckUpdates\":false", injected);
         Assert.Contains("__agyResolveNativeBindings([\"Alpha\",\"Beta\"])", injected);
         Assert.Equal(injected, connection.Parameters["Page.addScriptToEvaluateOnNewDocument"]["source"]!.GetValue<string>());

@@ -18,7 +18,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="Antigravity 增强" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="界面汉化 · 实时上下文与速度 · 阶段汇报 · 额度光环 · 会话分支与编辑"
+                    <TextBlock Text="界面全量汉化 · 实时 tok/s · Gemini 限额进度条 · 360° 工作流光 · 运行中任务醒目着色"
                                Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -156,13 +156,13 @@
                 <!-- 功能开关 -->
                 <Border Grid.Column="0" Style="{DynamicResource Card}" VerticalAlignment="Top">
                     <StackPanel>
-                        <TextBlock Text="功能开关" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                        <TextBlock Text="每个功能都可以单独开关，改动立即生效。这里的开关与 Antigravity 内的 Powertools 设置页共用同一份设置。"
-                                   Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                        <TextBlock Text="核心增强开关" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                        <TextBlock Text="仅保留精简高频功能，开关改动立即生效。启用总开关后自动生效「界面全量汉化」与「左侧运行中任务醒目着色」，已移除多余的右键菜单、气泡着色、提示词改写等杂项功能。"
+                                   Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
                         <ItemsControl ItemsSource="{Binding Features}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,9"
+                                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,10"
                                               IsChecked="{Binding IsOn, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                               IsEnabled="{Binding DataContext.IsEnabled, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                               ToolTip="{Binding Description}">
@@ -179,26 +179,18 @@
                 </Border>
 
                 <StackPanel Grid.Column="2">
-                    <!-- 外观与口径 -->
+                    <!-- 外观与语言 -->
                     <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                         <StackPanel>
-                            <TextBlock Text="外观与口径" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                            <TextBlock Text="语言、定价口径、光环周期等选项。"
+                            <TextBlock Text="语言与流光外观" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                            <TextBlock Text="配置 Antigravity 界面汉化语言与工作时 360° 流光边框配色。"
                                        Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="92"/>
+                                    <ColumnDefinition Width="78"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
@@ -206,63 +198,9 @@
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="界面语言" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                 <ComboBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
                                           ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="定价口径" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
-                                <ComboBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
-                                          ItemsSource="{Binding PricingModes}" SelectedItem="{Binding SelectedPricingMode}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="光环周期" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
-                                <ComboBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
-                                          ToolTip="光环取哪个额度周期的剩余量；自动 = 取 5 小时与周额度中较低的一项"
-                                          ItemsSource="{Binding HaloWindows}" SelectedItem="{Binding SelectedHaloWindow}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="3" Grid.Column="0" Text="流光配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
-                                <ComboBox Grid.Row="3" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="流光配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource Select}"
                                           ItemsSource="{Binding BeamPalettes}" SelectedItem="{Binding SelectedBeamPalette}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="4" Grid.Column="0" Text="上下文上限" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
-                                <ComboBox Grid.Row="4" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
-                                          ItemsSource="{Binding ContextLimits}" SelectedItem="{Binding SelectedContextLimit}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="5" Grid.Column="0" Text="侧栏会话数" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
-                                <ComboBox Grid.Row="5" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
-                                          ToolTip="控制 Antigravity 侧栏每个项目默认展示的会话数量"
-                                          ItemsSource="{Binding SidebarProjectLimits}" SelectedItem="{Binding SelectedSidebarProjectLimit}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="6" Grid.Column="0" Text="概览范围" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
-                                <ComboBox Grid.Row="6" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
-                                          ItemsSource="{Binding OverviewRanges}" SelectedItem="{Binding SelectedOverviewRange}" DisplayMemberPath="Label"/>
-                                <TextBlock Grid.Row="7" Grid.Column="0" Text="气泡配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                <ComboBox Grid.Row="7" Grid.Column="1" Style="{DynamicResource Select}"
-                                          ItemsSource="{Binding BubblePresets}" SelectedItem="{Binding SelectedBubblePreset}" DisplayMemberPath="Label"/>
-
-                                <!-- 选中自定义气泡配色时展开颜色与浓度微调 -->
-                                <TextBlock Grid.Row="8" Grid.Column="0" Text="自定义颜色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,10,0,0"
-                                           Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}"/>
-                                <Grid Grid.Row="8" Grid.Column="1" Margin="0,10,0,0"
-                                      Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="26"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0" Style="{DynamicResource Input}" Padding="10,6"
-                                             Text="{Binding BubbleColor, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="十六进制颜色，如 #2F75C3"/>
-                                    <Border Grid.Column="2" Height="26" CornerRadius="6"
-                                            BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                                            Background="{Binding BubbleColor}"/>
-                                </Grid>
-
-                                <TextBlock Grid.Row="9" Grid.Column="0" Text="着色浓度" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,10,0,0"
-                                           Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}"/>
-                                <Grid Grid.Row="9" Grid.Column="1" Margin="0,10,0,0"
-                                      Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="42"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Slider Grid.Column="0" Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
-                                            VerticalAlignment="Center" Value="{Binding BubbleStrength, Mode=TwoWay}"/>
-                                    <TextBlock Grid.Column="2" Text="{Binding BubbleStrengthText}" FontSize="12"
-                                               Visibility="{Binding IsCustomBubblePreset, Converter={StaticResource BoolToVis}}"
-                                               Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center" TextAlignment="Right"/>
-                                </Grid>
                             </Grid>
                         </StackPanel>
                     </Border>

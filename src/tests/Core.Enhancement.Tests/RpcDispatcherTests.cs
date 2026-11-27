@@ -160,6 +160,8 @@ public class RpcDispatcherTests : IDisposable
               {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9,"resetTimeMs":{{baseMs + 4 * 3600 * 1000}}},
               {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.7,"resetTimeMs":{{baseMs + 72 * 3600 * 1000}}}]}]
             """;
+        // 会话全文搜索默认已精简关闭，测试此 RPC 幂等路径时先显式打开
+        Assert.NotNull(_settings.SetPatch(TestSupport.Json("""{"sessionSearch":true}"""), out _));
         var calls = new (string Method, (string Name, string Json)[] Fields)[]
         {
             ("state", [("conversationId", "\"conv-1\"")]),
@@ -292,6 +294,7 @@ public class RpcDispatcherTests : IDisposable
     [Fact]
     public async Task Sessions_search_finds_text_and_honours_the_switch()
     {
+        Assert.NotNull(_settings.SetPatch(TestSupport.Json("""{"sessionSearch":true}"""), out _));
         JsonObject scoped = (await Handle("sessions.search", ("query", "\"函数\""), ("scope", "\"all\"")))!;
         Assert.NotEmpty(scoped["results"]!.AsArray());
         Assert.Contains(scoped["results"]!.AsArray(), result => result!["conversationId"]!.GetValue<string>() == "conv-1");
@@ -369,6 +372,7 @@ public class RpcDispatcherTests : IDisposable
     [Fact]
     public async Task File_operations_verify_paths_and_block_dangerous_targets()
     {
+        Assert.NotNull(_settings.SetPatch(TestSupport.Json("""{"fileContextMenu":true}"""), out _));
         string documents = Path.Combine(_root, "documents");
         Directory.CreateDirectory(documents);
         string notes = Path.Combine(documents, "notes.txt");
@@ -462,9 +466,9 @@ public class RpcDispatcherTests : IDisposable
         var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("settings.set", ("settings", """{"multiAccount":true}""")));
         Assert.Equal(retired, rejected.Message);
         Assert.False(_settings.Get().MultiAccount);
-        var rejectedTogether = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("settings.set", ("settings", """{"compact":false,"multiAccount":true}""")));
+        var rejectedTogether = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("settings.set", ("settings", """{"speedStats":false,"multiAccount":true}""")));
         Assert.Equal(retired, rejectedTogether.Message);
-        Assert.True(_settings.Get().Compact);
+        Assert.True(_settings.Get().SpeedStats);
 
         // 即使存储文件里写着打开（手工编辑），回给页面的也始终是关闭
         Assert.NotNull(_settings.SetPatch(TestSupport.Json("""{"multiAccount":true,"autoSwitchAccount":true}"""), out _));
