@@ -61,6 +61,14 @@
 ### 3. 进程代理（SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）
 ![进程代理页](docs/images/proxy-light.png)
 
+### 4. Antigravity 增强（界面汉化 · 实时上下文与速度 · 阶段汇报 · 额度光环）
+![Antigravity 增强页 - 浅色模式](docs/images/enhancement-light.png)
+![Antigravity 增强页 - 深色模式](docs/images/enhancement-dark.png)
+
+### 5. 参考费用（官方 API 单价 & 最近会话的参考费用）
+![参考费用页 - 浅色模式](docs/images/pricing-light.png)
+![参考费用页 - 深色模式](docs/images/pricing-dark.png)
+
 ---
 
 ## 三步上手：保姆级图文操作指南
