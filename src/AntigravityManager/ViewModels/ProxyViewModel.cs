@@ -1,6 +1,9 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Threading;
+using AntigravityManager.App.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.GoogleApi;
@@ -18,34 +21,38 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private bool _loading;
     private int _disposed;
     private int _discoverySeq;
+    private int _processPollTick;
     private ClientDiscoveryResult? _lastDiscovery;
+    private AiProcessMonitorSnapshot? _lastProcessSnapshot;
+    private CancellationTokenSource? _hotReloadCts;
+    private readonly DispatcherTimer? _statusTimer;
 
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private bool _isReconnecting;
     [ObservableProperty] private bool _isStopAction;
     [ObservableProperty] private bool _isStarting;
+    [ObservableProperty] private bool _isReloadingRules;
     [ObservableProperty] private string _startButtonText = "启动代理";
+    [ObservableProperty] private string _powerToggleCaption = "已关闭 · 点击开启";
     [ObservableProperty] private string _proxyStatusText = "已停止";
+    [ObservableProperty] private string _heroTitle = "AI 透明代理未开启";
+    [ObservableProperty] private string _uptimeText = "开启后自动接管下方已勾选的 AI 工具";
     [ObservableProperty] private string _proxyHealthText = "";
+    [ObservableProperty] private string _upstreamBriefText = "SOCKS5  127.0.0.1:1080";
+    [ObservableProperty] private string _statusStripSummaryText = "配置已勾选 2/6 款 AI 工具 · 0 款运行中";
+    [ObservableProperty] private string _linkModeBadgeText = "TCP/DoH 免 UDP";
+    [ObservableProperty] private int _enabledTargetCount = 2;
+    [ObservableProperty] private int _runningTargetCount;
 
-    // ----- 目标客户端：Antigravity Desktop & Google Antigravity CLI -----
-    [ObservableProperty] private bool _proxyDesktop = true;
-    [ObservableProperty] private string _desktopPathInput = "";
-    [ObservableProperty] private string _desktopBadgeText = "检测中";
-    [ObservableProperty] private string _desktopBadgeKind = "muted"; // success | info | warning | error | muted
-    [ObservableProperty] private string _desktopSummaryText = "";
-    [ObservableProperty] private string _desktopDetectedDisplay = "";
-    [ObservableProperty] private string _desktopDetectedTooltip = "";
-    [ObservableProperty] private bool _hasManualDesktopPath;
+    // ----- 6 大 AI 客户端监控与代理目标配置（按 Antigravity / Claude / Codex 排列） -----
+    public ObservableCollection<ProxyTargetCardVm> AiTargets { get; } = new();
 
-    [ObservableProperty] private bool _proxyCli = true;
-    [ObservableProperty] private string _cliPathInput = "";
-    [ObservableProperty] private string _cliBadgeText = "检测中";
-    [ObservableProperty] private string _cliBadgeKind = "muted";
-    [ObservableProperty] private string _cliSummaryText = "";
-    [ObservableProperty] private string _cliDetectedDisplay = "";
-    [ObservableProperty] private string _cliDetectedTooltip = "";
-    [ObservableProperty] private bool _hasManualCliPath;
+    private readonly ProxyTargetCardVm _agDesktopTarget;
+    private readonly ProxyTargetCardVm _agCliTarget;
+    private readonly ProxyTargetCardVm _claudeDesktopTarget;
+    private readonly ProxyTargetCardVm _claudeCliTarget;
+    private readonly ProxyTargetCardVm _codexDesktopTarget;
+    private readonly ProxyTargetCardVm _codexCliTarget;
 
     // ----- 本程序自身出站网络（OAuth 登录 / Token 刷新 / 配额拉取，完全可选，独立于内核进程代理） -----
     [ObservableProperty]
@@ -106,7 +113,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
     public bool CanDeleteSelectedRuleSet => SelectedRuleSet is not null && !SelectedRuleSet.IsBuiltin;
 
-    // ----- 流量遥测 -----
+    // ----- 流量遥测与按账号 30 天历史留存 -----
     [ObservableProperty] private string _upSpeedText = "0 B/s";
     [ObservableProperty] private string _downSpeedText = "0 B/s";
     [ObservableProperty] private string _totalUpText = "0 B";
@@ -120,9 +127,102 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     public ObservableCollection<AccountTrafficRowVm> AccountTrafficRows { get; } = [];
 
     public event Action<string>? Toast;
+    public event Action? TargetsConfigChanged;
 
     public ProxyViewModel()
     {
+        var agDesktopGeo = ParseFrozenGeometry("M12,2 L14.8,9.2 L22,12 L14.8,14.8 L12,22 L9.2,14.8 L2,12 L9.2,9.2 Z");
+        var agCliGeo = ParseFrozenGeometry("M4,17 L10,11 L4,5 M12,19 H20");
+        var claudeStarGeo = ParseFrozenGeometry("M12,2 V22 M3.34,7 L20.66,17 M20.66,7 L3.34,17 M7,3.34 L17,20.66 M17,3.34 L7,20.66");
+        var claudeCliGeo = ParseFrozenGeometry("M4,16 L9,11 L4,6 M14,6 V18 M10.5,9.5 L17.5,14.5 M17.5,9.5 L10.5,14.5");
+        var codexHexGeo = ParseFrozenGeometry("M12,2.5 L20,7 V17 L12,21.5 L4,17 V7 Z M9,9.5 L15,9.5 M9,14.5 L15,14.5 M12,9.5 V14.5");
+        var codexCliGeo = ParseFrozenGeometry("M4,7 L9,12 L4,17 M12,17 H20 M14,7 L18,11 L14,15");
+
+        _agDesktopTarget = CreateTargetCard(
+            key: "antigravity-desktop",
+            name: "Antigravity Desktop",
+            shortName: "Antigravity",
+            kindLabel: "桌面端",
+            subtitle: "桌面版 / IDE 与 language_server 子进程",
+            isCli: false,
+            brandColor: "#6355E8",
+            brandSoftBg: "#206355E8",
+            iconGeometry: agDesktopGeo,
+            pathPlaceholder: "留空自动扫描；可手动浏览 Antigravity.exe 或安装目录",
+            fileFilter: "Antigravity 主程序 (*.exe)|*.exe|所有文件 (*.*)|*.*");
+
+        _agCliTarget = CreateTargetCard(
+            key: "antigravity-cli",
+            name: "Antigravity CLI",
+            shortName: "agy CLI",
+            kindLabel: "CLI",
+            subtitle: "命令行工具（agy.exe / antigravity-cli）",
+            isCli: true,
+            brandColor: "#0EA5E9",
+            brandSoftBg: "#200EA5E9",
+            iconGeometry: agCliGeo,
+            pathPlaceholder: "留空自动扫描 agy.exe；可手动指定路径",
+            fileFilter: "Google Antigravity CLI (agy.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
+
+        _claudeDesktopTarget = CreateTargetCard(
+            key: "claude-desktop",
+            name: "Claude Desktop",
+            shortName: "Claude",
+            kindLabel: "桌面端",
+            subtitle: "Anthropic 桌面客户端（Squirrel / MSIX 及其子进程）",
+            isCli: false,
+            brandColor: "#D97757",
+            brandSoftBg: "#22D97757",
+            iconGeometry: claudeStarGeo,
+            pathPlaceholder: "留空自动扫描 AnthropicClaude / WindowsApps；可手动指定",
+            fileFilter: "Claude Desktop (claude.exe;*.exe)|*.exe|所有文件 (*.*)|*.*");
+
+        _claudeCliTarget = CreateTargetCard(
+            key: "claude-cli",
+            name: "Claude Code CLI",
+            shortName: "Claude CLI",
+            kindLabel: "CLI",
+            subtitle: "原生 claude.exe 二进制（智能规避误拦全局 node.exe）",
+            isCli: true,
+            brandColor: "#E06D44",
+            brandSoftBg: "#22E06D44",
+            iconGeometry: claudeCliGeo,
+            pathPlaceholder: "留空自动扫描 ~/.local/bin/claude.exe；支持手动指定",
+            fileFilter: "Claude Code CLI (claude.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
+
+        _codexDesktopTarget = CreateTargetCard(
+            key: "codex-desktop",
+            name: "Codex Desktop",
+            shortName: "Codex",
+            kindLabel: "桌面端",
+            subtitle: "OpenAI Codex 桌面应用（Microsoft Store / 独立安装）",
+            isCli: false,
+            brandColor: "#10A37F",
+            brandSoftBg: "#2210A37F",
+            iconGeometry: codexHexGeo,
+            pathPlaceholder: "留空自动扫描 OpenAI.Codex；可手动指定 Codex.exe",
+            fileFilter: "Codex Desktop (Codex.exe;*.exe)|*.exe|所有文件 (*.*)|*.*");
+
+        _codexCliTarget = CreateTargetCard(
+            key: "codex-cli",
+            name: "Codex CLI",
+            shortName: "Codex CLI",
+            kindLabel: "CLI",
+            subtitle: "Rust 原生 codex.exe（自动深挖 npm @openai/codex 原生二进制）",
+            isCli: true,
+            brandColor: "#14B8A6",
+            brandSoftBg: "#2214B8A6",
+            iconGeometry: codexCliGeo,
+            pathPlaceholder: "留空自动扫描 codex.exe；支持手动指定路径",
+            fileFilter: "Codex CLI (codex.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
+
+        AiTargets.Add(_agDesktopTarget);
+        AiTargets.Add(_agCliTarget);
+        AiTargets.Add(_claudeDesktopTarget);
+        AiTargets.Add(_claudeCliTarget);
+        AiTargets.Add(_codexDesktopTarget);
+        AiTargets.Add(_codexCliTarget);
+
         if (AppServices.Proxy is not null)
         {
             AppServices.Proxy.StateChanged += OnStateChanged;
@@ -132,11 +232,189 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
         if (AppServices.TrafficStats is not null)
             AppServices.TrafficStats.Sampled += OnTraffic;
+
+        if (Application.Current is not null)
+        {
+            _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _statusTimer.Tick += OnStatusTimerTick;
+            _statusTimer.Start();
+        }
+    }
+
+    private ProxyTargetCardVm CreateTargetCard(
+        string key,
+        string name,
+        string shortName,
+        string kindLabel,
+        string subtitle,
+        bool isCli,
+        string brandColor,
+        string brandSoftBg,
+        Geometry iconGeometry,
+        string pathPlaceholder,
+        string fileFilter)
+    {
+        var card = new ProxyTargetCardVm(
+            key, name, shortName, kindLabel, subtitle, isCli,
+            brandColor, brandSoftBg, iconGeometry, pathPlaceholder, fileFilter);
+
+        card.EnabledToggled += OnTargetEnabledToggled;
+        card.ManualPathEdited += OnTargetManualPathEdited;
+        return card;
+    }
+
+    private static Geometry ParseFrozenGeometry(string data)
+    {
+        var g = Geometry.Parse(data);
+        if (g.CanFreeze) g.Freeze();
+        return g;
+    }
+
+    private void OnStatusTimerTick(object? sender, EventArgs e)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        UpdateUptimeLabel();
+
+        _processPollTick++;
+        if (_processPollTick % 2 == 0)
+            _ = RefreshRunningProcessesAsync();
+    }
+
+    private void UpdateUptimeLabel()
+    {
+        if (IsRunning && AppServices.Proxy?.LastStartedAt is { } startedAt)
+        {
+            var span = DateTimeOffset.UtcNow - startedAt;
+            if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+            string duration = span.TotalHours >= 1
+                ? $"{(int)span.TotalHours} 小时 {span.Minutes} 分 {span.Seconds} 秒"
+                : span.TotalMinutes >= 1
+                    ? $"{span.Minutes} 分 {span.Seconds} 秒"
+                    : $"{span.Seconds} 秒";
+            UptimeText = $"已稳定运行 {duration}";
+        }
+        else if (IsReconnecting)
+        {
+            UptimeText = "检测到网络波动，看门狗正在自动恢复隧道…";
+        }
+        else if (IsStarting)
+        {
+            UptimeText = "正在初始化 netfilter2 内核驱动与中转桥…";
+        }
+        else
+        {
+            UptimeText = EnabledTargetCount > 0
+                ? $"已勾选 {EnabledTargetCount} 款 AI 工具，点击右侧电源开关即可接管流量"
+                : "请先在下方配置区勾选需要走代理的 AI 工具";
+        }
+    }
+
+    private void OnTargetEnabledToggled(ProxyTargetCardVm card)
+    {
+        if (_loading || AppServices.Config is null) return;
+        SyncTargetsToConfig();
+        AppServices.SaveConfig();
+        RefreshTargetComputedStates();
+        RebuildComposedRulesPreview();
+        TargetsConfigChanged?.Invoke();
+
+        if (IsRunning || IsReconnecting)
+            ScheduleHotReloadRules(card.Name, card.IsEnabled);
+        else
+            Toast?.Invoke(card.IsEnabled ? $"已将 {card.Name} 纳入代理配置" : $"已将 {card.Name} 移出代理配置");
+    }
+
+    private void OnTargetManualPathEdited(ProxyTargetCardVm card)
+    {
+        if (_loading || AppServices.Config is null) return;
+        SyncTargetsToConfig();
+        ClientDiscoveryService.InvalidateCache();
+        _ = RunDiscoveryAsync(forceRefresh: true);
+        if (IsRunning)
+            ScheduleHotReloadRules(card.Name, card.IsEnabled);
+    }
+
+    private void ScheduleHotReloadRules(string changedName, bool enabled)
+    {
+        _hotReloadCts?.Cancel();
+        _hotReloadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _hotReloadCts = cts;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(450, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is null) return;
+
+                await dispatcher.InvokeAsync(async () =>
+                {
+                    if (cts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+                    if (!IsRunning && !IsReconnecting) return;
+
+                    IsReloadingRules = true;
+                    try
+                    {
+                        var c = AppServices.Config.Proxy;
+                        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
+                        ApplyDiscoveryResult(discovery);
+                        var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
+                        var composed = ProxyRuleComposer.Compose(c, discovery, selfPath);
+                        var handle = composed.Handle.Select(r => r.Pattern).ToList();
+                        var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
+
+                        if (handle.Count == 0)
+                        {
+                            await StopAsync();
+                            Toast?.Invoke("已取消全部代理目标，进程代理已自动停止");
+                            return;
+                        }
+
+                        var upstream = new UpstreamSettings(c.Upstream.Host, c.Upstream.Port, c.Upstream.Username, c.Upstream.Password, c.Upstream.Type);
+                        var filters = new FilterSettings(
+                            FilterLoopback: false,
+                            FilterIntranet: c.Filters.Intranet,
+                            FilterParent: c.Filters.Parent,
+                            FilterIcmp: c.Filters.Icmp,
+                            IcmpDelayMs: c.Filters.IcmpDelayMs,
+                            FilterDns: c.Dns.DnsProxy,
+                            DnsProxy: c.Dns.DnsProxy,
+                            DnsHost: c.Dns.DnsHost,
+                            DnsPort: c.Dns.DnsPort,
+                            UseLocalDnsBridge: c.Dns.UseTcpRelay || upstream.IsHttp);
+
+                        AppServices.TrafficStats.Stop();
+                        await Task.Run(() =>
+                        {
+                            AppServices.Proxy.Stop();
+                            AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect);
+                        });
+                        AppServices.TrafficStats.Start();
+                        Toast?.Invoke($"已{(enabled ? "纳入" : "移出")} {changedName}，并已热重载内核分流规则");
+                    }
+                    catch (Exception ex)
+                    {
+                        Toast?.Invoke($"热重载代理规则失败：{ex.Message}");
+                    }
+                    finally
+                    {
+                        IsReloadingRules = false;
+                    }
+                });
+            }
+            catch (OperationCanceledException) { }
+        });
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _statusTimer?.Stop(); } catch { }
+        try { _hotReloadCts?.Cancel(); _hotReloadCts?.Dispose(); } catch { }
         if (AppServices.Proxy is not null)
         {
             AppServices.Proxy.StateChanged -= OnStateChanged;
@@ -160,7 +438,13 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.Dns.UseTcpRelay = value;
         AppServices.SaveConfig();
+        RefreshUpstreamBrief();
         if (IsStopAction) Toast?.Invoke("DNS 中转模式已保存，重启进程代理后生效");
+    }
+
+    partial void OnDnsProxyChanged(bool value)
+    {
+        if (!_loading) RefreshUpstreamBrief();
     }
 
     [RelayCommand]
@@ -177,6 +461,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             AppServices.SaveConfig();
         }
         RefreshSelfRoutePreview();
+        RefreshUpstreamBrief();
 
         var label = normalized == "http" ? "HTTP（自动启用内置 SOCKS5→HTTP 中转桥）" : "SOCKS5";
         Toast?.Invoke(IsStopAction
@@ -184,50 +469,33 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             : $"上游协议已切为 {label}");
     }
 
-    partial void OnProxyDesktopChanged(bool value)
-    {
-        if (_loading || AppServices.Config is null) return;
-        AppServices.Config.Proxy.Targets.ProxyDesktop = value;
-        AppServices.SaveConfig();
-        RebuildComposedRulesPreview();
-        if (IsRunning) Toast?.Invoke("Desktop 代理开关已更新，重启代理后生效");
-    }
-
-    partial void OnProxyCliChanged(bool value)
-    {
-        if (_loading || AppServices.Config is null) return;
-        AppServices.Config.Proxy.Targets.ProxyCli = value;
-        AppServices.SaveConfig();
-        RebuildComposedRulesPreview();
-        if (IsRunning) Toast?.Invoke("CLI 代理开关已更新，重启代理后生效");
-    }
-
-    partial void OnDesktopPathInputChanged(string value)
-    {
-        HasManualDesktopPath = !string.IsNullOrWhiteSpace(value);
-        if (_loading || AppServices.Config is null) return;
-        AppServices.Config.Proxy.Targets.DesktopPath = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        ClientDiscoveryService.InvalidateCache();
-        _ = RunDiscoveryAsync(forceRefresh: true);
-    }
-
-    partial void OnCliPathInputChanged(string value)
-    {
-        HasManualCliPath = !string.IsNullOrWhiteSpace(value);
-        if (_loading || AppServices.Config is null) return;
-        AppServices.Config.Proxy.Targets.CliPath = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        ClientDiscoveryService.InvalidateCache();
-        _ = RunDiscoveryAsync(forceRefresh: true);
-    }
-
     partial void OnUpstreamHostChanged(string value)
     {
-        if (!_loading) RefreshSelfRoutePreview();
+        if (!_loading)
+        {
+            RefreshSelfRoutePreview();
+            RefreshUpstreamBrief();
+        }
     }
 
     partial void OnUpstreamPortTextChanged(string value)
     {
-        if (!_loading) RefreshSelfRoutePreview();
+        if (!_loading)
+        {
+            RefreshSelfRoutePreview();
+            RefreshUpstreamBrief();
+        }
+    }
+
+    private void RefreshUpstreamBrief()
+    {
+        var scheme = IsUpstreamHttp ? "HTTP" : "SOCKS5";
+        var host = string.IsNullOrWhiteSpace(UpstreamHost) ? "127.0.0.1" : UpstreamHost.Trim();
+        var port = string.IsNullOrWhiteSpace(UpstreamPortText) ? "1080" : UpstreamPortText.Trim();
+        UpstreamBriefText = $"{scheme}  {host}:{port}";
+        LinkModeBadgeText = IsUpstreamHttp
+            ? "HTTP 协议桥 · TCP/DoH"
+            : (DnsProxy && DnsUseTcpRelay ? "TCP/DoH 免 UDP" : (DnsProxy ? "远程 DNS" : "直连 DNS"));
     }
 
     [RelayCommand]
@@ -238,7 +506,6 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         SelfProxyMode = normalized;
         SelfConnectivityText = "";
 
-        // 同步当前界面上填写的上游配置，避免用户改完端口或协议直接点“上游代理”却仍读旧值
         var c = AppServices.Config.Proxy;
         c.Upstream.Type = IsUpstreamHttp ? "http" : "socks5";
         c.Upstream.Host = UpstreamHost.Trim();
@@ -285,7 +552,6 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>配置在其他页面（设置 / 添加账号弹窗）变更后同步本页自身代理显示。</summary>
     public void SyncSelfProxyFromConfig()
     {
         if (AppServices.Config is null) return;
@@ -350,16 +616,35 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                 ProxyState.Stopping => "停止中…",
                 _ => "启动代理",
             };
+            PowerToggleCaption = s switch
+            {
+                ProxyState.Started => "已开启 · 点击关闭",
+                ProxyState.Reconnecting => "重连中 · 点击停止",
+                ProxyState.Starting => "正在启动…",
+                ProxyState.Stopping => "正在停止…",
+                _ => "已关闭 · 点击开启",
+            };
             ProxyStatusText = s switch
             {
-                ProxyState.Started => "运行中",
+                ProxyState.Started => "已连接",
                 ProxyState.Reconnecting => "重连中…",
                 ProxyState.Starting => "启动中",
                 ProxyState.Stopping => "停止中",
                 _ => "已停止",
             };
+            HeroTitle = s switch
+            {
+                ProxyState.Started => "AI 透明代理运行中",
+                ProxyState.Reconnecting => "正在恢复代理通道…",
+                ProxyState.Starting => "正在启动透明代理…",
+                ProxyState.Stopping => "正在停止透明代理…",
+                _ => "AI 透明代理未开启",
+            };
             if (s == ProxyState.Stopped)
                 ProxyHealthText = "";
+
+            UpdateUptimeLabel();
+            RefreshTargetComputedStates();
         });
     }
 
@@ -396,13 +681,12 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             var c = AppServices.Config.Proxy;
             c.Targets ??= new ProxyTargetsConfig();
 
-            ProxyDesktop = c.Targets.ProxyDesktop;
-            DesktopPathInput = c.Targets.DesktopPath ?? "";
-            HasManualDesktopPath = !string.IsNullOrWhiteSpace(DesktopPathInput);
-
-            ProxyCli = c.Targets.ProxyCli;
-            CliPathInput = c.Targets.CliPath ?? "";
-            HasManualCliPath = !string.IsNullOrWhiteSpace(CliPathInput);
+            _agDesktopTarget.SetConfigSilently(c.Targets.ProxyDesktop, c.Targets.DesktopPath ?? "");
+            _agCliTarget.SetConfigSilently(c.Targets.ProxyCli, c.Targets.CliPath ?? "");
+            _claudeDesktopTarget.SetConfigSilently(c.Targets.ProxyClaudeDesktop, c.Targets.ClaudeDesktopPath ?? "");
+            _claudeCliTarget.SetConfigSilently(c.Targets.ProxyClaudeCli, c.Targets.ClaudeCliPath ?? "");
+            _codexDesktopTarget.SetConfigSilently(c.Targets.ProxyCodexDesktop, c.Targets.CodexDesktopPath ?? "");
+            _codexCliTarget.SetConfigSilently(c.Targets.ProxyCodexCli, c.Targets.CodexCliPath ?? "");
 
             SelfProxyMode = c.EffectiveSelfProxyMode;
 
@@ -426,8 +710,9 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
             NativeReady = AppServices.NativeBinariesPresent;
             NativeStatusText = NativeReady
-                ? $"原生组件已就绪（{AppPaths.NativeBinDirectory}）"
-                : "缺少原生组件：请将 netch 的 Redirector.bin / nfapi.dll / nfdriver.sys 放入程序目录 bin\\";
+                ? "netfilter2 原生驱动就绪"
+                : "缺少原生组件：请将 Redirector.bin / nfapi.dll / nfdriver.sys 放入 bin\\";
+
             if (AppServices.Proxy is not null)
             {
                 OnStateChanged(AppServices.Proxy.State);
@@ -440,8 +725,11 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
 
         RefreshSelfRoutePreview();
+        RefreshUpstreamBrief();
         RefreshAccountTraffic();
+        RefreshTargetComputedStates();
         _ = RunDiscoveryAsync(forceRefresh: false);
+        _ = RefreshRunningProcessesAsync();
     }
 
     [RelayCommand]
@@ -474,14 +762,74 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (AppServices.Config is null) return;
         ClientDiscoveryService.InvalidateCache();
         var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
+        var procSnap = await Task.Run(ClientDiscoveryService.ProbeAllRunningAiProcesses);
+        _lastProcessSnapshot = procSnap;
         ApplyDiscoveryResult(discovery);
 
-        var foundParts = new List<string>();
-        if (discovery.Desktop.IsFound) foundParts.Add($"Desktop（{discovery.Desktop.DetectedPaths.Count} 处）");
-        if (discovery.Cli.IsFound) foundParts.Add($"CLI（{discovery.Cli.DetectedPaths.Count} 处）");
+        var foundParts = AiTargets.Where(t => t.IsInstalled).Select(t => t.ShortName).ToList();
         Toast?.Invoke(foundParts.Count > 0
-            ? $"扫描完成：已定位 {string.Join("、", foundParts)}"
-            : "扫描完成：未发现标准路径安装，可点击「浏览」手动指定程序路径");
+            ? $"扫描完成：已发现 {foundParts.Count} 款 AI 工具（{string.Join("、", foundParts)}）"
+            : "扫描完成：未自动发现标准路径安装，可在对应卡片点击「浏览」手动指定");
+    }
+
+    [RelayCommand]
+    public async Task RefreshProcessesAsync()
+    {
+        await RefreshRunningProcessesAsync();
+        Toast?.Invoke($"已刷新运行监控：当前 {RunningTargetCount} 款 AI 工具运行中");
+    }
+
+    [RelayCommand]
+    private void SelectAllInstalledTargets()
+    {
+        if (AppServices.Config is null) return;
+        int changed = 0;
+        _loading = true;
+        try
+        {
+            foreach (var card in AiTargets)
+            {
+                if (card.IsInstalled && !card.IsEnabled)
+                {
+                    card.SetConfigSilently(true, card.ManualPathInput);
+                    changed++;
+                }
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        if (changed == 0)
+        {
+            Toast?.Invoke("所有已安装的 AI 工具均已纳入代理配置");
+            return;
+        }
+
+        SyncTargetsToConfig();
+        AppServices.SaveConfig();
+        RefreshTargetComputedStates();
+        RebuildComposedRulesPreview();
+        TargetsConfigChanged?.Invoke();
+
+        if (IsRunning || IsReconnecting)
+            ScheduleHotReloadRules("全部已安装工具", true);
+        else
+            Toast?.Invoke($"已一键勾选 {changed} 款已安装的 AI 工具");
+    }
+
+    private async Task RefreshRunningProcessesAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            var snap = await Task.Run(ClientDiscoveryService.ProbeAllRunningAiProcesses);
+            if (Volatile.Read(ref _disposed) != 0) return;
+            _lastProcessSnapshot = snap;
+            RefreshTargetComputedStates();
+        }
+        catch { /* ignore */ }
     }
 
     private async Task RunDiscoveryAsync(bool forceRefresh)
@@ -503,101 +851,168 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         _lastDiscovery = discovery;
 
-        // Desktop 展示
-        (DesktopBadgeText, DesktopBadgeKind) = MapDetectionBadge(discovery.Desktop.Status);
-        DesktopSummaryText = discovery.Desktop.SourceHint;
-        DesktopDetectedDisplay = FormatDetectedDisplay(discovery.Desktop);
-        DesktopDetectedTooltip = discovery.Desktop.DetectedPaths.Count > 0
-            ? string.Join("\n", discovery.Desktop.DetectedPaths)
-            : discovery.Desktop.SourceHint;
+        _agDesktopTarget.ApplyDiscovery(discovery.Desktop);
+        _agCliTarget.ApplyDiscovery(discovery.Cli);
+        _claudeDesktopTarget.ApplyDiscovery(discovery.EffectiveClaudeDesktop);
+        _claudeCliTarget.ApplyDiscovery(discovery.EffectiveClaudeCli);
+        _codexDesktopTarget.ApplyDiscovery(discovery.EffectiveCodexDesktop);
+        _codexCliTarget.ApplyDiscovery(discovery.EffectiveCodexCli);
 
-        // CLI 展示
-        (CliBadgeText, CliBadgeKind) = MapDetectionBadge(discovery.Cli.Status);
-        CliSummaryText = discovery.Cli.SourceHint;
-        CliDetectedDisplay = FormatDetectedDisplay(discovery.Cli);
-        CliDetectedTooltip = discovery.Cli.DetectedPaths.Count > 0
-            ? string.Join("\n", discovery.Cli.DetectedPaths)
-            : discovery.Cli.SourceHint;
-
+        RefreshTargetComputedStates();
         RebuildComposedRulesPreview();
     }
 
-    private static (string Text, string Kind) MapDetectionBadge(ClientDetectionStatus status) => status switch
+    private void RefreshTargetComputedStates()
     {
-        ClientDetectionStatus.AutoDetected => ("自动发现", "success"),
-        ClientDetectionStatus.ManualValid => ("手动指定", "info"),
-        ClientDetectionStatus.ManualMissing => ("路径无效", "error"),
-        _ => ("未检测到", "warning"),
-    };
+        var snap = _lastProcessSnapshot;
 
-    private static string FormatDetectedDisplay(ClientTargetDiscovery d)
-    {
-        if (d.DetectedPaths.Count == 0) return "";
-        if (d.DetectedPaths.Count == 1) return d.DetectedPaths[0];
-        return $"{d.DetectedPaths[0]}  （另有 {d.DetectedPaths.Count - 1} 处）";
+        var agDeskProc = snap is null
+            ? new AiProcessTelemetry(0, 0)
+            : new AiProcessTelemetry(
+                snap.AntigravityDesktop.ProcessCount + snap.AntigravityIde.ProcessCount,
+                snap.AntigravityDesktop.PrimaryPid != 0 ? snap.AntigravityDesktop.PrimaryPid : snap.AntigravityIde.PrimaryPid,
+                snap.AntigravityDesktop.HelperCount);
+
+        _agDesktopTarget.ApplyRuntimeState(agDeskProc, IsRunning);
+        _agCliTarget.ApplyRuntimeState(snap?.AntigravityCli ?? new AiProcessTelemetry(0, 0), IsRunning);
+        _claudeDesktopTarget.ApplyRuntimeState(snap?.ClaudeDesktop ?? new AiProcessTelemetry(0, 0), IsRunning);
+        _claudeCliTarget.ApplyRuntimeState(snap?.ClaudeCli ?? new AiProcessTelemetry(0, 0), IsRunning);
+        _codexDesktopTarget.ApplyRuntimeState(snap?.CodexDesktop ?? new AiProcessTelemetry(0, 0), IsRunning);
+        _codexCliTarget.ApplyRuntimeState(snap?.CodexCli ?? new AiProcessTelemetry(0, 0), IsRunning);
+
+        EnabledTargetCount = AiTargets.Count(t => t.IsEnabled);
+        RunningTargetCount = AiTargets.Count(t => t.IsProcessRunning);
+
+        StatusStripSummaryText = IsRunning
+            ? $"已接管 {EnabledTargetCount}/{AiTargets.Count} 款 AI 工具 · {RunningTargetCount} 款运行中"
+            : $"配置已勾选 {EnabledTargetCount}/{AiTargets.Count} 款 AI 工具 · {RunningTargetCount} 款运行中";
+
+        UpdateUptimeLabel();
     }
 
     [RelayCommand]
-    private void BrowseDesktopPath()
+    private void BrowseTargetPath(ProxyTargetCardVm? card)
     {
+        if (card is null || AppServices.Config is null) return;
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
-            Filter = "Antigravity 主程序 (*.exe)|*.exe|所有文件 (*.*)|*.*",
-            Title = "选择 Antigravity Desktop / IDE 可执行文件",
+            Filter = card.FileFilter,
+            Title = $"选择 {card.Name} 可执行文件",
         };
         if (dlg.ShowDialog() != true) return;
-        DesktopPathInput = dlg.FileName;
-        // 若选择的是有效 exe，同步回 Paths 以便切号引擎也能复用
-        if (File.Exists(dlg.FileName))
+
+        card.ManualPathInput = dlg.FileName;
+        if (card.Key == "antigravity-desktop" && File.Exists(dlg.FileName))
         {
             if (dlg.FileName.Contains("IDE", StringComparison.OrdinalIgnoreCase))
                 AppServices.Config.Paths.IdeExecutable = dlg.FileName;
             else
                 AppServices.Config.Paths.ClassicExecutable = dlg.FileName;
         }
-        ClientDiscoveryService.InvalidateCache();
-        AppServices.SaveConfig();
-        Toast?.Invoke("已手动指定 Antigravity Desktop 路径");
-    }
-
-    [RelayCommand]
-    private void ResetDesktopPath()
-    {
-        DesktopPathInput = "";
-        AppServices.Config.Proxy.Targets.DesktopPath = null;
-        ClientDiscoveryService.InvalidateCache();
-        AppServices.SaveConfig();
-        _ = RunDiscoveryAsync(forceRefresh: true);
-        Toast?.Invoke("已恢复 Antigravity Desktop 自动扫描");
-    }
-
-    [RelayCommand]
-    private void BrowseCliPath()
-    {
-        var dlg = new Microsoft.Win32.OpenFileDialog
+        else if (card.Key == "antigravity-cli" && File.Exists(dlg.FileName))
         {
-            Filter = "Google Antigravity CLI (agy.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*",
-            Title = "选择 Google Antigravity CLI（agy.exe）",
-        };
-        if (dlg.ShowDialog() != true) return;
-        CliPathInput = dlg.FileName;
-        if (File.Exists(dlg.FileName))
             AppServices.Config.Paths.CliExecutable = dlg.FileName;
+        }
+
+        SyncTargetsToConfig();
         ClientDiscoveryService.InvalidateCache();
         AppServices.SaveConfig();
-        Toast?.Invoke("已手动指定 Google Antigravity CLI 路径");
+        Toast?.Invoke($"已手动指定 {card.Name} 路径");
     }
 
     [RelayCommand]
-    private void ResetCliPath()
+    private void ResetTargetPath(ProxyTargetCardVm? card)
     {
-        CliPathInput = "";
-        AppServices.Config.Proxy.Targets.CliPath = null;
+        if (card is null || AppServices.Config is null) return;
+        card.ManualPathInput = "";
+        SyncTargetsToConfig();
         ClientDiscoveryService.InvalidateCache();
         AppServices.SaveConfig();
         _ = RunDiscoveryAsync(forceRefresh: true);
-        Toast?.Invoke("已恢复 Google Antigravity CLI 自动扫描");
+        Toast?.Invoke($"已恢复 {card.Name} 自动扫描");
     }
+
+    [RelayCommand]
+    private async Task LaunchTargetAsync(ProxyTargetCardVm? card)
+    {
+        if (card is null) return;
+        if (string.IsNullOrWhiteSpace(card.PrimaryExePath) || !File.Exists(card.PrimaryExePath))
+        {
+            Toast?.Invoke($"{card.Name} 未定位到可执行文件，请先点击「浏览」指定路径");
+            return;
+        }
+
+        await ClientLauncherService.LaunchClientAsync(
+            displayName: card.Name,
+            exePath: card.PrimaryExePath,
+            isCli: card.IsCli,
+            requireProxyGuard: card.IsEnabled,
+            startProxyAsync: StartAsync,
+            toast: msg => Toast?.Invoke(msg));
+
+        await Task.Delay(800);
+        await RefreshRunningProcessesAsync();
+    }
+
+    [RelayCommand]
+    private void OpenTargetFolder(ProxyTargetCardVm? card)
+    {
+        if (card is null || string.IsNullOrWhiteSpace(card.PrimaryExePath)) return;
+        try
+        {
+            var trimmed = card.PrimaryExePath.Trim().Trim('"');
+            if (File.Exists(trimmed))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{trimmed}\"",
+                    UseShellExecute = true,
+                });
+                return;
+            }
+            var dir = Directory.Exists(trimmed) ? trimmed : Path.GetDirectoryName(trimmed);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = dir,
+                    UseShellExecute = true,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast?.Invoke($"打开目录失败：{ex.Message}");
+        }
+    }
+
+    private void SyncTargetsToConfig()
+    {
+        if (AppServices.Config is null) return;
+        var t = AppServices.Config.Proxy.Targets ??= new ProxyTargetsConfig();
+
+        t.ProxyDesktop = _agDesktopTarget.IsEnabled;
+        t.DesktopPath = NormalizeManualPath(_agDesktopTarget.ManualPathInput);
+
+        t.ProxyCli = _agCliTarget.IsEnabled;
+        t.CliPath = NormalizeManualPath(_agCliTarget.ManualPathInput);
+
+        t.ProxyClaudeDesktop = _claudeDesktopTarget.IsEnabled;
+        t.ClaudeDesktopPath = NormalizeManualPath(_claudeDesktopTarget.ManualPathInput);
+
+        t.ProxyClaudeCli = _claudeCliTarget.IsEnabled;
+        t.ClaudeCliPath = NormalizeManualPath(_claudeCliTarget.ManualPathInput);
+
+        t.ProxyCodexDesktop = _codexDesktopTarget.IsEnabled;
+        t.CodexDesktopPath = NormalizeManualPath(_codexDesktopTarget.ManualPathInput);
+
+        t.ProxyCodexCli = _codexCliTarget.IsEnabled;
+        t.CodexCliPath = NormalizeManualPath(_codexCliTarget.ManualPathInput);
+    }
+
+    private static string? NormalizeManualPath(string? raw)
+        => string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
 
     private void RebuildComposedRulesPreview()
     {
@@ -725,17 +1140,14 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         SaveFromUi();
         ClientDiscoveryService.InvalidateCache();
         _ = RunDiscoveryAsync(forceRefresh: true);
-        Toast?.Invoke("代理与客户端路径配置已保存");
+        TargetsConfigChanged?.Invoke();
+        Toast?.Invoke("代理与 AI 工具配置已保存");
     }
 
     private void SaveFromUi()
     {
         var c = AppServices.Config.Proxy;
-        c.Targets ??= new ProxyTargetsConfig();
-        c.Targets.ProxyDesktop = ProxyDesktop;
-        c.Targets.DesktopPath = string.IsNullOrWhiteSpace(DesktopPathInput) ? null : DesktopPathInput.Trim();
-        c.Targets.ProxyCli = ProxyCli;
-        c.Targets.CliPath = string.IsNullOrWhiteSpace(CliPathInput) ? null : CliPathInput.Trim();
+        SyncTargetsToConfig();
         c.SetSelfProxyMode(SelfProxyMode);
 
         c.Upstream.Type = IsUpstreamHttp ? "http" : "socks5";
@@ -781,16 +1193,13 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
             ApplyDiscoveryResult(discovery);
 
-            // 若用户手动填了路径但文件不存在，提前给出友好提示
-            if (c.Targets.ProxyDesktop && discovery.Desktop.Status == ClientDetectionStatus.ManualMissing)
+            foreach (var card in AiTargets)
             {
-                Toast?.Invoke($"Antigravity Desktop 手动路径不存在：{c.Targets.DesktopPath}");
-                return;
-            }
-            if (c.Targets.ProxyCli && discovery.Cli.Status == ClientDetectionStatus.ManualMissing)
-            {
-                Toast?.Invoke($"Google Antigravity CLI 手动路径不存在：{c.Targets.CliPath}");
-                return;
+                if (card.IsEnabled && card.DetectionStatus == ClientDetectionStatus.ManualMissing)
+                {
+                    Toast?.Invoke($"{card.Name} 手动路径不存在：{card.ManualPathInput}");
+                    return;
+                }
             }
 
             var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
@@ -800,7 +1209,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
             if (handle.Count == 0)
             {
-                Toast?.Invoke("请至少启用一个进程代理目标（Desktop / CLI）或添加自定义 Handle 规则；若仅需本程序自身代理，选择「上游代理」即可直接生效，无需启动进程代理");
+                Toast?.Invoke("请至少在下方配置中勾选一个 AI 工具，或添加自定义 Handle 规则");
                 return;
             }
 
@@ -827,14 +1236,12 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect));
             AppServices.TrafficStats.Start();
 
-            var enabledNames = new List<string>();
-            if (c.Targets.ProxyDesktop) enabledNames.Add("Desktop");
-            if (c.Targets.ProxyCli) enabledNames.Add("CLI");
-            var label = enabledNames.Count > 0 ? $"（目标：{string.Join(" + ", enabledNames)}）" : "";
+            var enabledNames = c.Targets.GetEnabledDisplayNames();
+            var label = enabledNames.Count > 0 ? $"（已接管 {enabledNames.Count} 款：{string.Join(" / ", enabledNames)}）" : "";
             var bridgeNotes = new List<string>();
             if (AppServices.Proxy.IsHttpRelayActive) bridgeNotes.Add("HTTP中转");
             if (AppServices.Proxy.IsDnsTcpRelayActive) bridgeNotes.Add("TCP/DoH DNS中转");
-            var bridgeSuffix = bridgeNotes.Count > 0 ? $" · 已启用 {string.Join(" + ", bridgeNotes)}" : "";
+            var bridgeSuffix = bridgeNotes.Count > 0 ? $" · {string.Join(" + ", bridgeNotes)}" : "";
             Toast?.Invoke($"进程代理已启动{label}{bridgeSuffix}");
         }
         catch (Exception ex)
@@ -851,7 +1258,6 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         IsStarting = true;
         try
         {
-            // 立刻归零速率显示并让 UI 保持完全流畅，把耗时的原生 aio_free 放到后台线程执行
             AppServices.TrafficStats.Stop();
             AppServices.TrafficHistory?.Flush(AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30);
             RefreshAccountTraffic();
@@ -944,6 +1350,200 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             TestSucceeded = false;
             TestResult = $"✗ {ex.Message}";
         }
+    }
+}
+
+/// <summary>单个 AI 客户端的监控 + 代理配置 + 状态条图标绑定模型。</summary>
+public partial class ProxyTargetCardVm : ObservableObject
+{
+    private bool _suppressEvents;
+
+    public string Key { get; }
+    public string Name { get; }
+    public string ShortName { get; }
+    public string KindLabel { get; }
+    public string Subtitle { get; }
+    public bool IsCli { get; }
+    public string BrandColor { get; }
+    public string BrandSoftBg { get; }
+    public Geometry IconGeometry { get; }
+    public string PathPlaceholder { get; }
+    public string FileFilter { get; }
+
+    [ObservableProperty] private bool _isEnabled;
+    [ObservableProperty] private string _manualPathInput = "";
+    [ObservableProperty] private bool _hasManualPath;
+
+    [ObservableProperty] private ClientDetectionStatus _detectionStatus = ClientDetectionStatus.NotFound;
+    [ObservableProperty] private bool _isInstalled;
+    [ObservableProperty] private bool _canLaunch;
+    [ObservableProperty] private string? _primaryExePath;
+    [ObservableProperty] private string _detectionBadgeText = "检测中";
+    [ObservableProperty] private string _detectionBadgeKind = "muted";
+    [ObservableProperty] private string _summaryText = "正在扫描本机安装…";
+    [ObservableProperty] private string _detectedDisplay = "";
+    [ObservableProperty] private string _detectedTooltip = "";
+    [ObservableProperty] private bool _isNpmWrapperWarning;
+
+    [ObservableProperty] private bool _isProcessRunning;
+    [ObservableProperty] private string _processBadgeText = "○ 未运行";
+    [ObservableProperty] private string _processBadgeFg = "#64748B";
+    [ObservableProperty] private string _processBadgeBg = "#1A64748B";
+
+    [ObservableProperty] private bool _isActivelyProxied;
+    [ObservableProperty] private string _proxyBadgeText = "直连";
+    [ObservableProperty] private string _proxyBadgeFg = "#64748B";
+    [ObservableProperty] private string _proxyBadgeBg = "#1A64748B";
+    [ObservableProperty] private double _statusStripOpacity = 0.35;
+    [ObservableProperty] private string _statusStripDotColor = "#64748B";
+    [ObservableProperty] private bool _showStatusStripDot;
+    [ObservableProperty] private string _statusStripTooltip = "";
+
+    public event Action<ProxyTargetCardVm>? EnabledToggled;
+    public event Action<ProxyTargetCardVm>? ManualPathEdited;
+
+    public ProxyTargetCardVm(
+        string key,
+        string name,
+        string shortName,
+        string kindLabel,
+        string subtitle,
+        bool isCli,
+        string brandColor,
+        string brandSoftBg,
+        Geometry iconGeometry,
+        string pathPlaceholder,
+        string fileFilter)
+    {
+        Key = key;
+        Name = name;
+        ShortName = shortName;
+        KindLabel = kindLabel;
+        Subtitle = subtitle;
+        IsCli = isCli;
+        BrandColor = brandColor;
+        BrandSoftBg = brandSoftBg;
+        IconGeometry = iconGeometry;
+        PathPlaceholder = pathPlaceholder;
+        FileFilter = fileFilter;
+    }
+
+    public void SetConfigSilently(bool enabled, string manualPath)
+    {
+        _suppressEvents = true;
+        try
+        {
+            IsEnabled = enabled;
+            ManualPathInput = manualPath;
+            HasManualPath = !string.IsNullOrWhiteSpace(manualPath);
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+    }
+
+    partial void OnIsEnabledChanged(bool value)
+    {
+        if (!_suppressEvents)
+            EnabledToggled?.Invoke(this);
+    }
+
+    partial void OnManualPathInputChanged(string value)
+    {
+        HasManualPath = !string.IsNullOrWhiteSpace(value);
+        if (!_suppressEvents)
+            ManualPathEdited?.Invoke(this);
+    }
+
+    public void ApplyDiscovery(ClientTargetDiscovery d)
+    {
+        DetectionStatus = d.Status;
+        IsInstalled = d.IsFound;
+        PrimaryExePath = d.PrimaryPath;
+        CanLaunch = d.IsFound && !string.IsNullOrWhiteSpace(d.PrimaryPath) && File.Exists(d.PrimaryPath);
+        IsNpmWrapperWarning = d.IsNpmWrapperOnly;
+
+        (DetectionBadgeText, DetectionBadgeKind) = d.Status switch
+        {
+            ClientDetectionStatus.AutoDetected when d.IsNpmWrapperOnly => ("npm 脚本版", "warning"),
+            ClientDetectionStatus.AutoDetected => ("自动发现", "success"),
+            ClientDetectionStatus.ManualValid when d.IsNpmWrapperOnly => ("npm 脚本版", "warning"),
+            ClientDetectionStatus.ManualValid => ("手动指定", "info"),
+            ClientDetectionStatus.ManualMissing => ("路径无效", "error"),
+            _ => ("未检测到", "muted"),
+        };
+
+        SummaryText = d.SourceHint;
+        DetectedDisplay = d.DetectedPaths.Count switch
+        {
+            0 => "",
+            1 => d.DetectedPaths[0],
+            _ => $"{d.DetectedPaths[0]}  （另有 {d.DetectedPaths.Count - 1} 处）",
+        };
+        DetectedTooltip = d.DetectedPaths.Count > 0 ? string.Join("\n", d.DetectedPaths) : d.SourceHint;
+    }
+
+    public void ApplyRuntimeState(AiProcessTelemetry proc, bool proxyRunning)
+    {
+        IsProcessRunning = proc.IsRunning;
+        IsActivelyProxied = proxyRunning && IsEnabled;
+
+        if (proc.IsRunning)
+        {
+            ProcessBadgeText = $"● 运行中 · {proc.TotalCount} 进程 (PID {proc.PrimaryPid})";
+            ProcessBadgeFg = "#10B981";
+            ProcessBadgeBg = "#2010B981";
+        }
+        else if (!IsInstalled)
+        {
+            ProcessBadgeText = "未安装";
+            ProcessBadgeFg = "#64748B";
+            ProcessBadgeBg = "#1864748B";
+        }
+        else if (IsCli)
+        {
+            ProcessBadgeText = "⌘ 终端就绪";
+            ProcessBadgeFg = "#0EA5E9";
+            ProcessBadgeBg = "#1E0EA5E9";
+        }
+        else
+        {
+            ProcessBadgeText = "○ 未运行";
+            ProcessBadgeFg = "#64748B";
+            ProcessBadgeBg = "#1A64748B";
+        }
+
+        if (proxyRunning && IsEnabled)
+        {
+            ProxyBadgeText = "⚡ 代理分流中";
+            ProxyBadgeFg = "#10B981";
+            ProxyBadgeBg = "#2010B981";
+            StatusStripOpacity = 1.0;
+            ShowStatusStripDot = true;
+            StatusStripDotColor = "#10B981";
+        }
+        else if (IsEnabled)
+        {
+            ProxyBadgeText = "🛡 已纳入配置";
+            ProxyBadgeFg = BrandColor;
+            ProxyBadgeBg = BrandSoftBg;
+            StatusStripOpacity = IsInstalled ? 0.84 : 0.62;
+            ShowStatusStripDot = proc.IsRunning;
+            StatusStripDotColor = "#F59E0B";
+        }
+        else
+        {
+            ProxyBadgeText = "未启用代理";
+            ProxyBadgeFg = "#64748B";
+            ProxyBadgeBg = "#1864748B";
+            StatusStripOpacity = 0.30;
+            ShowStatusStripDot = false;
+            StatusStripDotColor = "#64748B";
+        }
+
+        var pathLine = string.IsNullOrWhiteSpace(PrimaryExePath) ? "路径：未检测到" : $"路径：{PrimaryExePath}";
+        StatusStripTooltip = $"{Name}（{KindLabel}）\n运行状态：{ProcessBadgeText}\n代理状态：{ProxyBadgeText}\n{pathLine}";
     }
 }
 

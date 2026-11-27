@@ -127,6 +127,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Dashboard.LaunchClientRequested += LaunchClientByTargetAsync;
         Dashboard.ActiveAccountDetected += UpdateActiveAccount;
         Accounts.ActiveAccountDetected += UpdateActiveAccount;
+        ProxyVm.TargetsConfigChanged += () => Dashboard.RefreshProxySummary();
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
             var result = await Accounts.RefreshAllSilentlyAsync();

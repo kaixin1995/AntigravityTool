@@ -10,10 +10,11 @@ using Core.Proxy.Controller;
 namespace AntigravityManager.App.Services;
 
 /// <summary>
-/// 一键快速启动本机已安装的 Antigravity 客户端（Desktop / IDE / agy CLI）。
-/// 1. 启动前检测进程代理状态：若未启动或正在重连，弹出主题化 ProxyLaunchGuardDialog；
+/// 一键快速启动本机已安装的 AI 客户端（Antigravity Desktop / IDE / agy CLI / Claude / Codex）。
+/// 1. 启动前检测进程代理状态：若需走代理且代理未启动或正在重连，弹出主题化 ProxyLaunchGuardDialog；
 /// 2. 代理刚启动（无论是弹窗内一键开启还是用户刚手动点启动）均强制等待至少 2.0 秒驱动分流通道稳定期，
-///    确保客户端首包（DNS 与 loadCodeAssist）100% 走代理，杜绝“刚开代理就启动软件导致拉不到模型”。
+///    确保客户端首包 100% 走代理；
+/// 3. Antigravity 桌面版在增强开启时自动附加仅本机可连的调试端口参数。
 /// </summary>
 public static class ClientLauncherService
 {
@@ -46,38 +47,8 @@ public static class ClientLauncherService
             return false;
         }
 
-        var proxyState = AppServices.Proxy?.State ?? ProxyState.Stopped;
-        if (proxyState != ProxyState.Started)
-        {
-            bool isReconnecting = proxyState == ProxyState.Reconnecting;
-            var dlg = new ProxyLaunchGuardDialog(name, isReconnecting, startProxyAsync, MinimumPostStartSettleMs);
-            if (Application.Current?.MainWindow is { IsVisible: true } owner)
-                dlg.Owner = owner;
-
-            var ok = dlg.ShowDialog();
-            if (ok != true || dlg.Choice == ProxyLaunchGuardChoice.Cancel)
-                return false;
-        }
-        else
-        {
-            // 用户刚手动点击「启动代理」随即立刻点「快速启动」：自动补足剩余的 2 秒驱动通道稳定期
-            var startedAt = AppServices.Proxy?.LastStartedAt;
-            if (startedAt.HasValue)
-            {
-                var elapsedMs = (DateTimeOffset.UtcNow - startedAt.Value).TotalMilliseconds;
-                int remainMs = (int)Math.Ceiling(MinimumPostStartSettleMs - elapsedMs);
-                if (remainMs > 80)
-                {
-                    toast?.Invoke($"进程代理刚启动，正在等待拦截通道稳定（{remainMs / 1000.0:0.0}s）后打开 {name}…");
-                    await Task.Delay(remainMs);
-                    if ((AppServices.Proxy?.State ?? ProxyState.Stopped) != ProxyState.Started)
-                    {
-                        toast?.Invoke($"进程代理未能保持运行，已取消打开 {name}");
-                        return false;
-                    }
-                }
-            }
-        }
+        if (!await EnsureProxyReadyIfRequiredAsync(name, requireProxyGuard: true, startProxyAsync, toast))
+            return false;
 
         // 用户确认要打开之后、真正启动之前：需要时先关掉正在运行的客户端（带调试端口重启以启用增强）
         if (closeRunningFirst)
@@ -86,10 +57,91 @@ public static class ClientLauncherService
             await Task.Run(() => ProcessKiller.CloseTargetClientAsync(ideTarget: target == SwitchTarget.Ide));
         }
 
+        string extraArgs = target == SwitchTarget.Classic ? DebugPortArgumentsFor(exePath) : "";
+        return StartExecutable(name, exePath, isCli: target == SwitchTarget.Agy, extraArgs, toast);
+    }
+
+    /// <summary>
+    /// 通用多 AI 客户端启动入口（支持 Antigravity / Claude / Codex 桌面端与 CLI）：
+    /// - 当该客户端勾选纳入代理且代理未启动时，自动弹出预热守卫并等待 2.0 秒分流稳定；
+    /// - 未勾选代理时直接启动，不打扰直连工作流；
+    /// - 若目标为 Antigravity 桌面版且增强开启，自动附加调试端口参数。
+    /// </summary>
+    public static async Task<bool> LaunchClientAsync(
+        string displayName,
+        string? exePath,
+        bool isCli,
+        bool requireProxyGuard,
+        Func<Task> startProxyAsync,
+        Action<string>? toast = null)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            toast?.Invoke($"{displayName} 未安装或路径无效，无法启动");
+            return false;
+        }
+
+        if (!await EnsureProxyReadyIfRequiredAsync(displayName, requireProxyGuard, startProxyAsync, toast))
+            return false;
+
+        string extraArgs = !isCli ? DebugPortArgumentsFor(exePath) : "";
+        return StartExecutable(displayName, exePath, isCli, extraArgs, toast);
+    }
+
+    private static async Task<bool> EnsureProxyReadyIfRequiredAsync(
+        string displayName,
+        bool requireProxyGuard,
+        Func<Task> startProxyAsync,
+        Action<string>? toast)
+    {
+        if (!requireProxyGuard)
+            return true;
+
+        var proxyState = AppServices.Proxy?.State ?? ProxyState.Stopped;
+        if (proxyState != ProxyState.Started)
+        {
+            bool isReconnecting = proxyState == ProxyState.Reconnecting;
+            var dlg = new ProxyLaunchGuardDialog(displayName, isReconnecting, startProxyAsync, MinimumPostStartSettleMs);
+            if (Application.Current?.MainWindow is { IsVisible: true } owner)
+                dlg.Owner = owner;
+
+            var ok = dlg.ShowDialog();
+            if (ok != true || dlg.Choice == ProxyLaunchGuardChoice.Cancel)
+                return false;
+            return true;
+        }
+
+        // 用户刚手动点击「启动代理」随即立刻点「快速启动」：自动补足剩余的 2 秒驱动通道稳定期
+        var startedAt = AppServices.Proxy?.LastStartedAt;
+        if (startedAt.HasValue)
+        {
+            var elapsedMs = (DateTimeOffset.UtcNow - startedAt.Value).TotalMilliseconds;
+            int remainMs = (int)Math.Ceiling(MinimumPostStartSettleMs - elapsedMs);
+            if (remainMs > 80)
+            {
+                toast?.Invoke($"进程代理刚启动，正在等待拦截通道稳定（{remainMs / 1000.0:0.0}s）后打开 {displayName}…");
+                await Task.Delay(remainMs);
+                if ((AppServices.Proxy?.State ?? ProxyState.Stopped) != ProxyState.Started)
+                {
+                    toast?.Invoke($"进程代理未能保持运行，已取消打开 {displayName}");
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static bool StartExecutable(
+        string displayName,
+        string exePath,
+        bool isCli,
+        string extraArguments,
+        Action<string>? toast)
+    {
         try
         {
-            bool withDebugPort = target == SwitchTarget.Classic && DebugPortArgumentsFor(exePath).Length > 0;
-            if (target == SwitchTarget.Agy)
+            bool withDebugPort = !string.IsNullOrEmpty(extraArguments);
+            if (isCli)
             {
                 var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
@@ -105,24 +157,24 @@ public static class ClientLauncherService
             }
             else
             {
-                // 增强功能开启时让客户端开一个仅本机可连的调试端口，注入脚本经它进入界面
+                // 增强功能开启时让 Antigravity 客户端开一个仅本机可连的调试端口，注入脚本经它进入界面
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = withDebugPort ? DebugPortArgument : "",
+                    Arguments = extraArguments,
                     WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
                     UseShellExecute = true,
                 });
             }
 
-            AppLog.Info($"[快速启动] 已启动 {name}：{exePath}{(withDebugPort ? "（带调试端口）" : "")}");
-            toast?.Invoke($"已打开 {name}");
+            AppLog.Info($"[快速启动] 已启动 {displayName}：{exePath}{(withDebugPort ? "（带调试端口）" : "")}");
+            toast?.Invoke($"已打开 {displayName}");
             return true;
         }
         catch (Exception ex)
         {
-            AppLog.Error($"[快速启动] 启动 {name} 失败：{ex.Message}", ex);
-            toast?.Invoke($"启动 {name} 失败：{ex.Message}");
+            AppLog.Error($"[快速启动] 启动 {displayName} 失败：{ex.Message}", ex);
+            toast?.Invoke($"启动 {displayName} 失败：{ex.Message}");
             return false;
         }
     }

@@ -471,7 +471,13 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                <TextBlock Text="进程代理实况" Style="{DynamicResource TextSection}"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="进程代理实况" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                                    <Border Style="{DynamicResource BadgeInfo}" Margin="8,0,0,0" Padding="7,1.5" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ProxyTargetsSummary}" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.Primary}"/>
+                                    </Border>
+                                </StackPanel>
                                 <TextBlock Text="{Binding TotalTrafficText}" FontFamily="{StaticResource Font.Mono}" FontSize="11"
                                            Style="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
                             </StackPanel>

@@ -217,4 +217,145 @@ public class ProxyRuleComposerTests
             try { Directory.Delete(tmp, true); } catch { }
         }
     }
+
+    [Fact]
+    public void Compose_ClaudeAndCodexEnabled_GeneratesValidAndAccurateRules()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = false;
+        cfg.Proxy.Targets.ProxyCli = false;
+        cfg.Proxy.Targets.ProxyClaudeDesktop = true;
+        cfg.Proxy.Targets.ProxyClaudeCli = true;
+        cfg.Proxy.Targets.ProxyCodexDesktop = true;
+        cfg.Proxy.Targets.ProxyCodexCli = true;
+
+        var discovery = new Core.Common.Discovery.ClientDiscoveryResult(
+            Desktop: Core.Common.Discovery.ClientTargetDiscovery.Empty(),
+            Cli: Core.Common.Discovery.ClientTargetDiscovery.Empty(),
+            ClaudeDesktop: new Core.Common.Discovery.ClientTargetDiscovery(
+                Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+                @"C:\Users\me\AppData\Local\AnthropicClaude\app-1.2.0\claude.exe",
+                new[] { @"C:\Users\me\AppData\Local\AnthropicClaude\app-1.2.0\claude.exe" },
+                "已自动扫描发现"),
+            ClaudeCli: new Core.Common.Discovery.ClientTargetDiscovery(
+                Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+                @"C:\Users\me\.local\bin\claude.exe",
+                new[] { @"C:\Users\me\.local\bin\claude.exe" },
+                "已自动发现原生二进制"),
+            CodexDesktop: new Core.Common.Discovery.ClientTargetDiscovery(
+                Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+                @"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.42.0_x64__abc123\app\Codex.exe",
+                new[] { @"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.42.0_x64__abc123\app\Codex.exe" },
+                "已自动扫描发现"),
+            CodexCli: new Core.Common.Discovery.ClientTargetDiscovery(
+                Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+                @"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex.exe",
+                new[] { @"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex.exe" },
+                "已自动发现原生二进制"));
+
+        var composed = ProxyRuleComposer.Compose(cfg.Proxy, discovery, @"D:\Apps\AntigravityManager.exe");
+
+        Assert.All(composed.Handle, r => Assert.True(RuleValidator.ValidatePattern(r.Pattern).Valid, r.Pattern));
+        Assert.All(composed.Bypass, r => Assert.True(RuleValidator.ValidatePattern(r.Pattern).Valid, r.Pattern));
+
+        Assert.Contains(composed.Handle, r => r.Source == "Claude Desktop");
+        Assert.Contains(composed.Handle, r => r.Source == "Claude Code CLI");
+        Assert.Contains(composed.Handle, r => r.Source == "Codex Desktop");
+        Assert.Contains(composed.Handle, r => r.Source == "Codex CLI");
+
+        // Claude Code CLI 在 ~/.local/bin 下仅精确匹配 claude.exe，绝不误伤同目录工具
+        var claudeCliRule = Assert.Single(composed.Handle, r => r.Source == "Claude Code CLI");
+        Assert.Matches(claudeCliRule.Pattern, @"C:\Users\me\.local\bin\claude.exe");
+        Assert.Matches(claudeCliRule.Pattern, @"\Device\HarddiskVolume3\Users\me\.local\bin\claude.exe");
+        Assert.DoesNotMatch(claudeCliRule.Pattern, @"C:\Users\me\.local\bin\python.exe");
+
+        // Codex Desktop MSIX 兜底正则跨版本哈希升级依然生效
+        Assert.Matches(ProxyRuleComposer.CodexDesktopFallbackMsixPattern,
+            @"\Device\HarddiskVolume3\Program Files\WindowsApps\OpenAI.Codex_2.9.99.0_x64__newHash\app\Codex.exe");
+
+        // Codex CLI 精确命中 npm vendor 里的原生 codex.exe，绝不拦截 node.exe
+        var codexCliRule = Assert.Single(composed.Handle, r => r.Source == "Codex CLI");
+        Assert.Matches(codexCliRule.Pattern,
+            @"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex.exe");
+        Assert.DoesNotMatch(codexCliRule.Pattern, @"C:\Program Files\nodejs\node.exe");
+    }
+
+    [Fact]
+    public void Compose_ClaudeCliOnly_SkipsNpmCmdAndDoesNotInterceptClaudeDesktop()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = false;
+        cfg.Proxy.Targets.ProxyCli = false;
+        cfg.Proxy.Targets.ProxyClaudeDesktop = false;
+        cfg.Proxy.Targets.ProxyClaudeCli = true;
+
+        var discovery = new Core.Common.Discovery.ClientDiscoveryResult(
+            Desktop: Core.Common.Discovery.ClientTargetDiscovery.Empty(),
+            Cli: Core.Common.Discovery.ClientTargetDiscovery.Empty(),
+            ClaudeCli: new Core.Common.Discovery.ClientTargetDiscovery(
+                Core.Common.Discovery.ClientDetectionStatus.AutoDetected,
+                @"C:\Users\me\AppData\Roaming\npm\claude.cmd",
+                new[] { @"C:\Users\me\AppData\Roaming\npm\claude.cmd" },
+                "检测到 npm 脚本版",
+                IsNpmWrapperOnly: true));
+
+        var composed = ProxyRuleComposer.Compose(cfg.Proxy, discovery, @"D:\Apps\AntigravityManager.exe");
+
+        // 绝不能为 .cmd 或 node.exe 生成拦截规则
+        Assert.DoesNotContain(composed.Handle, r => r.Pattern.Contains("claude\\.cmd", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(composed.Handle, r => r.Pattern.Contains("node", StringComparison.OrdinalIgnoreCase));
+        // 仅开启 Claude Code CLI 时，兜底规则命中 .local\bin\claude.exe 但绝不误伤 Claude Desktop
+        Assert.Contains(composed.Handle, r => System.Text.RegularExpressions.Regex.IsMatch(
+            @"C:\Users\me\.local\bin\claude.exe", r.Pattern));
+        Assert.DoesNotContain(composed.Handle, r => System.Text.RegularExpressions.Regex.IsMatch(
+            @"C:\Users\me\AppData\Local\AnthropicClaude\app-1.0.0\claude.exe", r.Pattern));
+    }
+
+    [Fact]
+    public void ClientDiscovery_ResolvesCodexNativeBinaryInsideNpmAndDistinguishesPaths()
+    {
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsClaudeDesktopPath(@"C:\Users\me\AppData\Local\AnthropicClaude\claude.exe"));
+        Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsClaudeDesktopPath(@"C:\Users\me\.local\bin\claude.exe"));
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0_x64__abc\app\Codex.exe"));
+        Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Users\me\.cargo\bin\codex.exe"));
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsScriptOrNodeWrapperPath(@"C:\Users\me\AppData\Roaming\npm\claude.cmd"));
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsScriptOrNodeWrapperPath(@"C:\Program Files\nodejs\node.exe"));
+        Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsScriptOrNodeWrapperPath(@"C:\Users\me\.local\bin\claude.exe"));
+
+        var tmp = Path.Combine(Path.GetTempPath(), "agm-codex-npm-" + Guid.NewGuid().ToString("N"));
+        var nativeDir = Path.Combine(tmp, "node_modules", "@openai", "codex", "vendor", "x86_64-pc-windows-msvc", "codex");
+        Directory.CreateDirectory(nativeDir);
+        try
+        {
+            var nativeExe = Path.Combine(nativeDir, "codex.exe");
+            var cmdShim = Path.Combine(tmp, "codex.cmd");
+            File.WriteAllBytes(nativeExe, Array.Empty<byte>());
+            File.WriteAllText(cmdShim, "@echo off");
+
+            var discovered = Core.Common.Discovery.ClientDiscoveryService.DiscoverCodexCli(cmdShim);
+            Assert.Equal(Core.Common.Discovery.ClientDetectionStatus.ManualValid, discovered.Status);
+            Assert.False(discovered.IsNpmWrapperOnly);
+            Assert.Equal(nativeExe, discovered.PrimaryPath, ignoreCase: true);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ProxyTargetsConfig_LegacyJsonDeserialization_PreservesDefaults()
+    {
+        const string legacyJson = """{"ProxyDesktop":true,"ProxyCli":false}""";
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<Core.Common.Config.ProxyTargetsConfig>(legacyJson)!;
+        Assert.True(parsed.ProxyDesktop);
+        Assert.False(parsed.ProxyCli);
+        Assert.False(parsed.ProxyClaudeDesktop);
+        Assert.False(parsed.ProxyClaudeCli);
+        Assert.False(parsed.ProxyCodexDesktop);
+        Assert.False(parsed.ProxyCodexCli);
+        Assert.Equal(1, parsed.CountEnabled());
+    }
 }

@@ -195,7 +195,7 @@
         </Setter>
     </Style>
 
-    <!-- ===== 左侧边栏导航按钮（上下内边距 9：7 个导航项在最小窗口高度 680 下也放得下） ===== -->
+    <!-- ===== 左侧边栏导航按钮（上下内边距 8：7 个导航项在最小窗口高度 680 及 150%-225% 缩放下均留足余量） ===== -->
     <Style x:Key="SidebarNavButton" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource Font.Sans}"/>
         <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
@@ -206,7 +206,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="bd" Background="Transparent" CornerRadius="10" Padding="12,9">
+                    <Border x:Name="bd" Background="Transparent" CornerRadius="10" Padding="12,8">
                         <Grid>
                             <Border x:Name="pill" Width="3" Height="18" CornerRadius="2"
                                     Background="{DynamicResource Brush.Primary}"
@@ -371,6 +371,89 @@
 
     <!-- 兼容 Check 样式名指向 ToggleSwitch -->
     <Style x:Key="Check" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}"/>
+
+    <!-- ===== ClaudeYes 风格大号代理电源总开关（仅负责一键启停透明代理） ===== -->
+    <Style x:Key="BigPowerToggleButton" TargetType="Button">
+        <Setter Property="Width" Value="118"/>
+        <Setter Property="Height" Value="62"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid>
+                        <Border x:Name="track" CornerRadius="31"
+                                Background="{DynamicResource Brush.Base3}"
+                                BorderBrush="{DynamicResource Brush.BorderHover}"
+                                BorderThickness="1.5">
+                            <Grid Margin="6">
+                                <!-- 左侧电源圆形滑块（关闭态在左，开启态在右） -->
+                                <Border x:Name="knob" Width="48" Height="48" CornerRadius="24"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                                        Background="{DynamicResource Brush.Base2}"
+                                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.22" Color="#000000"/>
+                                    </Border.Effect>
+                                    <Path x:Name="powerIcon" Width="22" Height="22" Stretch="Uniform"
+                                          Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="2.2"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M12,2 V11 M6.34,6.34 A8,8 0 1,0 17.66,6.34"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="track" Property="Opacity" Value="0.93"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="track" Property="Opacity" Value="0.82"/>
+                        </Trigger>
+                        <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                            <Setter TargetName="track" Property="BorderBrush" Value="#10B981"/>
+                            <Setter TargetName="track" Property="Background">
+                                <Setter.Value>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#10B981" Offset="0"/>
+                                        <GradientStop Color="#059669" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Setter.Value>
+                            </Setter>
+                            <Setter TargetName="track" Property="Effect">
+                                <Setter.Value>
+                                    <DropShadowEffect BlurRadius="18" ShadowDepth="0" Opacity="0.38" Color="#10B981"/>
+                                </Setter.Value>
+                            </Setter>
+                            <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+                            <Setter TargetName="knob" Property="Background" Value="#FFFFFF"/>
+                            <Setter TargetName="knob" Property="BorderBrush" Value="Transparent"/>
+                            <Setter TargetName="powerIcon" Property="Stroke" Value="#059669"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsReconnecting}" Value="True">
+                            <Setter TargetName="track" Property="BorderBrush" Value="#F59E0B"/>
+                            <Setter TargetName="track" Property="Background">
+                                <Setter.Value>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#F59E0B" Offset="0"/>
+                                        <GradientStop Color="#D97706" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Setter.Value>
+                            </Setter>
+                            <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+                            <Setter TargetName="knob" Property="Background" Value="#FFFFFF"/>
+                            <Setter TargetName="knob" Property="BorderBrush" Value="Transparent"/>
+                            <Setter TargetName="powerIcon" Property="Stroke" Value="#D97706"/>
+                        </DataTrigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="track" Property="Opacity" Value="0.55"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 
     <!-- ===== 徽章 ===== -->
     <Style x:Key="BadgeBase" TargetType="Border">

@@ -39,6 +39,17 @@ public static class ProxyRuleComposer
     public const string DesktopFallbackLsPattern = @"[Ll]anguage_server[^\\]*(\.[Ee][Xx][Ee])?$";
     public const string CliFallbackPattern = @"(^|\\)([Aa][Gg][Yy]|[Aa]ntigravity[-_]?[Cc][Ll][Ii])(\.[Ee][Xx][Ee])?$";
 
+    public const string ClaudeDesktopFallbackDirPattern = @"\\[Aa]nthropic[Cc]laude\\";
+    public const string ClaudeDesktopFallbackMsixPattern = @"\\[Ww]indows[Aa]pps\\[Cc]laude_[^\\]*\\";
+    public const string ClaudeDesktopFallbackFolderPattern = @"\\[Cc]laude([\s._-]*[Dd]esktop)\\";
+    public const string ClaudeCliFallbackPathPattern = @"(\\.local\\bin|\\claude-code|\\.claude\\(local|bin)|\\scoop\\(shims|apps\\claude-code[^\\]*))\\[Cc]laude(\.[Ee][Xx][Ee])?$";
+    public const string ClaudeCliFallbackExePattern = @"(^|\\)[Cc]laude[-_][Cc]ode(\.[Ee][Xx][Ee])?$";
+
+    public const string CodexDesktopFallbackMsixPattern = @"\\[Ww]indows[Aa]pps\\[Oo]pen[Aa][Ii]\.[Cc]odex[^\\]*\\";
+    public const string CodexDesktopFallbackDirPattern = @"\\([Oo]pen[Aa][Ii][\s._-]*[Cc]odex|[Cc]odex[\s._-]*[Dd]esktop)\\";
+    public const string CodexCliFallbackPathPattern = @"(\\.local\\bin|\\.cargo\\bin|\\.codex\\bin|@openai\\codex\\vendor\\[^\\]+(\\[^\\]+)?|\\scoop\\(shims|apps\\codex[^\\]*))\\[Cc]odex(-[^\\]+)?(\.[Ee][Xx][Ee])?$";
+    public const string CodexCliFallbackExePattern = @"(^|\\)[Cc]odex-[^\\]+(\.[Ee][Xx][Ee])?$";
+
     public static ComposedProxyRules Compose(
         ProxySectionConfig proxyConfig,
         ClientDiscoveryResult discovery,
@@ -91,7 +102,64 @@ public static class ProxyRuleComposer
             AddHandle(CliFallbackPattern, "CLI 兜底", isAuto: true);
         }
 
-        // 3. 当前启用的规则组（内置 Antigravity 组已由上方双目标精细接管，仅合并用户新增条目）
+        // 3. Claude Desktop 目标（AnthropicClaude / MSIX 桌面端与子进程）
+        if (targets.ProxyClaudeDesktop)
+        {
+            foreach (var p in discovery.EffectiveClaudeDesktop.DetectedPaths)
+            {
+                var regex = BuildRuleForClientPath(p, isCli: false);
+                if (!string.IsNullOrEmpty(regex))
+                    AddHandle(regex, "Claude Desktop", isAuto: true);
+            }
+            AddHandle(ClaudeDesktopFallbackDirPattern, "Claude Desktop 兜底", isAuto: true);
+            AddHandle(ClaudeDesktopFallbackMsixPattern, "Claude Desktop 兜底", isAuto: true);
+            AddHandle(ClaudeDesktopFallbackFolderPattern, "Claude Desktop 兜底", isAuto: true);
+        }
+
+        // 4. Claude Code CLI 目标（仅拦截原生 claude.exe，绝不拦截 .cmd 或全局 node.exe）
+        if (targets.ProxyClaudeCli)
+        {
+            foreach (var p in discovery.EffectiveClaudeCli.DetectedPaths)
+            {
+                if (ClientDiscoveryService.IsScriptOrNodeWrapperPath(p))
+                    continue;
+                var regex = BuildRuleForClientPath(p, isCli: true);
+                if (!string.IsNullOrEmpty(regex))
+                    AddHandle(regex, "Claude Code CLI", isAuto: true);
+            }
+            AddHandle(ClaudeCliFallbackPathPattern, "Claude Code CLI 兜底", isAuto: true);
+            AddHandle(ClaudeCliFallbackExePattern, "Claude Code CLI 兜底", isAuto: true);
+        }
+
+        // 5. Codex Desktop 目标（Microsoft Store OpenAI.Codex / 独立桌面端）
+        if (targets.ProxyCodexDesktop)
+        {
+            foreach (var p in discovery.EffectiveCodexDesktop.DetectedPaths)
+            {
+                var regex = BuildRuleForClientPath(p, isCli: false);
+                if (!string.IsNullOrEmpty(regex))
+                    AddHandle(regex, "Codex Desktop", isAuto: true);
+            }
+            AddHandle(CodexDesktopFallbackMsixPattern, "Codex Desktop 兜底", isAuto: true);
+            AddHandle(CodexDesktopFallbackDirPattern, "Codex Desktop 兜底", isAuto: true);
+        }
+
+        // 6. Codex CLI 目标（原生 Rust codex.exe 二进制，含 npm @openai/codex 内置二进制）
+        if (targets.ProxyCodexCli)
+        {
+            foreach (var p in discovery.EffectiveCodexCli.DetectedPaths)
+            {
+                if (ClientDiscoveryService.IsScriptOrNodeWrapperPath(p))
+                    continue;
+                var regex = BuildRuleForClientPath(p, isCli: true);
+                if (!string.IsNullOrEmpty(regex))
+                    AddHandle(regex, "Codex CLI", isAuto: true);
+            }
+            AddHandle(CodexCliFallbackPathPattern, "Codex CLI 兜底", isAuto: true);
+            AddHandle(CodexCliFallbackExePattern, "Codex CLI 兜底", isAuto: true);
+        }
+
+        // 7. 当前启用的规则组（内置 Antigravity 组已由上方精细目标接管，仅合并用户新增条目）
         var active = proxyConfig.RuleSets.FirstOrDefault(r => r.Id == proxyConfig.ActiveRuleSetId && r.Enabled)
             ?? proxyConfig.RuleSets.FirstOrDefault(r => r.Enabled);
         if (active is not null)
@@ -107,7 +175,7 @@ public static class ProxyRuleComposer
             }
         }
 
-        // 4. 防回环保护：内核驱动层仅绕过本程序自身转发器进程（避免 Redirector.bin 转发上游 SOCKS5 时死循环）；
+        // 8. 防回环保护：内核驱动层仅绕过本程序自身转发器进程（避免 Redirector.bin 转发上游 SOCKS5 时死循环）；
         //    本程序自身的 OAuth 登录与配额拉取走独立的应用层 SelfProxyMode，不受此内核绕过限制。
         if (!string.IsNullOrWhiteSpace(appSelfPath))
         {

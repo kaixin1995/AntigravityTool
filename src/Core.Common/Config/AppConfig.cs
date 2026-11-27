@@ -110,7 +110,7 @@ public static class SelfProxyModes
 }
 
 /// <summary>
-/// 进程代理目标客户端配置：支持 Antigravity Desktop 与 Google Antigravity CLI 独立开关及手动路径覆写。
+/// 进程代理目标客户端配置：支持 Antigravity / Claude / Codex 共 6 个桌面端与 CLI 的独立开关及手动路径覆写。
 /// 路径留空时自动扫描本机安装；若便携版/自定义目录未扫到，可手动指定 .exe 或安装目录。
 /// </summary>
 public class ProxyTargetsConfig
@@ -120,6 +120,42 @@ public class ProxyTargetsConfig
 
     public bool ProxyCli { get; set; } = true;
     public string? CliPath { get; set; }
+
+    public bool ProxyClaudeDesktop { get; set; } = false;
+    public string? ClaudeDesktopPath { get; set; }
+
+    public bool ProxyClaudeCli { get; set; } = false;
+    public string? ClaudeCliPath { get; set; }
+
+    public bool ProxyCodexDesktop { get; set; } = false;
+    public string? CodexDesktopPath { get; set; }
+
+    public bool ProxyCodexCli { get; set; } = false;
+    public string? CodexCliPath { get; set; }
+
+    public int CountEnabled()
+    {
+        int count = 0;
+        if (ProxyDesktop) count++;
+        if (ProxyCli) count++;
+        if (ProxyClaudeDesktop) count++;
+        if (ProxyClaudeCli) count++;
+        if (ProxyCodexDesktop) count++;
+        if (ProxyCodexCli) count++;
+        return count;
+    }
+
+    public List<string> GetEnabledDisplayNames()
+    {
+        var list = new List<string>(6);
+        if (ProxyDesktop) list.Add("Antigravity Desktop");
+        if (ProxyCli) list.Add("agy CLI");
+        if (ProxyClaudeDesktop) list.Add("Claude Desktop");
+        if (ProxyClaudeCli) list.Add("Claude Code CLI");
+        if (ProxyCodexDesktop) list.Add("Codex Desktop");
+        if (ProxyCodexCli) list.Add("Codex CLI");
+        return list;
+    }
 }
 
 public class UpstreamProxyConfig
