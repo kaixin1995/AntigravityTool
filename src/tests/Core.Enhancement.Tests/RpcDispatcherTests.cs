@@ -29,19 +29,22 @@ public class RpcDispatcherTests : IDisposable
         _appData = Path.Combine(_root, "antigravity");
         _data = Path.Combine(_root, "enhancement");
         ConversationFixture.Create(_appData);
-        _rpc = new EnhancementRpcDispatcher(new EnhancementRpcOptions
-        {
-            Settings = _settings,
-            AntigravityDataDirectory = _appData,
-            DataDirectory = _data,
-            // 只有 1 个已知账号时，账号时间线从 0 起算，历史请求都算在当前账号头上
-            KnownAccountCount = () => 1,
-            Now = () => FixedNow,
-            SendHttp = (request, _) => Task.FromResult(_respond?.Invoke(request) ?? new HttpResponseMessage(HttpStatusCode.NotFound)),
-        });
+        _rpc = new EnhancementRpcDispatcher(Options(() => FixedNow));
     }
 
     public void Dispose() => TestSupport.DeleteDirectory(_root);
+
+    /// <summary>与本类共用的分发器配置；时钟可替换，用来模拟"看板缓存已过期"。</summary>
+    private EnhancementRpcOptions Options(Func<double> now) => new()
+    {
+        Settings = _settings,
+        AntigravityDataDirectory = _appData,
+        DataDirectory = _data,
+        // 只有 1 个已知账号时，账号时间线从 0 起算，历史请求都算在当前账号头上
+        KnownAccountCount = () => 1,
+        Now = now,
+        SendHttp = (request, _) => Task.FromResult(_respond?.Invoke(request) ?? new HttpResponseMessage(HttpStatusCode.NotFound)),
+    };
 
     private static JsonElement Call(string method, params (string Name, string Json)[] fields)
     {
@@ -143,6 +146,57 @@ public class RpcDispatcherTests : IDisposable
         Assert.Equal(new[] { "person@example.com" }, dashboard["accountEmails"]!.AsArray().Select(email => email!.GetValue<string>()).ToArray());
         Assert.IsType<JsonArray>(dashboard["days"]);
         Assert.True(File.Exists(Path.Combine(_data, "account-timeline.json")));
+    }
+
+    [Fact]
+    public async Task Repeated_calls_give_the_same_reply_and_never_fail()
+    {
+        // 页面会反复调用这些接口：看板 30 秒后会重建，每次额度观测也都先用看板汇总请求。
+        // 曾经的缺陷：重建时把已经带着父节点的缓存对象再挂进结果数组，抛"节点已有父节点"，
+        // 于是看板和 30 秒之后的额度观测全部报错。只调用一次的测试发现不了。
+        double baseMs = ConversationFixture.Base.ToUnixTimeMilliseconds();
+        string groups = $$"""
+            [{"displayName":"Gemini","buckets":[
+              {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9,"resetTimeMs":{{baseMs + 4 * 3600 * 1000}}},
+              {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.7,"resetTimeMs":{{baseMs + 72 * 3600 * 1000}}}]}]
+            """;
+        var calls = new (string Method, (string Name, string Json)[] Fields)[]
+        {
+            ("state", [("conversationId", "\"conv-1\"")]),
+            ("subagents.stats", [("conversationIds", "[\"conv-1\"]")]),
+            ("dashboard", [("force", "true")]),
+            ("quota.observe", [("groups", groups), ("accountKey", "\"person@example.com\"")]),
+            ("sessions.search", [("query", "\"函数\""), ("scope", "\"all\"")]),
+            ("proxy.status", []),
+            ("update.status", []),
+            ("settings.get", []),
+        };
+        foreach (var (method, fields) in calls)
+        {
+            JsonObject first = (await Handle(method, fields))!;
+            for (int repeat = 2; repeat <= 3; repeat++)
+            {
+                JsonObject again = (await Handle(method, fields))!;
+                Assert.False(again.ContainsKey("error"), $"{method} 第 {repeat} 次调用出错：{again["error"]}");
+                Assert.Equal(first.ToJsonString(), again.ToJsonString());
+            }
+        }
+
+        // 看板直接连着生成两次也要一致
+        var dashboard = new UsageDashboard(new ConversationDatabaseReader(), () => FixedNow);
+        string built = dashboard.Build(_appData, force: true).ToJsonString();
+        Assert.Equal(built, dashboard.Build(_appData, force: true).ToJsonString());
+
+        // 不带强制刷新、但看板缓存已过期（30 秒）的重建路径：用一只会走的时钟
+        double clock = FixedNow;
+        var later = new EnhancementRpcDispatcher(Options(() => clock));
+        int requestsBefore = (await later.HandleAsync(Call("dashboard"), CancellationToken.None))!["totalRequests"]!.GetValue<int>();
+        clock += 31_000;
+        JsonObject after = (await later.HandleAsync(Call("dashboard"), CancellationToken.None))!;
+        Assert.Equal(requestsBefore, after["totalRequests"]!.GetValue<int>());
+        JsonObject observed = (await later.HandleAsync(
+            Call("quota.observe", ("groups", groups), ("accountKey", "\"person@example.com\"")), CancellationToken.None))!;
+        Assert.Equal(2, observed["estimates"]!.AsArray().Count);
     }
 
     [Fact]

@@ -123,8 +123,9 @@ internal sealed class UsageDashboard(ConversationDatabaseReader database, Func<d
                 }
             }
 
-            // Array.prototype.sort 是稳定排序；时间相同的事件保持原顺序
-            var requests = new JsonArray(unique.Values.OrderByDescending(request => Js.Finite(request["timestampMs"]) ?? 0).Select(request => (JsonNode)request).ToArray());
+            // Array.prototype.sort 是稳定排序；时间相同的事件保持原顺序。
+            // 必须用缓存的副本：直接把缓存对象挂进结果数组，它们就有了父节点，下次重建（30 秒后或强制刷新）再挂就会抛"节点已有父节点"
+            var requests = new JsonArray(unique.Values.OrderByDescending(request => Js.Finite(request["timestampMs"]) ?? 0).Select(request => (JsonNode)request.DeepClone()).ToArray());
             var days = new JsonArray();
             var dayCounters = new Dictionary<string, (JsonObject Day, double Requests, double Tokens)>(StringComparer.Ordinal);
             foreach (var request in requests)
