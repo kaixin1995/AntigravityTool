@@ -121,6 +121,26 @@
           const gens=Array.isArray(slice?.generatorMetadatasInSlice)?slice.generatorMetadatasInSlice:[];
           const lastGen=gens.at(-1);
           const genError=lastGen?.error?String(lastGen.error).trim().slice(0,180):'';
+          const estimateTextTokens=str=>{
+            if(typeof str!=='string'||!str.length)return 0;
+            let cjk=0;
+            for(let i=0;i<str.length;i++){
+              const c=str.charCodeAt(i);
+              if((c>=0x4e00&&c<=0x9fff)||(c>=0x3400&&c<=0x4dbf)||(c>=0x3000&&c<=0x303f)||(c>=0xff00&&c<=0xffef))cjk++;
+            }
+            return cjk*0.72+(str.length-cjk)/3.8;
+          };
+          const streamStepIndex=baseIdx+steps.length-1;
+          let streamTokens=0;
+          if(lastCase!=='userInput'){
+            streamTokens+=estimateTextTokens(val.thinking);
+            streamTokens+=estimateTextTokens(val.response);
+            if(typeof val.modifiedResponse==='string'&&val.modifiedResponse!==val.response)streamTokens+=estimateTextTokens(val.modifiedResponse);
+            for(const tc of toolCalls){
+              if(typeof tc?.argumentsJson==='string')streamTokens+=estimateTextTokens(tc.argumentsJson);
+              else if(typeof tc?.arguments==='string')streamTokens+=estimateTextTokens(tc.arguments);
+            }
+          }
           live={
             waiting,
             lastCase,
@@ -130,7 +150,9 @@
             toolCallCount:toolCalls.length,
             toolName,
             errorText,
-            genError
+            genError,
+            streamStepIndex,
+            streamTokens:Math.round(streamTokens*10)/10
           };
         }
       }
@@ -177,7 +199,10 @@
       const activeCid = location.pathname.match(/^\/c\/([^/]+)/)?.[1] || '';
       if (activeCid) {
         const exec = executionState(activeCid);
-        if (isActiveExec(exec)) ids.add(activeCid);
+        if (exec) {
+          if (isActiveExec(exec)) ids.add(activeCid);
+          else ids.delete(activeCid);
+        }
       }
     } catch {}
     return [...ids];

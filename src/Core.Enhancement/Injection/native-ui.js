@@ -110,7 +110,19 @@
       .agy-beam-fallback-svg[data-active=true]{opacity:1}
       @keyframes agy-beam-dash{from{stroke-dashoffset:0}to{stroke-dashoffset:-100}}
       .agy-beam-fallback-arc{animation:agy-beam-dash 2.8s linear infinite}
-      @media(prefers-reduced-motion:reduce){.agy-beam-fallback-arc{animation:none}}
+      @keyframes agy-running-row-pulse{0%,100%{box-shadow:inset 3.5px 0 0 #10b981,0 0 0 1px rgba(16,185,129,.34)}50%{box-shadow:inset 3.5px 0 0 #34d399,0 0 0 1px rgba(16,185,129,.62),0 0 12px rgba(16,185,129,.18)}}
+      @keyframes agy-running-dot-ping{0%{box-shadow:0 0 0 0 rgba(16,185,129,.75)}70%{box-shadow:0 0 0 5px rgba(16,185,129,0)}100%{box-shadow:0 0 0 0 rgba(16,185,129,0)}}
+      [data-agy-running-conv="1"]{position:relative;border-radius:8px;background:linear-gradient(90deg,rgba(16,185,129,.22) 0%,rgba(16,185,129,.08) 100%)!important;box-shadow:inset 3.5px 0 0 #10b981,0 0 0 1px rgba(16,185,129,.34);animation:agy-running-row-pulse 2s ease-in-out infinite;transition:background 180ms ease,box-shadow 180ms ease}
+      [data-agy-running-conv="1"]:hover{background:linear-gradient(90deg,rgba(16,185,129,.28) 0%,rgba(16,185,129,.12) 100%)!important}
+      .dark [data-agy-running-conv="1"]{background:linear-gradient(90deg,rgba(16,185,129,.28) 0%,rgba(16,185,129,.10) 100%)!important}
+      .dark [data-agy-running-conv="1"]:hover{background:linear-gradient(90deg,rgba(16,185,129,.35) 0%,rgba(16,185,129,.15) 100%)!important}
+      [data-agy-running-conv="1"] a[href^="/c/"]{background:transparent!important;color:#047857!important;font-weight:600}
+      .dark [data-agy-running-conv="1"] a[href^="/c/"]{color:#34d399!important}
+      [data-agy-running-conv="1"] a[href^="/c/"]::before{content:"";display:inline-block;width:7px;height:7px;border-radius:999px;background:#10b981;margin-right:6px;flex-shrink:0;animation:agy-running-dot-ping 1.6s ease-out infinite}
+      a[href^="/c/"][data-agy-running-conv="1"]{color:#047857!important;font-weight:600}
+      .dark a[href^="/c/"][data-agy-running-conv="1"]{color:#34d399!important}
+      a[href^="/c/"][data-agy-running-conv="1"]::before{content:"";display:inline-block;width:7px;height:7px;border-radius:999px;background:#10b981;margin-right:6px;flex-shrink:0;animation:agy-running-dot-ping 1.6s ease-out infinite}
+      @media(prefers-reduced-motion:reduce){.agy-beam-fallback-arc,[data-agy-running-conv="1"],[data-agy-running-conv="1"] a[href^="/c/"]::before,a[href^="/c/"][data-agy-running-conv="1"]::before{animation:none}}
       [data-agy-powertools-root="ring"],[data-agy-powertools-root="progress"],[data-agy-powertools-root="overview-quota"]{animation:agy-soft-in 140ms ease-out both}
     .agy-composer-quota{display:inline-flex;align-items:center;gap:8px;margin-left:4px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.12)) 65%,transparent);border:1px solid color-mix(in srgb,var(--border,rgba(128,128,128,.2)) 80%,transparent);font-size:11px;line-height:1.2;color:var(--muted-foreground,inherit);user-select:none;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:border-color 140ms ease,background-color 140ms ease}
     .agy-composer-quota:hover{border-color:color-mix(in srgb,var(--foreground,currentColor) 26%,transparent);background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.18)) 95%,transparent)}
@@ -1980,13 +1992,16 @@
         renderItem(uiText('周', 'Wk'), weekly));
     }
 
-    function NativeEntry({ data }) {
+    function NativeEntry({ data, conversationId }) {
       // Use the exact same providers, components, portals and motion as Antigravity.
+      useRevision();
       const toast = typeof um === 'function' ? um() : null;
       R.useEffect(() => { notify = toast; }, [toast]);
+      const convId = data?.conversationId || conversationId || '';
+      const streamTps = convId ? getLiveStreamTps(convId) : null;
       const hasData = Boolean(data?.conversationId);
       const showRing = Boolean(hasData && options.contextRing);
-      const showSpeed = Boolean(hasData && options.speedStats);
+      const showSpeed = Boolean((hasData || streamTps != null) && options.speedStats);
       const showQuota = Boolean(options.overviewQuota);
       if (!showRing && !showSpeed && !showQuota) return null;
       const cw = data?.contextWindow || {}, stats = data?.telemetry || {};
@@ -2000,8 +2015,11 @@
             `Just compacted${cw.preCompactPercent != null && cw.usedPercent != null ? ` (${cw.preCompactPercent}% -> ~${cw.usedPercent}%)` : ''}; exact usage updates on next message`
           )
         : (ringText ? `${t('上下文窗口')} ${ringText}` : t('上下文窗口'));
-      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;
+      const liveSpeed = streamTps ?? stats?.latestTps ?? stats?.tps ?? null;
       const speedColor = liveSpeed == null ? undefined : liveSpeed >= 60 ? 'var(--success)' : liveSpeed < 25 ? 'var(--warning)' : undefined;
+      const speedTip = liveSpeed != null
+        ? `${t('会话统计')} ${liveSpeed} tok/s${streamTps != null ? uiText('（实时流式采样）', ' (live stream)') : ''}`
+        : t('会话统计');
       return h('span', { className: 'inline-flex items-center gap-0.5' },
         showRing && h(HC, { placement: 'top-end', disableMobileSheet: false },
           h(IC, { asChild: true }, h(Uy, {
@@ -2016,7 +2034,7 @@
           h(IC, { asChild: true }, h(Uy, {
             variant: 'ghost', size: liveSpeed != null ? 'sm' : 'icon', type: 'button',
             'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',
-            'data-pt-tip': liveSpeed != null ? `${t('会话统计')} ${liveSpeed} tok/s` : t('会话统计'),
+            'data-pt-tip': speedTip,
             className: `${liveSpeed != null ? 'gap-1 ' : ''}text-muted-foreground`,
             style: { color: speedColor }
           }, h(SpeedIcon, { tps: liveSpeed }), liveSpeed != null ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`) : null)),
@@ -2685,12 +2703,14 @@
       if (!options.timing) restoreLabels();
       if(!options.enabled){
         restoreLabels();
+        clearRunningSidebarHighlight();
         for(const [key,entry]of roots){entry.root.unmount();entry.mount.remove();roots.delete(key);}
       }
       // 主管理面板与设置统一收归 Antigravity Account Manager，不再在 Antigravity 内注入侧栏 Powertools 入口或标题栏大弹层
       const staleMgmt = roots.get('management-nav');
       if (staleMgmt) { staleMgmt.root.unmount(); staleMgmt.mount.remove(); roots.delete('management-nav'); }
       if(!options.enabled)return;
+      syncRunningSidebarHighlight();
       adapter.ensureRequestHook?.();
       const settingsBtn = document.querySelector('[data-testid="settings-button"]');
       if (settingsBtn?.parentElement && panels?.AccountSwitcher && switcherActive) {
@@ -2753,7 +2773,7 @@
           while (anchor.parentElement && getComputedStyle(anchor.parentElement).display !== 'flex') anchor = anchor.parentElement;
           modelFlexAnchors.set(model, anchor);
         }
-        renderRoot(model, anchor.parentElement, anchor.nextSibling, model, h(NativeEntry, { data: composerData, placement: 'composer' }), 'ring', composerRingSig(composerData));
+        renderRoot(model, anchor.parentElement, anchor.nextSibling, model, h(NativeEntry, { data: composerData, conversationId: cid, placement: 'composer' }), 'ring', composerRingSig(composerData));
         if (options.composerQuotaHalo || options.composerWorkingBeam) {
           let haloKey = haloKeys.get(card);
           if (!haloKey) { haloKey = Symbol('halo'); haloKeys.set(card, haloKey); }
@@ -3578,6 +3598,101 @@
     }, { capture: true, signal: signalController.signal });
 
     const unfocusedFinishedIds = new Set();
+    const liveStreamSpeedMap = new Map();
+    const getLiveStreamTps = cid => {
+      if (!cid) return null;
+      const rec = liveStreamSpeedMap.get(cid);
+      if (!rec || rec.tps == null || rec.tps <= 0) return null;
+      if (Date.now() - rec.lastGrowthAt > 2600) return null;
+      return rec.tps;
+    };
+    function clearRunningSidebarHighlight() {
+      for (const el of document.querySelectorAll('[data-agy-running-conv]')) {
+        el.removeAttribute('data-agy-running-conv');
+      }
+    }
+    function syncRunningSidebarHighlight(execution = null) {
+      if (disposed || !options.enabled) {
+        if (document.querySelector('[data-agy-running-conv]')) clearRunningSidebarHighlight();
+        return;
+      }
+      const runningSet = new Set(adapter.runningConversationIds?.() || []);
+      const activeId = currentId();
+      if (activeId) {
+        const exec = execution?.conversationId === activeId ? execution : adapter.executionState?.(activeId);
+        if (exec) {
+          if (isExecActive(exec)) runningSet.add(activeId);
+          else runningSet.delete(activeId);
+        }
+      }
+      const nav = document.querySelector('[role="navigation"][aria-label="Sidebar"]');
+      const links = nav ? nav.querySelectorAll('a[href^="/c/"]') : document.querySelectorAll('.agy-sidebar-row a[href^="/c/"]');
+      const activeTargets = new Set();
+      for (const link of links) {
+        const href = link.getAttribute('href') || '';
+        const match = href.match(/^\/c\/([^/?#]+)/);
+        if (!match) continue;
+        const cid = match[1];
+        if (!runningSet.has(cid)) continue;
+        const target = link.closest('.agy-sidebar-row') || link;
+        activeTargets.add(target);
+        if (target.getAttribute('data-agy-running-conv') !== '1') {
+          target.setAttribute('data-agy-running-conv', '1');
+        }
+      }
+      for (const el of document.querySelectorAll('[data-agy-running-conv]')) {
+        if (!activeTargets.has(el)) el.removeAttribute('data-agy-running-conv');
+      }
+    }
+    function sampleLiveStreamSpeed() {
+      if (disposed || !options.enabled) {
+        if (liveStreamSpeedMap.size) { liveStreamSpeedMap.clear(); emit(); }
+        return;
+      }
+      const id = currentId();
+      if (!id) return;
+      const exec = adapter.executionState?.(id);
+      if (!exec || exec.conversationId !== id || !isExecActive(exec)) {
+        if (liveStreamSpeedMap.has(id)) {
+          liveStreamSpeedMap.delete(id);
+          emit();
+        }
+        return;
+      }
+      const tok = Number(exec.live?.streamTokens || 0);
+      const stepKey = `${exec.turnStartStepIndex ?? ''}:${exec.live?.streamStepIndex ?? ''}`;
+      const now = Date.now();
+      let rec = liveStreamSpeedMap.get(id);
+      if (!rec || rec.stepKey !== stepKey || tok + 1 < (rec.samples.at(-1)?.tok ?? 0)) {
+        rec = { stepKey, samples: tok > 0 ? [{ t: now, tok }] : [], tps: rec?.tps ?? null, lastGrowthAt: rec?.lastGrowthAt || 0 };
+        liveStreamSpeedMap.set(id, rec);
+        return;
+      }
+      const prevTok = rec.samples.at(-1)?.tok ?? 0;
+      if (tok > prevTok) {
+        rec.samples.push({ t: now, tok });
+        rec.lastGrowthAt = now;
+        while (rec.samples.length > 2 && now - rec.samples[0].t > 2400) rec.samples.shift();
+        if (rec.samples.length >= 2) {
+          const first = rec.samples[0];
+          const lastS = rec.samples[rec.samples.length - 1];
+          const dt = (lastS.t - first.t) / 1000;
+          const dTok = lastS.tok - first.tok;
+          if (dt >= 0.25 && dTok > 0) {
+            const raw = Math.max(0.1, Math.min(999.9, dTok / dt));
+            const smoothed = rec.tps != null ? (rec.tps * 0.35 + raw * 0.65) : raw;
+            const nextTps = Math.round(smoothed * 10) / 10;
+            if (nextTps !== rec.tps) {
+              rec.tps = nextTps;
+              emit();
+            }
+          }
+        }
+      } else if (rec.tps != null && rec.lastGrowthAt > 0 && now - rec.lastGrowthAt > 2600) {
+        rec.tps = null;
+        emit();
+      }
+    }
     let activeRunningId = '', titleSyncing = false;
     const stripTitleBadge = value => String(value || '').replace(/^\(\d+\)\s+/, '');
     function syncTaskbarBadge(execution = null) {
@@ -3685,6 +3800,7 @@
         }
         syncUpdateBanner();
         syncTaskbarBadge(execution);
+        syncRunningSidebarHighlight(execution);
         if (fromInterval && !switchedId && !isNowRunning && !wasRunning && !turnJustFinished && id && state?.conversationId === id && lastStateFetchedAt > 0 && nowMs - lastStateFetchedAt < 6000) {
           return;
         }
@@ -3793,13 +3909,21 @@
       scheduleMount(80);
     });
     observer.observe(document.body, { childList: true, subtree: true });
+    let lastPeriodicRpcAt = 0;
     const periodicRefresh = () => {
-      if (disposed || busy) return;
+      if (disposed) return;
       if (typeof document?.visibilityState === 'string' && document.visibilityState === 'hidden') return;
-      if (isUserInteracting()) return;
+      syncRunningSidebarHighlight();
+      sampleLiveStreamSpeed();
+      if (busy || isUserInteracting()) return;
+      const now = Date.now();
+      const running = Boolean(lastRunningConvId || isTurnRunning());
+      const minGap = running ? 800 : 2000;
+      if (now - lastPeriodicRpcAt < minGap) return;
+      lastPeriodicRpcAt = now;
       void refresh(true);
     };
-    const timer = setInterval(periodicRefresh, 2000);
+    const timer = setInterval(periodicRefresh, 400);
     updateCheckStartupTimer = setTimeout(() => {
       updateCheckStartupTimer = null;
       if (!disposed && options.enabled && options.autoCheckUpdates) void checkForUpdateNotice({ force: false }).catch(() => {});
@@ -3834,7 +3958,7 @@
         disposed = true; beamPreview = false; lastDocStyleKey = ''; touchDragging = false; scrollActive = false; imeComposing = false; pendingDeferredMount = false; pendingFinalCopy = null; if (wrappedClipboardWriteText && clipObj?.writeText === wrappedClipboardWriteText) { try { if (hadOwnWriteText) clipObj.writeText = origClipboardWriteText; else delete clipObj.writeText; } catch {} } clearResumeEditTimer(); hideProxyBanner(); hideUpdateBanner(); stopUpdateInstallPoll(); clearTimeout(updateCheckStartupTimer); clearInterval(updateCheckPeriodicTimer); cancelAutoSwitch(); titleObserver?.disconnect(); if (typeof document.title === 'string') document.title = stripTitleBadge(document.title); closeFileContextMenu(); signalController.abort(); stopOverviewNavigation?.(); stopResolvedNavigation?.(); observer.disconnect(); clearInterval(timer); clearTimeout(mountTimer); clearTimeout(touchReleaseTimer); clearTimeout(scrollReleaseTimer); clearTimeout(subagentBatchTimer); subagentBatchTimer = null; stateCache.clear(); subagentStats.clear(); subagentFetchedSig.clear(); subagentList = [];
         if (globalThis[menuName] === extendedMenu) globalThis[menuName] = originalMenu;
         for (const entry of roots.values()) { entry.root.unmount(); entry.mount.remove(); } roots.clear();
-        restoreLabels(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
+        restoreLabels(); clearRunningSidebarHighlight(); liveStreamSpeedMap.clear(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
         for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('已断开')); } pending.clear();
         delete globalThis.__agyPowertools; delete globalThis.__agyPowertoolsReceive;
       }
