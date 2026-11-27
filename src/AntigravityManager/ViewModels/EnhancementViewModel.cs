@@ -172,8 +172,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         Features.Add(new FeatureToggleVm("messageEdit", "编辑消息重发", "修改已发送的消息并重新生成"));
         Features.Add(new FeatureToggleVm("composerQuotaHalo", "输入框额度光环", "输入框外圈按剩余额度着色"));
         Features.Add(new FeatureToggleVm("composerWorkingBeam", "工作时流光", "模型工作时输入框外圈流动发光"));
-        Features.Add(new FeatureToggleVm("overviewQuota", "概览显示额度", "右侧概览里显示各额度组的剩余"));
-        Features.Add(new FeatureToggleVm("titlebarQuickPanel", "标题栏快捷面板", "标题栏里放一个快捷弹层"));
+        Features.Add(new FeatureToggleVm("overviewQuota", "输入框 Gemini 限额进度条", "在输入框底栏 tok/s 右侧直接显示 Gemini 5H 与周限额进度条（点击刷新）"));
         Features.Add(new FeatureToggleVm("compact", "紧凑排版", "更紧凑的对话排版"));
         Features.Add(new FeatureToggleVm("toolDetails", "工具调用详情", "展开查看每次工具调用的输入与输出"));
         Features.Add(new FeatureToggleVm("userBubbleTint", "用户气泡着色", "给自己的消息气泡加底色"));

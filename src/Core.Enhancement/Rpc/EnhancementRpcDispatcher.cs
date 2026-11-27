@@ -41,6 +41,49 @@ public sealed record UsageSummaryResult(
     double TotalCostUsd,
     IReadOnlyList<string> AccountEmails);
 
+/// <summary>按模型聚合的健康率与用量分布行（承接原 Powertools 看板里的模型健康与用量分布）。</summary>
+public sealed record ModelBreakdownRow(
+    string Model,
+    int Requests,
+    int SuccessCount,
+    int ErrorCount,
+    double SuccessRatePercent,
+    double TotalTokens,
+    double OutputTokens,
+    double TokenSharePercent,
+    double CostUsd);
+
+/// <summary>单次模型请求事件明细行（承接原 Powertools「请求事件」页）。</summary>
+public sealed record RequestEventRow(
+    string Model,
+    double InputTokens,
+    double CacheReadTokens,
+    double OutputTokens,
+    double? CacheHitPercent,
+    double? Tps,
+    double? TtftMs,
+    double? CostUsd,
+    string Status,
+    string Error,
+    DateTimeOffset? Timestamp);
+
+/// <summary>错误 / 重试事件明细行（承接原 Powertools「错误事件」页）。</summary>
+public sealed record ErrorEventRow(
+    string Model,
+    string Error,
+    DateTimeOffset? Timestamp);
+
+/// <summary>完整的本地用量看板数据包（概览 + 模型分布 + 请求事件 + 错误事件）。</summary>
+public sealed record DashboardAnalyticsResult(
+    UsageSummaryResult Summary,
+    int SuccessCount,
+    double InputTokens,
+    double CacheReadTokens,
+    double? AverageCostPerRequestUsd,
+    IReadOnlyList<ModelBreakdownRow> Models,
+    IReadOnlyList<RequestEventRow> Requests,
+    IReadOnlyList<ErrorEventRow> Errors);
+
 /// <summary>一个会话的用量与参考费用（"参考费用"页的一行）。</summary>
 public sealed record SessionUsageRow(
     string ConversationId,
@@ -157,7 +200,14 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         UpstreamScriptSyncer.ClearOverrides(_options.ScriptOverrideDirectory ?? Path.Combine(_options.DataDirectory, "scripts-override"));
 
     /// <summary>按时间范围与账号邮箱汇总本机全部会话的用量与参考费用（供「参考费用」页看板展示）。</summary>
-    public Task<UsageSummaryResult> GetUsageSummaryAsync(string range = "all", string? accountEmail = null, bool force = false, CancellationToken ct = default) => Task.Run(() =>
+    public async Task<UsageSummaryResult> GetUsageSummaryAsync(string range = "all", string? accountEmail = null, bool force = false, CancellationToken ct = default) =>
+        (await GetDashboardAnalyticsAsync(range, accountEmail, force, ct).ConfigureAwait(false)).Summary;
+
+    /// <summary>
+    /// 读取完整的本地用量看板数据包（概览汇总 + 模型健康/用量分布 + 最近请求事件 + 最近错误事件），
+    /// 供主程序「参考费用 / 用量看板」直接展示，替代原先注入在 Antigravity 内的重型 Powertools 弹层。
+    /// </summary>
+    public Task<DashboardAnalyticsResult> GetDashboardAnalyticsAsync(string range = "all", string? accountEmail = null, bool force = false, CancellationToken ct = default) => Task.Run(() =>
     {
         ct.ThrowIfCancellationRequested();
         JsonObject data = _dashboard.Build(_options.AntigravityDataDirectory, force);
@@ -183,6 +233,10 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         double cacheReadTokens = 0;
         double totalCostUsd = 0;
 
+        var byModel = new Dictionary<string, (int Req, int Err, double Tok, double OutTok, double Cost)>(StringComparer.OrdinalIgnoreCase);
+        var requestRows = new List<RequestEventRow>();
+        var errorRows = new List<ErrorEventRow>();
+
         foreach (var req in data["requests"]!.AsArray().OfType<JsonObject>())
         {
             double ts = Js.Finite(req["timestampMs"]) ?? 0;
@@ -197,24 +251,90 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             double inp = Js.Number(req["inputTokens"]);
             double cr = Js.Number(req["cacheReadTokens"]);
             double outp = Js.Number(req["outputTokens"]);
+            double reqTok = inp + cr + outp;
             inputTokens += inp;
             cacheReadTokens += cr;
             outputTokens += outp;
-            totalTokens += inp + cr + outp;
-            if (Js.Truthy(req["error"])) errorCount++;
+            totalTokens += reqTok;
 
-            if (Pricing.EstimateCost(req, rates, pricingMode) is { } cost)
+            string err = Js.Text(req["error"]) ?? "";
+            bool isErr = err.Length > 0;
+            if (isErr) errorCount++;
+
+            double? cost = Pricing.EstimateCost(req, rates, pricingMode);
+            if (cost is { } usd)
             {
                 pricedRequests++;
-                totalCostUsd += cost;
+                totalCostUsd += usd;
+            }
+
+            string modelName = Js.Text(req["model"]) ?? "unknown";
+            if (string.IsNullOrWhiteSpace(modelName)) modelName = "unknown";
+            byModel.TryGetValue(modelName, out var agg);
+            byModel[modelName] = (agg.Req + 1, agg.Err + (isErr ? 1 : 0), agg.Tok + reqTok, agg.OutTok + outp, agg.Cost + (cost ?? 0));
+
+            DateTimeOffset? at = ts > 0 && double.IsFinite(ts) && ts < 253402300799999
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Truncate(ts))
+                : null;
+
+            if (requestRows.Count < 50)
+            {
+                requestRows.Add(new RequestEventRow(
+                    Model: modelName,
+                    InputTokens: inp,
+                    CacheReadTokens: cr,
+                    OutputTokens: outp,
+                    CacheHitPercent: Js.Finite(req["cacheHitPercent"]),
+                    Tps: Js.Finite(req["tps"]),
+                    TtftMs: Js.Finite(req["ttftMs"]),
+                    CostUsd: cost,
+                    Status: Js.Text(req["status"]) ?? (isErr ? "error" : "success"),
+                    Error: err,
+                    Timestamp: at));
             }
         }
+
+        foreach (var errObj in data["errors"]!.AsArray().OfType<JsonObject>())
+        {
+            if (errorRows.Count >= 50) break;
+            double ts = Js.Finite(errObj["timestampMs"]) ?? 0;
+            if (cutoffMs > 0 && ts < cutoffMs) continue;
+            if (normalizedAccount.Length > 0)
+            {
+                string email = _quota.EmailAt(ts);
+                if (!string.Equals(email, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
+            }
+            string message = Js.Text(errObj["error"]) ?? "";
+            if (string.IsNullOrWhiteSpace(message)) continue;
+            DateTimeOffset? at = ts > 0 && double.IsFinite(ts) && ts < 253402300799999
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Truncate(ts))
+                : null;
+            errorRows.Add(new ErrorEventRow(
+                Model: Js.Text(errObj["model"]) ?? "unknown",
+                Error: message,
+                Timestamp: at));
+        }
+
+        var models = byModel
+            .OrderByDescending(kv => kv.Value.Tok)
+            .ThenByDescending(kv => kv.Value.Req)
+            .Take(8)
+            .Select(kv =>
+            {
+                int ok = Math.Max(0, kv.Value.Req - kv.Value.Err);
+                double rate = kv.Value.Req > 0 ? ok * 100.0 / kv.Value.Req : 100.0;
+                double share = totalTokens > 0 ? kv.Value.Tok * 100.0 / totalTokens : 0;
+                return new ModelBreakdownRow(kv.Key, kv.Value.Req, ok, kv.Value.Err, rate, kv.Value.Tok, kv.Value.OutTok, share, kv.Value.Cost);
+            })
+            .ToList();
 
         double? cacheHit = inputTokens + cacheReadTokens > 0
             ? cacheReadTokens / (inputTokens + cacheReadTokens) * 100.0
             : null;
+        int successCount = Math.Max(0, totalRequests - errorCount);
+        double? avgCost = pricedRequests > 0 ? totalCostUsd / pricedRequests : null;
 
-        return new UsageSummaryResult(
+        var summary = new UsageSummaryResult(
             TotalRequests: totalRequests,
             PricedRequests: pricedRequests,
             ErrorCount: errorCount,
@@ -223,6 +343,8 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             CacheHitPercent: cacheHit,
             TotalCostUsd: totalCostUsd,
             AccountEmails: _quota.Accounts());
+
+        return new DashboardAnalyticsResult(summary, successCount, inputTokens, cacheReadTokens, avgCost, models, requestRows, errorRows);
     }, ct);
 
     /// <summary>手动检查上游是否发布了新版本（供本软件的增强页使用）；网络失败时抛异常。</summary>

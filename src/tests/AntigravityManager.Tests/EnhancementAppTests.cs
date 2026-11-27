@@ -61,8 +61,8 @@ public class EnhancementAppTests
         try
         {
             var ring = vm.Features.Single(feature => feature.Key == "contextRing");
-            Assert.Equal(22, vm.Features.Count);
-            Assert.Equal(22, vm.Features.Select(feature => feature.Key).Distinct().Count());
+            Assert.Equal(21, vm.Features.Count);
+            Assert.Equal(21, vm.Features.Select(feature => feature.Key).Distinct().Count());
             Assert.True(ring.IsOn);
 
             var efficientIo = vm.Features.Single(feature => feature.Key == "efficientIO");
@@ -550,6 +550,12 @@ public class EnhancementAppTests
         {
             pricing.Sessions.Add(new SessionUsageVm(row));
         }
+        pricing.ModelBreakdowns.Clear();
+        pricing.ModelBreakdowns.Add(new ModelBreakdownVm(new ModelBreakdownRow(
+            "gemini-4-neon", 42, 42, 0, 100.0, 8_420_000, 142_000, 74.0, 3.8420)));
+        pricing.ModelBreakdowns.Add(new ModelBreakdownVm(new ModelBreakdownRow(
+            "gemini-4-hydrogen", 13, 13, 0, 100.0, 3_160_000, 56_000, 26.0, 1.4480)));
+        pricing.HasModelBreakdowns = true;
         // 页面上最长的两段说明文字也一起摆上去
         pricing.TotalCostText = "最近 12 个会话合计参考费用 ≈ $123.4567（12 个可估价）";
         pricing.StatusText = PricingViewModel.BuildStatus(new JsonObject
@@ -620,7 +626,7 @@ public class EnhancementAppTests
             // 数值列不许出现省略号；第 0 列是标题、模型名和价格安排，放不下时允许截断（鼠标悬停有完整提示）
             foreach (var cell in Descendants(view).OfType<TextBlock>())
             {
-                if (cell.TextTrimming == TextTrimming.None || cell.Visibility != Visibility.Visible || cell.Text.Length == 0) continue;
+                if (cell.TextTrimming == TextTrimming.None || !cell.IsVisible || cell.Text.Length == 0) continue;
                 if (Grid.GetColumn(cell) != 0 && IsWiderThanItsBox(cell))
                     problems.Add($"[{size}/{page}] 数值单元格「{cell.Text}」被截成省略号（需要 {WantedWidth(cell):0}px，只有 {cell.RenderSize.Width:0}px）");
             }
@@ -639,7 +645,7 @@ public class EnhancementAppTests
     {
         foreach (var text in texts)
         {
-            if (text.Visibility != Visibility.Visible || text.ActualWidth <= 0 || text.ActualHeight <= 0) continue;
+            if (!text.IsVisible || text.ActualWidth <= 0 || text.ActualHeight <= 0) continue;
             string content = TextOf(text);
             if (content.Length == 0) continue;
             CollectClipping(text, scope, problems, size, where);

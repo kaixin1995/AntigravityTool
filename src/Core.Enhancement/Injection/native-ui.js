@@ -112,6 +112,14 @@
       .agy-beam-fallback-arc{animation:agy-beam-dash 2.8s linear infinite}
       @media(prefers-reduced-motion:reduce){.agy-beam-fallback-arc{animation:none}}
       [data-agy-powertools-root="ring"],[data-agy-powertools-root="progress"],[data-agy-powertools-root="overview-quota"]{animation:agy-soft-in 140ms ease-out both}
+    .agy-composer-quota{display:inline-flex;align-items:center;gap:8px;margin-left:4px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.12)) 65%,transparent);border:1px solid color-mix(in srgb,var(--border,rgba(128,128,128,.2)) 80%,transparent);font-size:11px;line-height:1.2;color:var(--muted-foreground,inherit);user-select:none;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:border-color 140ms ease,background-color 140ms ease}
+    .agy-composer-quota:hover{border-color:color-mix(in srgb,var(--foreground,currentColor) 26%,transparent);background:color-mix(in srgb,var(--secondary,rgba(128,128,128,.18)) 95%,transparent)}
+    .agy-cq-item{display:inline-flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}
+    .agy-cq-label{font-size:10.5px;font-weight:600;color:var(--muted-foreground,inherit)}
+    .agy-cq-track{width:34px;height:4px;border-radius:999px;background:color-mix(in srgb,var(--muted-foreground,#94a3b8) 24%,transparent);overflow:hidden;flex-shrink:0}
+    .agy-cq-fill{height:100%;border-radius:999px;transition:width 240ms ease}
+    .agy-cq-pct{font-size:10.5px;font-weight:700}
+    .agy-cq-sep{width:1px;height:10px;background:color-mix(in srgb,var(--border,rgba(128,128,128,.35)) 90%,transparent);flex-shrink:0}
       .agy-composer-footer:has([data-agy-powertools-root="ring"],[data-agy-powertools-root="subagent-composer"]) > :first-child{overflow:hidden}
       @container input-footer (max-width: 500px){
         [data-testid="agy-speed-stats-trigger"],[data-testid="agy-subagent-speed-stats-trigger"]{width:28px;min-width:28px;padding-inline:0;gap:0;justify-content:center}
@@ -1915,12 +1923,73 @@
         h('circle', { cx: 12, cy: 12.2, r: 1.5, fill: 'currentColor', stroke: 'none' }));
     }
 
+    function ComposerQuotaInline() {
+      useRevision();
+      const groups = serializeQuotaGroups(account?.groups);
+      if (!groups.length) return null;
+      const geminiGroup = groups.find(g => {
+        const text = `${g?.displayName || ''} ${(g?.buckets || []).map(b => b?.bucketId || '').join(' ')}`;
+        if (/claude|gpt|\b3p\b/i.test(text)) return false;
+        if (/argon/i.test(text) && groups.some(other => /gemini/i.test(other?.displayName || '') && !/argon/i.test(other?.displayName || ''))) return false;
+        return /gemini/i.test(text);
+      }) || groups.find(g => !/claude|gpt|\b3p\b/i.test(`${g?.displayName || ''} ${(g?.buckets || []).map(b => b?.bucketId || '').join(' ')}`));
+      if (!geminiGroup || !Array.isArray(geminiGroup.buckets) || !geminiGroup.buckets.length) return null;
+      const valid = geminiGroup.buckets.filter(b => typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction));
+      if (!valid.length) return null;
+      const fiveH = valid.find(b => b.window === '5h') || null;
+      const weekly = valid.find(b => b.window === 'weekly') || null;
+      if (!fiveH && !weekly) return null;
+      const pctOf = b => Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)));
+      const colorOf = p => p <= 15 ? '#ef4444' : p <= 49 ? '#f59e0b' : '#10b981';
+      const cdOf = b => {
+        if (!b?.resetTimeMs) return '';
+        const fn = globalThis.__agyAccounts?.formatCompactCountdown;
+        if (typeof fn === 'function') {
+          try { return fn(b.resetTimeMs, Date.now(), options.language === 'en' ? 'en' : 'zh') || ''; } catch {}
+        }
+        const diff = Math.max(0, b.resetTimeMs - Date.now());
+        if (diff <= 0) return '';
+        const mins = Math.ceil(diff / 60000);
+        if (mins >= 1440) return `${Math.floor(mins / 1440)}d${Math.floor((mins % 1440) / 60)}h`;
+        if (mins >= 60) return `${Math.floor(mins / 60)}h${mins % 60}m`;
+        return `${mins}m`;
+      };
+      const tipLines = [];
+      if (fiveH) tipLines.push(`Gemini 5H：${pctOf(fiveH)}%${cdOf(fiveH) ? `（${cdOf(fiveH)} 后重置）` : ''}`);
+      if (weekly) tipLines.push(`Gemini 周限额：${pctOf(weekly)}%${cdOf(weekly) ? `（${cdOf(weekly)} 后重置）` : ''}`);
+      tipLines.push(uiText('点击立即刷新额度', 'Click to refresh quota'));
+      const renderItem = (label, bucket) => {
+        if (!bucket) return null;
+        const pct = pctOf(bucket);
+        const col = colorOf(pct);
+        return h('span', { className: 'agy-cq-item', key: label },
+          h('span', { className: 'agy-cq-label' }, label),
+          h('span', { className: 'agy-cq-track' },
+            h('span', { className: 'agy-cq-fill', style: { width: `${pct}%`, background: col } })),
+          h('span', { className: 'agy-cq-pct', style: { color: col } }, `${pct}%`));
+      };
+      return h('span', {
+        className: 'agy-composer-quota',
+        'data-testid': 'agy-composer-quota',
+        'data-pt-tip': tipLines.join('\n'),
+        title: tipLines.join('\n'),
+        onClick: e => { e.stopPropagation(); void refreshAccount(true).catch(() => {}); }
+      },
+        renderItem('5H', fiveH),
+        fiveH && weekly && h('span', { className: 'agy-cq-sep', 'aria-hidden': true }),
+        renderItem(uiText('周', 'Wk'), weekly));
+    }
+
     function NativeEntry({ data }) {
       // Use the exact same providers, components, portals and motion as Antigravity.
       const toast = typeof um === 'function' ? um() : null;
       R.useEffect(() => { notify = toast; }, [toast]);
-      if (!data?.conversationId || (!options.contextRing && !options.speedStats)) return null;
-      const cw = data.contextWindow, stats = data.telemetry;
+      const hasData = Boolean(data?.conversationId);
+      const showRing = Boolean(hasData && options.contextRing);
+      const showSpeed = Boolean(hasData && options.speedStats);
+      const showQuota = Boolean(options.overviewQuota);
+      if (!showRing && !showSpeed && !showQuota) return null;
+      const cw = data?.contextWindow || {}, stats = data?.telemetry || {};
       const compactPrefix = cw.compactedPending ? '≈' : '';
       const ringText = cw.usedPercent == null
         ? ((cw.usedTokens || 0) > 0 ? `${compactPrefix}${tokens(cw.usedTokens)}` : '')
@@ -1934,7 +2003,7 @@
       const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;
       const speedColor = liveSpeed == null ? undefined : liveSpeed >= 60 ? 'var(--success)' : liveSpeed < 25 ? 'var(--warning)' : undefined;
       return h('span', { className: 'inline-flex items-center gap-0.5' },
-        options.contextRing && h(HC, { placement: 'top-end', disableMobileSheet: false },
+        showRing && h(HC, { placement: 'top-end', disableMobileSheet: false },
           h(IC, { asChild: true }, h(Uy, {
             variant: 'ghost', size: ringText ? 'sm' : 'icon', type: 'button',
             'aria-label': t('上下文窗口'), 'data-testid': 'agy-context-ring-trigger',
@@ -1943,7 +2012,7 @@
             style: { color: cw.usedPercent >= 95 ? 'var(--error)' : cw.usedPercent >= 80 ? 'var(--warning)' : undefined }
           }, h(Ring, { percent: cw.usedPercent }), ringText ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, ringText) : null)),
           h(JC, { className: '!w-80 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-context-popup', 'aria-label': t('上下文窗口'), role: 'dialog' }, h(ContextDetails, { data }))),
-        options.speedStats && h(HC, { placement: 'top-end', disableMobileSheet: false },
+        showSpeed && h(HC, { placement: 'top-end', disableMobileSheet: false },
           h(IC, { asChild: true }, h(Uy, {
             variant: 'ghost', size: liveSpeed != null ? 'sm' : 'icon', type: 'button',
             'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',
@@ -1951,7 +2020,8 @@
             className: `${liveSpeed != null ? 'gap-1 ' : ''}text-muted-foreground`,
             style: { color: speedColor }
           }, h(SpeedIcon, { tps: liveSpeed }), liveSpeed != null ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`) : null)),
-          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }))));
+          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }))),
+        showQuota && h(ComposerQuotaInline));
     }
 
     function ToolDetails({ turn }) {
@@ -2128,11 +2198,13 @@
       }
       vec4 samplePalette(float t) {
         if (u_count <= 1) return u_colors[0];
-        float x = clamp(t, 0.0, 1.0) * float(u_count - 1);
+        float x = fract(t) * float(u_count);
         int i = int(floor(x));
-        if (i > u_count - 2) i = u_count - 2;
-        float f = x - float(i);
-        return mix(getColor(i), getColor(i + 1), f);
+        if (i >= u_count) i = 0;
+        int j = i + 1;
+        if (j >= u_count) j = 0;
+        float f = x - floor(x);
+        return mix(getColor(i), getColor(j), f);
       }
       vec2 boundaryPoint(float s, vec2 hs, float r) {
         vec2 ih = max(hs - r, vec2(0.0));
@@ -2169,7 +2241,7 @@
           vec2 dv = p - pt;
           float g = exp(-dot(dv, dv) * inv2s2);
           if (g < 0.003) continue;
-          float bell = pow(sin(PI * t), 1.6);
+          float bell = u_arc >= 0.99 ? (0.68 + 0.32 * pow(sin(PI * t), 2.0)) : pow(sin(PI * t), 1.6);
           vec4 c4 = samplePalette(t);
           float v = g * norm * bell * clamp(c4.a, 0.0, 1.0);
           acc += vec4(c4.rgb * v, v);
@@ -2189,9 +2261,9 @@
         float insideMask = smoothstep(2.4, -0.4, sd);
         vec4 acc = vec4(0.0);
         float aParam = perimeterParam(p, hs, r);
-        float tt = (fract(aParam - u_phase) - (1.0 - u_arc)) / u_arc;
+        float tt = u_arc >= 0.99 ? fract(aParam - u_phase) : (fract(aParam - u_phase) - (1.0 - u_arc)) / u_arc;
         if (tt >= 0.0) {
-          float profile = pow(sin(PI * clamp(tt, 0.0, 1.0)), 1.2);
+          float profile = u_arc >= 0.99 ? (0.76 + 0.24 * pow(sin(PI * clamp(tt, 0.0, 1.0)), 2.0)) : pow(sin(PI * clamp(tt, 0.0, 1.0)), 1.2);
           float crispBoost = mix(1.12, 1.0, u_dark);
           float crisp = crispBoost * (1.0 - smoothstep(0.45, 2.05, abs(sd))) * smoothstep(2.1, -0.2, sd);
           float haloWt = mix(0.46, 0.62, u_dark);
@@ -2352,7 +2424,7 @@
           gl.uniform1f(loc.pad, pad);
           gl.uniform1f(loc.radius, Math.max(4, Math.min(st.box.r, st.box.w / 2, st.box.h / 2)));
           gl.uniform1f(loc.phase, st.phase);
-          gl.uniform1f(loc.arc, 0.34);
+          gl.uniform1f(loc.arc, 1.0);
           gl.uniform1f(loc.glow, isDark ? 12.5 : 9.0);
           gl.uniform1f(loc.intensity, isDark ? 0.96 : 0.90);
           gl.uniform1f(loc.fade, easedFade);
@@ -2411,7 +2483,7 @@
               h('stop', { offset: '100%', stopColor: toHex(cols[cols.length - 1]) }))),
           h('path', {
             className: 'agy-beam-fallback-arc',
-            d, pathLength: 100, stroke: `url(#${gradId})`, strokeWidth: 2, strokeLinecap: 'round', strokeDasharray: '32 68'
+            d, pathLength: 100, stroke: `url(#${gradId})`, strokeWidth: 2, strokeLinecap: 'round'
           }));
       }
       return h('canvas', {
@@ -2525,7 +2597,7 @@
       }
       if (!created && sig !== undefined && entry.sig === sig) return;
       entry.sig = sig;
-      const tree=adapter.wrap(element, source);
+      const tree = adapter.wrap(element, source);
       entry.root.render(Boundary?h(Boundary,null,tree):tree);
     }
 
@@ -2572,8 +2644,8 @@
           },40);
         }
       }
-      const switcherActive = Boolean(options.enabled && options.multiAccount && options.accountSwitcher && !isRemoteSshWindow());
-      const quickPanelActive = Boolean(options.enabled && options.titlebarQuickPanel);
+      const switcherActive = false;
+      const quickPanelActive = false;
       if (!options.enabled || !options.composerWorkingBeam) beamPreview = false;
       const bubbleActive = Boolean(options.enabled && options.userBubbleTint);
       const bubbleTint = bubbleActive
@@ -2613,13 +2685,11 @@
       if (!options.timing) restoreLabels();
       if(!options.enabled){
         restoreLabels();
-        for(const [key,entry]of roots)if(entry.kind!=='management'){entry.root.unmount();entry.mount.remove();roots.delete(key);}
+        for(const [key,entry]of roots){entry.root.unmount();entry.mount.remove();roots.delete(key);}
       }
-      const customizations = document.querySelector('a[href="/customizations"]');
-      const navContainer = customizations ? null : document.querySelector('[data-testid="sidebar-navigation-items"]');
-      if (!pageInstalled && panels) pageInstalled = adapter.installPage(Boundary?()=>h(Boundary,{page:true},h(panels.Page)):panels.Page);
-      if (customizations && panels) renderRoot('management-nav', customizations.parentElement, customizations.nextSibling, customizations, h(panels.Sidebar), 'management', location.pathname);
-      else if (navContainer && panels) renderRoot('management-nav', navContainer, null, navContainer, h(panels.Sidebar), 'management', location.pathname);
+      // 主管理面板与设置统一收归 Antigravity Account Manager，不再在 Antigravity 内注入侧栏 Powertools 入口或标题栏大弹层
+      const staleMgmt = roots.get('management-nav');
+      if (staleMgmt) { staleMgmt.root.unmount(); staleMgmt.mount.remove(); roots.delete('management-nav'); }
       if(!options.enabled)return;
       adapter.ensureRequestHook?.();
       const settingsBtn = document.querySelector('[data-testid="settings-button"]');
@@ -2653,7 +2723,7 @@
       }
       const data = state?.conversationId === currentId() ? state : null;
       const composerRingSig = d => {
-        if (!d?.conversationId) return `none|${options.contextRing ? 1 : 0}|${options.speedStats ? 1 : 0}|${options.language}`;
+        if (!d?.conversationId) return `none|${options.contextRing ? 1 : 0}|${options.speedStats ? 1 : 0}|${options.overviewQuota ? 1 : 0}|${options.language}`;
         const cw = d.contextWindow || {}, tel = d.telemetry || {};
         const lastReq = Array.isArray(d.requests) ? d.requests.at(-1) : null;
         return [
@@ -2668,7 +2738,7 @@
           tel.tps ?? '', tel.peakTps ?? '', tel.latestTps ?? '', tel.cacheHitPercent ?? '',
           d.costUsd ?? '',
           lastReq?.id || '', lastReq?.timestampMs || '',
-          options.contextRing ? 1 : 0, options.speedStats ? 1 : 0, options.subagentTelemetry ? 1 : 0, options.language
+          options.contextRing ? 1 : 0, options.speedStats ? 1 : 0, options.overviewQuota ? 1 : 0, options.subagentTelemetry ? 1 : 0, options.language
         ].join('|');
       };
       for (const model of document.querySelectorAll('[data-testid="model-selector-trigger"]')) {
@@ -2716,11 +2786,8 @@
       }
       if (!data) return;
       const overview = document.querySelector('[data-testid="overview-panel"]');
-      if (overview && panels?.OverviewQuota && options.overviewQuota) renderRoot('overview-quota',overview,null,overview,h(panels.OverviewQuota),'overview-quota','mounted');
       if (overview && panels && options.progress) {
-        const quotaEntry = options.overviewQuota ? roots.get('overview-quota') : null;
-        const progressBefore = quotaEntry?.parent === overview && quotaEntry.mount.isConnected ? quotaEntry.mount : null;
-        renderRoot(overview,overview,progressBefore,overview,h(panels.Progress),'progress','mounted');
+        renderRoot(overview,overview,null,overview,h(panels.Progress),'progress','mounted');
       }
       const view = document.querySelector('[data-testid="conversation-view"]');
       const nativeOutline=view?.querySelector('[data-testid="conversation-navigator"]');
@@ -3752,9 +3819,8 @@
             }).length
           : 0;
         const actualRings = document.querySelectorAll('[data-testid="agy-context-ring-trigger"]').length;
-        const managementExpected=document.querySelector('a[href="/customizations"],[data-testid="sidebar-navigation-items"]');
-        const healthy=!disposed&&!renderError&&(!expectedRings||actualRings===expectedRings)&&(!managementExpected||!!document.querySelector('[data-testid="agy-management-trigger"]'));
-        return {conversationId:state?.conversationId||'',mounted:[...roots.values()].filter(r=>r.kind==='ring'&&r.mount.isConnected).length,healthy,nativeComponents:true,error:renderError||undefined};
+        const healthy=!disposed&&!renderError&&(!expectedRings||actualRings===expectedRings);
+        return {conversationId:state?.conversationId||'',mounted:[...roots.values()].filter(r=>r.kind==='ring'&&r.mount.isConnected).length,healthy,nativeComponents:true,composerQuota:!!document.querySelector('[data-testid="agy-composer-quota"]'),error:renderError||undefined};
       },
       fork: adapter.fork,
       get settings() { return { ...options }; },

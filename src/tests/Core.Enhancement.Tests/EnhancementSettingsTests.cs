@@ -47,7 +47,7 @@ public class EnhancementSettingsTests
         Assert.Equal(ProxyUrls.DefaultBypass, Value(settings, "proxyBypass").GetString());
         Assert.Equal("", Value(settings, "proxyUrl").GetString());
         Assert.False(Value(settings, "multiAccount").GetBoolean());
-        Assert.False(Value(settings, "overviewQuota").GetBoolean());
+        Assert.True(Value(settings, "overviewQuota").GetBoolean());
         Assert.False(Value(settings, "titlebarQuickPanel").GetBoolean());
         Assert.True(Value(settings, "fileContextMenu").GetBoolean());
         Assert.True(Value(settings, "sessionSearch").GetBoolean());

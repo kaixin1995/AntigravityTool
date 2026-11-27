@@ -61,14 +61,52 @@ internal static class EnhancementFormat
     public static string Money(double value) => value >= 1 ? $"{value:0.##}" : $"{value:0.###}";
 }
 
+/// <summary>按模型聚合的健康率与用量分布行。</summary>
+public sealed class ModelBreakdownVm(ModelBreakdownRow row)
+{
+    public string Model => row.Model;
+    public string RequestsText => $"{row.Requests} 次";
+    public string SuccessRateText => $"{row.SuccessRatePercent:0.#}% 成功";
+    public string TokensText => $"{EnhancementFormat.Compact(row.TotalTokens)}（出 {EnhancementFormat.Compact(row.OutputTokens)}）";
+    public double TokenSharePercent => Math.Clamp(row.TokenSharePercent, 0, 100);
+    public string CostText => row.CostUsd > 0 ? $"≈ ${row.CostUsd:0.0000}" : "—";
+    public bool HasErrors => row.ErrorCount > 0;
+}
+
+/// <summary>单次模型请求事件明细行。</summary>
+public sealed class RequestEventVm(RequestEventRow row)
+{
+    public string TimeText => row.Timestamp?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "—";
+    public string Model => row.Model;
+    public string TokensText => $"{EnhancementFormat.Compact(row.InputTokens + row.CacheReadTokens + row.OutputTokens)} / {EnhancementFormat.Compact(row.OutputTokens)}";
+    public string CacheHitText => row.CacheHitPercent is { } h ? $"{h:0.0}%" : "—";
+    public string SpeedText => row.Tps is { } s ? $"{s:0.0} tok/s" : "—";
+    public string TtftText => row.TtftMs is { } t ? $"{t / 1000:0.00} s" : "—";
+    public string CostText => row.CostUsd is { } c ? $"${c:0.0000}" : "—";
+    public string StatusText => row.Error.Length > 0 ? "错误" : "成功";
+    public bool IsError => row.Error.Length > 0;
+    public string TooltipText => row.Error.Length > 0 ? $"{row.Model}\n错误：{row.Error}" : row.Model;
+}
+
+/// <summary>错误事件明细行。</summary>
+public sealed class ErrorEventVm(ErrorEventRow row)
+{
+    public string TimeText => row.Timestamp?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "—";
+    public string Model => row.Model;
+    public string ErrorText => row.Error;
+}
+
 /// <summary>
-/// 「参考费用」页：模型单价表（官方 API 价格，USD / 百万 token）与本机最近会话的参考费用。
+/// 「参考费用」页：官方 API 单价表 + 本地用量看板（汇总 / 模型健康分布 / 最近会话 / 请求事件 / 错误事件）。
 /// 参考费用只用于横向比较用量，不代表订阅套餐的实际计费。
 /// </summary>
 public partial class PricingViewModel : ObservableObject
 {
     public ObservableCollection<PricingRateVm> Rates { get; } = [];
     public ObservableCollection<SessionUsageVm> Sessions { get; } = [];
+    public ObservableCollection<ModelBreakdownVm> ModelBreakdowns { get; } = [];
+    public ObservableCollection<RequestEventVm> RecentRequests { get; } = [];
+    public ObservableCollection<ErrorEventVm> RecentErrors { get; } = [];
     public ObservableCollection<OptionVm> SummaryAccounts { get; } = [new("", "全部账号")];
 
     public IReadOnlyList<OptionVm> PricingModes { get; } =
@@ -83,9 +121,23 @@ public partial class PricingViewModel : ObservableObject
     [ObservableProperty] private OptionVm? _selectedSummaryAccount;
     [ObservableProperty] private OptionVm? _selectedSessionLimit;
     [ObservableProperty] private string _summaryRequestsText = "0 次";
+    [ObservableProperty] private string _summaryRequestsSubText = "0 成功 · 0 错误";
     [ObservableProperty] private string _summaryTokensText = "0";
+    [ObservableProperty] private string _summaryTokensSubText = "输入 0 · 输出 0";
     [ObservableProperty] private string _summaryCacheHitText = "—";
+    [ObservableProperty] private string _summaryCacheSubText = "缓存读取 0";
     [ObservableProperty] private string _summaryCostText = "$0.0000";
+    [ObservableProperty] private string _summaryCostSubText = "单次均价 —";
+    [ObservableProperty] private bool _hasModelBreakdowns;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSessionsTab))]
+    [NotifyPropertyChangedFor(nameof(IsRequestsTab))]
+    [NotifyPropertyChangedFor(nameof(IsErrorsTab))]
+    private string _detailTab = "sessions"; // sessions | requests | errors
+    [ObservableProperty] private string _requestsTabLabel = "请求事件 (0)";
+    [ObservableProperty] private string _errorsTabLabel = "错误事件 (0)";
+    [ObservableProperty] private bool _hasRecentRequests;
+    [ObservableProperty] private bool _hasRecentErrors;
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private string _sessionStatusText = "";
     [ObservableProperty] private string _totalCostText = "";
@@ -93,6 +145,16 @@ public partial class PricingViewModel : ObservableObject
     [ObservableProperty] private bool _isLoadingSessions;
     private bool _suppressWrites;
     private int _sessionLoad;
+
+    public bool IsSessionsTab => DetailTab == "sessions";
+    public bool IsRequestsTab => DetailTab == "requests";
+    public bool IsErrorsTab => DetailTab == "errors";
+
+    [RelayCommand]
+    public void SetDetailTab(string tab)
+    {
+        DetailTab = tab is "requests" or "errors" ? tab : "sessions";
+    }
 
     public PricingViewModel()
     {
@@ -269,22 +331,50 @@ public partial class PricingViewModel : ObservableObject
         if (AppServices.EnhancementRpc is null)
         {
             SummaryRequestsText = "—";
+            SummaryRequestsSubText = "增强未初始化";
             SummaryTokensText = "—";
+            SummaryTokensSubText = "";
             SummaryCacheHitText = "—";
+            SummaryCacheSubText = "";
             SummaryCostText = "—";
+            SummaryCostSubText = "";
+            ModelBreakdowns.Clear();
+            RecentRequests.Clear();
+            RecentErrors.Clear();
+            HasModelBreakdowns = false;
+            HasRecentRequests = false;
+            HasRecentErrors = false;
             return;
         }
         try
         {
             string range = SelectedSummaryRange?.Value ?? "all";
             string? account = SelectedSummaryAccount?.Value;
-            UsageSummaryResult summary = await AppServices.EnhancementRpc.GetUsageSummaryAsync(range, account, force);
-            SummaryRequestsText = summary.ErrorCount > 0
-                ? $"{summary.TotalRequests} 次（错 {summary.ErrorCount}）"
-                : $"{summary.TotalRequests} 次";
-            SummaryTokensText = $"{EnhancementFormat.Compact(summary.TotalTokens)} / 出 {EnhancementFormat.Compact(summary.OutputTokens)}";
+            DashboardAnalyticsResult analytics = await AppServices.EnhancementRpc.GetDashboardAnalyticsAsync(range, account, force);
+            var summary = analytics.Summary;
+
+            SummaryRequestsText = $"{summary.TotalRequests} 次";
+            SummaryRequestsSubText = $"{analytics.SuccessCount} 成功 · {summary.ErrorCount} 错误";
+            SummaryTokensText = EnhancementFormat.Compact(summary.TotalTokens);
+            SummaryTokensSubText = $"输入 {EnhancementFormat.Compact(analytics.InputTokens)} · 输出 {EnhancementFormat.Compact(summary.OutputTokens)}";
             SummaryCacheHitText = summary.CacheHitPercent is { } hit ? $"{hit:0.0}%" : "—";
+            SummaryCacheSubText = $"缓存读取 {EnhancementFormat.Compact(analytics.CacheReadTokens)}";
             SummaryCostText = summary.PricedRequests > 0 ? $"≈ ${summary.TotalCostUsd:0.0000}" : "—";
+            SummaryCostSubText = analytics.AverageCostPerRequestUsd is { } avg ? $"单次均价 ≈ ${avg:0.000}" : "暂无可估价请求";
+
+            ModelBreakdowns.Clear();
+            foreach (var m in analytics.Models) ModelBreakdowns.Add(new ModelBreakdownVm(m));
+            HasModelBreakdowns = ModelBreakdowns.Count > 0;
+
+            RecentRequests.Clear();
+            foreach (var r in analytics.Requests) RecentRequests.Add(new RequestEventVm(r));
+            HasRecentRequests = RecentRequests.Count > 0;
+            RequestsTabLabel = $"请求事件 ({summary.TotalRequests})";
+
+            RecentErrors.Clear();
+            foreach (var e in analytics.Errors) RecentErrors.Add(new ErrorEventVm(e));
+            HasRecentErrors = RecentErrors.Count > 0;
+            ErrorsTabLabel = $"错误事件 ({summary.ErrorCount})";
 
             // 同步可用账号筛选列表（保持当前选中项）
             var desired = new List<OptionVm> { new("", "全部账号") };

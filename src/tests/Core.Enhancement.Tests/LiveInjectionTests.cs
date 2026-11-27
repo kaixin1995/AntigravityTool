@@ -78,7 +78,7 @@ public class LiveInjectionTests(ITestOutputHelper output)
             Assert.NotNull(page);
             await using var cdp = await CdpClient.ConnectAsync(page.WebSocketDebuggerUrl);
             var probe = await cdp.EvaluateAsync(
-                "({title:document.title,path:location.pathname,powertoolsEntry:!!document.querySelector('[data-testid=\"agy-management-trigger\"]'),"
+                "({title:document.title,path:location.pathname,composerQuota:!!document.querySelector('[data-testid=\"agy-composer-quota\"]'),"
                 + "ringTriggers:document.querySelectorAll('[data-testid=\"agy-context-ring-trigger\"]').length,"
                 + "injectedRoots:document.querySelectorAll('[data-agy-powertools-root]').length,"
                 + "compatibilityError:globalThis.__agyCompatibilityError||'',"

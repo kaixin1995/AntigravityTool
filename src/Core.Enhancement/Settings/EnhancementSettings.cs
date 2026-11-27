@@ -51,7 +51,7 @@ public sealed class EnhancementSettings
     public bool FileContextMenu { get; set; } = true;
     public bool SessionSearch { get; set; } = true;
     public bool Progress { get; set; } = true;
-    public bool OverviewQuota { get; set; }
+    public bool OverviewQuota { get; set; } = true;
     public bool TitlebarQuickPanel { get; set; }
     public bool ComposerQuotaHalo { get; set; } = true;
     public string ComposerQuotaHaloWindow { get; set; } = "auto";
