@@ -1885,6 +1885,11 @@
 
     function SessionStatsDetails({ data }) {
       useRevision();
+      if (!data?.conversationId || !data.telemetry) {
+        return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },
+          h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground' }, t('会话统计')),
+          h('div', { className: 'px-2 py-2 text-xs text-muted-foreground' }, uiText('本会话正在生成首条回复，完成后将自动展示完整统计。', 'Generating first response; full statistics will appear shortly.')));
+      }
       const stats = data.telemetry;
       const subItems = options.subagentTelemetry && data?.conversationId === currentId()
         ? subagentList.map(meta => subagentStats.get(meta.id)).filter(Boolean)
@@ -1994,19 +1999,54 @@
         renderItem(uiText('周', 'Wk'), weekly));
     }
 
+    function useLiveStreamTps(cid) {
+      const [tps, setTps] = R.useState(() => getLiveStreamTps(cid));
+      R.useEffect(() => {
+        setTps(getLiveStreamTps(cid));
+        if (!cid) return;
+        let set = liveSpeedListeners.get(cid);
+        if (!set) { set = new Set(); liveSpeedListeners.set(cid, set); }
+        const onUpdate = () => setTps(getLiveStreamTps(cid));
+        set.add(onUpdate);
+        return () => {
+          set.delete(onUpdate);
+          if (!set.size) liveSpeedListeners.delete(cid);
+        };
+      }, [cid]);
+      return tps;
+    }
+
+    function LiveSpeedControl({ convId, stats, data }) {
+      const streamTps = useLiveStreamTps(convId);
+      const liveSpeed = streamTps ?? stats?.latestTps ?? stats?.tps ?? null;
+      if (!data?.conversationId && liveSpeed == null) return null;
+      const speedColor = liveSpeed == null ? undefined : liveSpeed >= 60 ? 'var(--success)' : liveSpeed < 25 ? 'var(--warning)' : undefined;
+      const speedTip = liveSpeed != null
+        ? `${t('会话统计')} ${liveSpeed} tok/s${streamTps != null ? uiText('（实时流式采样）', ' (live stream)') : ''}`
+        : t('会话统计');
+      return h(HC, { placement: 'top-end', disableMobileSheet: false },
+        h(IC, { asChild: true }, h(Uy, {
+          variant: 'ghost', size: liveSpeed != null ? 'sm' : 'icon', type: 'button',
+          'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',
+          'data-pt-tip': speedTip,
+          className: `${liveSpeed != null ? 'gap-1 ' : ''}text-muted-foreground`,
+          style: { color: speedColor }
+        }, h(SpeedIcon, { tps: liveSpeed }), liveSpeed != null ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`) : null)),
+        h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data })));
+    }
+
     function NativeEntry({ data, conversationId }) {
       // Use the exact same providers, components, portals and motion as Antigravity.
-      useRevision();
       const toast = typeof um === 'function' ? um() : null;
       R.useEffect(() => { notify = toast; }, [toast]);
-      const convId = data?.conversationId || conversationId || '';
-      const streamTps = convId ? getLiveStreamTps(convId) : null;
-      const hasData = Boolean(data?.conversationId);
+      const convId = conversationId || data?.conversationId || '';
+      const ownedData = data && convId && data.conversationId === convId ? data : null;
+      const hasData = Boolean(ownedData?.conversationId);
       const showRing = Boolean(hasData && options.contextRing);
-      const showSpeed = Boolean((hasData || streamTps != null) && options.speedStats);
+      const showSpeed = Boolean(convId && options.speedStats);
       const showQuota = Boolean(options.overviewQuota);
       if (!showRing && !showSpeed && !showQuota) return null;
-      const cw = data?.contextWindow || {}, stats = data?.telemetry || {};
+      const cw = ownedData?.contextWindow || {}, stats = ownedData?.telemetry || {};
       const compactPrefix = cw.compactedPending ? '≈' : '';
       const ringText = cw.usedPercent == null
         ? ((cw.usedTokens || 0) > 0 ? `${compactPrefix}${tokens(cw.usedTokens)}` : '')
@@ -2017,11 +2057,6 @@
             `Just compacted${cw.preCompactPercent != null && cw.usedPercent != null ? ` (${cw.preCompactPercent}% -> ~${cw.usedPercent}%)` : ''}; exact usage updates on next message`
           )
         : (ringText ? `${t('上下文窗口')} ${ringText}` : t('上下文窗口'));
-      const liveSpeed = streamTps ?? stats?.latestTps ?? stats?.tps ?? null;
-      const speedColor = liveSpeed == null ? undefined : liveSpeed >= 60 ? 'var(--success)' : liveSpeed < 25 ? 'var(--warning)' : undefined;
-      const speedTip = liveSpeed != null
-        ? `${t('会话统计')} ${liveSpeed} tok/s${streamTps != null ? uiText('（实时流式采样）', ' (live stream)') : ''}`
-        : t('会话统计');
       return h('span', { className: 'inline-flex items-center gap-0.5' },
         showRing && h(HC, { placement: 'top-end', disableMobileSheet: false },
           h(IC, { asChild: true }, h(Uy, {
@@ -2031,16 +2066,8 @@
             className: `${ringText ? 'gap-1.5 ' : ''}text-muted-foreground`,
             style: { color: cw.usedPercent >= 95 ? 'var(--error)' : cw.usedPercent >= 80 ? 'var(--warning)' : undefined }
           }, h(Ring, { percent: cw.usedPercent }), ringText ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, ringText) : null)),
-          h(JC, { className: '!w-80 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-context-popup', 'aria-label': t('上下文窗口'), role: 'dialog' }, h(ContextDetails, { data }))),
-        showSpeed && h(HC, { placement: 'top-end', disableMobileSheet: false },
-          h(IC, { asChild: true }, h(Uy, {
-            variant: 'ghost', size: liveSpeed != null ? 'sm' : 'icon', type: 'button',
-            'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',
-            'data-pt-tip': speedTip,
-            className: `${liveSpeed != null ? 'gap-1 ' : ''}text-muted-foreground`,
-            style: { color: speedColor }
-          }, h(SpeedIcon, { tps: liveSpeed }), liveSpeed != null ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`) : null)),
-          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }))),
+          h(JC, { className: '!w-80 max-h-[80vh] overflow-y-auto', 'data-testid': 'agy-context-popup', 'aria-label': t('上下文窗口'), role: 'dialog' }, h(ContextDetails, { data: ownedData }))),
+        showSpeed && h(LiveSpeedControl, { convId, stats, data: ownedData }),
         showQuota && h(ComposerQuotaInline));
     }
 
@@ -2712,7 +2739,7 @@
       const staleMgmt = roots.get('management-nav');
       if (staleMgmt) { staleMgmt.root.unmount(); staleMgmt.mount.remove(); roots.delete('management-nav'); }
       if(!options.enabled)return;
-      syncRunningSidebarHighlight();
+      syncRunningSidebarHighlight(null, true);
       adapter.ensureRequestHook?.();
       const settingsBtn = document.querySelector('[data-testid="settings-button"]');
       if (settingsBtn?.parentElement && panels?.AccountSwitcher && switcherActive) {
@@ -2744,11 +2771,12 @@
         if (staleQuick) { staleQuick.root.unmount(); staleQuick.mount.remove(); roots.delete('titlebar-quick'); }
       }
       const data = state?.conversationId === currentId() ? state : null;
-      const composerRingSig = d => {
-        if (!d?.conversationId) return `none|${options.contextRing ? 1 : 0}|${options.speedStats ? 1 : 0}|${options.overviewQuota ? 1 : 0}|${options.language}`;
+      const composerRingSig = (d, cid) => {
+        if (!d?.conversationId) return `${cid || ''}|none|${options.contextRing ? 1 : 0}|${options.speedStats ? 1 : 0}|${options.overviewQuota ? 1 : 0}|${options.language}`;
         const cw = d.contextWindow || {}, tel = d.telemetry || {};
         const lastReq = Array.isArray(d.requests) ? d.requests.at(-1) : null;
         return [
+          cid || '',
           d.conversationId,
           cw.usedTokens ?? '', cw.maxTokens ?? '', cw.usedPercent ?? '',
           cw.compactedPending ? 1 : 0, cw.compactions || 0,
@@ -2763,10 +2791,12 @@
           options.contextRing ? 1 : 0, options.speedStats ? 1 : 0, options.overviewQuota ? 1 : 0, options.subagentTelemetry ? 1 : 0, options.language
         ].join('|');
       };
+      mountedComposerIds.clear();
       for (const model of document.querySelectorAll('[data-testid="model-selector-trigger"]')) {
         const card = model.closest('.surface-composer-card');
         if (!card) continue;
         const cid = composerConversationId(model, card);
+        if (cid) mountedComposerIds.add(cid);
         const composerData = stateForConversation(cid);
         if (cid && cid !== activeId && !composerData) prefetchConversation(cid);
         let anchor = modelFlexAnchors.get(model);
@@ -2775,7 +2805,7 @@
           while (anchor.parentElement && getComputedStyle(anchor.parentElement).display !== 'flex') anchor = anchor.parentElement;
           modelFlexAnchors.set(model, anchor);
         }
-        renderRoot(model, anchor.parentElement, anchor.nextSibling, model, h(NativeEntry, { data: composerData, conversationId: cid, placement: 'composer' }), 'ring', composerRingSig(composerData));
+        renderRoot(model, anchor.parentElement, anchor.nextSibling, model, h(NativeEntry, { data: composerData, conversationId: cid, placement: 'composer' }), 'ring', composerRingSig(composerData, cid));
         if (options.composerQuotaHalo || options.composerWorkingBeam) {
           let haloKey = haloKeys.get(card);
           if (!haloKey) { haloKey = Symbol('halo'); haloKeys.set(card, haloKey); }
@@ -2867,6 +2897,7 @@
       const turnValueSig = t => t
         ? `${t.turnNumber}|${t.status}|${t.stepIndexStart}|${t.stepIndexEnd}|${t.durationMs ?? ''}|${t.completedAtIso || ''}|${t.toolCalls?.length || 0}`
         : '';
+      if (!options.timing && !options.responseBranch) return;
       for (const response of document.querySelectorAll('[data-testid="agent-response"]')) {
         const cached = responseDoneCache.get(response);
         const fastKey = `${data.conversationId}|${options.language}|${options.timing ? 1 : 0}|${options.responseBranch ? 1 : 0}`;
@@ -3600,7 +3631,15 @@
     }, { capture: true, signal: signalController.signal });
 
     const unfocusedFinishedIds = new Set();
+    const mountedComposerIds = new Set();
     const liveStreamSpeedMap = new Map();
+    const liveSpeedListeners = new Map();
+    let lastRunningHighlightKey = '';
+    const emitLiveSpeed = cid => {
+      const set = liveSpeedListeners.get(cid);
+      if (!set) return;
+      for (const fn of set) { try { fn(); } catch {} }
+    };
     const getLiveStreamTps = cid => {
       if (!cid) return null;
       const rec = liveStreamSpeedMap.get(cid);
@@ -3609,13 +3648,14 @@
       return rec.tps;
     };
     function clearRunningSidebarHighlight() {
+      lastRunningHighlightKey = '';
       for (const el of document.querySelectorAll('[data-agy-running-conv]')) {
         el.removeAttribute('data-agy-running-conv');
       }
     }
-    function syncRunningSidebarHighlight(execution = null) {
+    function syncRunningSidebarHighlight(execution = null, forceDom = false) {
       if (disposed || !options.enabled) {
-        if (document.querySelector('[data-agy-running-conv]')) clearRunningSidebarHighlight();
+        if (lastRunningHighlightKey || document.querySelector('[data-agy-running-conv]')) clearRunningSidebarHighlight();
         return;
       }
       const runningSet = new Set(adapter.runningConversationIds?.() || []);
@@ -3627,19 +3667,24 @@
           else runningSet.delete(activeId);
         }
       }
+      const runningKey = [...runningSet].sort().join(',');
+      if (!forceDom && runningKey === lastRunningHighlightKey) return;
+      lastRunningHighlightKey = runningKey;
       const nav = document.querySelector('[role="navigation"][aria-label="Sidebar"]');
       const links = nav ? nav.querySelectorAll('a[href^="/c/"]') : document.querySelectorAll('.agy-sidebar-row a[href^="/c/"]');
       const activeTargets = new Set();
-      for (const link of links) {
-        const href = link.getAttribute('href') || '';
-        const match = href.match(/^\/c\/([^/?#]+)/);
-        if (!match) continue;
-        const cid = match[1];
-        if (!runningSet.has(cid)) continue;
-        const target = link.closest('.agy-sidebar-row') || link;
-        activeTargets.add(target);
-        if (target.getAttribute('data-agy-running-conv') !== '1') {
-          target.setAttribute('data-agy-running-conv', '1');
+      if (runningSet.size > 0) {
+        for (const link of links) {
+          const href = link.getAttribute('href') || '';
+          const match = href.match(/^\/c\/([^/?#]+)/);
+          if (!match) continue;
+          const cid = match[1];
+          if (!runningSet.has(cid)) continue;
+          const target = link.closest('.agy-sidebar-row') || link;
+          activeTargets.add(target);
+          if (target.getAttribute('data-agy-running-conv') !== '1') {
+            target.setAttribute('data-agy-running-conv', '1');
+          }
         }
       }
       for (const el of document.querySelectorAll('[data-agy-running-conv]')) {
@@ -3647,53 +3692,70 @@
       }
     }
     function sampleLiveStreamSpeed() {
-      if (disposed || !options.enabled) {
-        if (liveStreamSpeedMap.size) { liveStreamSpeedMap.clear(); emit(); }
-        return;
-      }
-      const id = currentId();
-      if (!id) return;
-      const exec = adapter.executionState?.(id);
-      if (!exec || exec.conversationId !== id || !isExecActive(exec)) {
-        if (liveStreamSpeedMap.has(id)) {
-          liveStreamSpeedMap.delete(id);
-          emit();
+      if (disposed || !options.enabled || !options.speedStats) {
+        if (liveStreamSpeedMap.size) {
+          const keys = [...liveStreamSpeedMap.keys()];
+          liveStreamSpeedMap.clear();
+          for (const k of keys) emitLiveSpeed(k);
         }
-        return;
+        return false;
       }
-      const tok = Number(exec.live?.streamTokens || 0);
-      const stepKey = `${exec.turnStartStepIndex ?? ''}:${exec.live?.streamStepIndex ?? ''}`;
+      const targetIds = new Set(mountedComposerIds);
+      const activeId = currentId();
+      if (activeId) targetIds.add(activeId);
       const now = Date.now();
-      let rec = liveStreamSpeedMap.get(id);
-      if (!rec || rec.stepKey !== stepKey || tok + 1 < (rec.samples.at(-1)?.tok ?? 0)) {
-        rec = { stepKey, samples: tok > 0 ? [{ t: now, tok }] : [], tps: rec?.tps ?? null, lastGrowthAt: rec?.lastGrowthAt || 0 };
-        liveStreamSpeedMap.set(id, rec);
-        return;
+      let anyJustFinished = false;
+
+      // 清理已不再可见且超时的旧会话采样缓存，防止内存累积
+      for (const [cid, rec] of liveStreamSpeedMap) {
+        if (!targetIds.has(cid) && now - (rec.lastGrowthAt || 0) > 6000) {
+          liveStreamSpeedMap.delete(cid);
+        }
       }
-      const prevTok = rec.samples.at(-1)?.tok ?? 0;
-      if (tok > prevTok) {
-        rec.samples.push({ t: now, tok });
-        rec.lastGrowthAt = now;
-        while (rec.samples.length > 2 && now - rec.samples[0].t > 2400) rec.samples.shift();
-        if (rec.samples.length >= 2) {
-          const first = rec.samples[0];
-          const lastS = rec.samples[rec.samples.length - 1];
-          const dt = (lastS.t - first.t) / 1000;
-          const dTok = lastS.tok - first.tok;
-          if (dt >= 0.25 && dTok > 0) {
-            const raw = Math.max(0.1, Math.min(999.9, dTok / dt));
-            const smoothed = rec.tps != null ? (rec.tps * 0.35 + raw * 0.65) : raw;
-            const nextTps = Math.round(smoothed * 10) / 10;
-            if (nextTps !== rec.tps) {
-              rec.tps = nextTps;
-              emit();
+
+      for (const cid of targetIds) {
+        const exec = adapter.executionState?.(cid);
+        if (!exec || exec.conversationId !== cid || !isExecActive(exec)) {
+          if (liveStreamSpeedMap.delete(cid)) {
+            emitLiveSpeed(cid);
+            anyJustFinished = true;
+          }
+          continue;
+        }
+        const tok = Number(exec.live?.streamTokens || 0);
+        const stepKey = `${exec.turnStartStepIndex ?? ''}:${exec.live?.streamStepIndex ?? ''}`;
+        let rec = liveStreamSpeedMap.get(cid);
+        if (!rec || rec.stepKey !== stepKey || tok + 1 < (rec.samples.at(-1)?.tok ?? 0)) {
+          rec = { stepKey, samples: tok > 0 ? [{ t: now, tok }] : [], tps: rec?.tps ?? null, lastGrowthAt: rec?.lastGrowthAt || 0 };
+          liveStreamSpeedMap.set(cid, rec);
+          continue;
+        }
+        const prevTok = rec.samples.at(-1)?.tok ?? 0;
+        if (tok > prevTok) {
+          rec.samples.push({ t: now, tok });
+          rec.lastGrowthAt = now;
+          while (rec.samples.length > 2 && now - rec.samples[0].t > 2400) rec.samples.shift();
+          if (rec.samples.length >= 2) {
+            const first = rec.samples[0];
+            const lastS = rec.samples[rec.samples.length - 1];
+            const dt = (lastS.t - first.t) / 1000;
+            const dTok = lastS.tok - first.tok;
+            if (dt >= 0.25 && dTok > 0) {
+              const raw = Math.max(0.1, Math.min(999.9, dTok / dt));
+              const smoothed = rec.tps != null ? (rec.tps * 0.35 + raw * 0.65) : raw;
+              const nextTps = Math.round(smoothed * 10) / 10;
+              if (nextTps !== rec.tps) {
+                rec.tps = nextTps;
+                emitLiveSpeed(cid);
+              }
             }
           }
+        } else if (rec.tps != null && rec.lastGrowthAt > 0 && now - rec.lastGrowthAt > 2600) {
+          rec.tps = null;
+          emitLiveSpeed(cid);
         }
-      } else if (rec.tps != null && rec.lastGrowthAt > 0 && now - rec.lastGrowthAt > 2600) {
-        rec.tps = null;
-        emit();
       }
+      return anyJustFinished;
     }
     let activeRunningId = '', titleSyncing = false;
     const stripTitleBadge = value => String(value || '').replace(/^\(\d+\)\s+/, '');
@@ -3915,13 +3977,14 @@
     const periodicRefresh = () => {
       if (disposed) return;
       if (typeof document?.visibilityState === 'string' && document.visibilityState === 'hidden') return;
-      syncRunningSidebarHighlight();
-      sampleLiveStreamSpeed();
-      if (busy || isUserInteracting()) return;
+      if (isUserInteracting()) return;
+      syncRunningSidebarHighlight(null, false);
+      const justFinished = sampleLiveStreamSpeed();
+      if (busy) return;
       const now = Date.now();
-      const running = Boolean(lastRunningConvId || isTurnRunning());
-      const minGap = running ? 800 : 2000;
-      if (now - lastPeriodicRpcAt < minGap) return;
+      const running = Boolean(lastRunningConvId || liveStreamSpeedMap.size > 0 || isTurnRunning());
+      const minGap = running ? 1500 : 2000;
+      if (!justFinished && now - lastPeriodicRpcAt < minGap) return;
       lastPeriodicRpcAt = now;
       void refresh(true);
     };
@@ -3960,7 +4023,7 @@
         disposed = true; beamPreview = false; lastDocStyleKey = ''; touchDragging = false; scrollActive = false; imeComposing = false; pendingDeferredMount = false; pendingFinalCopy = null; if (wrappedClipboardWriteText && clipObj?.writeText === wrappedClipboardWriteText) { try { if (hadOwnWriteText) clipObj.writeText = origClipboardWriteText; else delete clipObj.writeText; } catch {} } clearResumeEditTimer(); hideProxyBanner(); hideUpdateBanner(); stopUpdateInstallPoll(); clearTimeout(updateCheckStartupTimer); clearInterval(updateCheckPeriodicTimer); cancelAutoSwitch(); titleObserver?.disconnect(); if (typeof document.title === 'string') document.title = stripTitleBadge(document.title); closeFileContextMenu(); signalController.abort(); stopOverviewNavigation?.(); stopResolvedNavigation?.(); observer.disconnect(); clearInterval(timer); clearTimeout(mountTimer); clearTimeout(touchReleaseTimer); clearTimeout(scrollReleaseTimer); clearTimeout(subagentBatchTimer); subagentBatchTimer = null; stateCache.clear(); subagentStats.clear(); subagentFetchedSig.clear(); subagentList = [];
         if (globalThis[menuName] === extendedMenu) globalThis[menuName] = originalMenu;
         for (const entry of roots.values()) { entry.root.unmount(); entry.mount.remove(); } roots.clear();
-        restoreLabels(); clearRunningSidebarHighlight(); liveStreamSpeedMap.clear(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
+        restoreLabels(); clearRunningSidebarHighlight(); mountedComposerIds.clear(); liveStreamSpeedMap.clear(); liveSpeedListeners.clear(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
         for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('已断开')); } pending.clear();
         delete globalThis.__agyPowertools; delete globalThis.__agyPowertoolsReceive;
       }

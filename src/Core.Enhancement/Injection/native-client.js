@@ -73,6 +73,28 @@
     const cap=capabilities();
     return {ok:true,email:cap.email,name:cap.name};
   }
+  const tokenEstimateCache=new Map();
+  function estimateTextTokensCached(cacheKey,str){
+    if(typeof str!=='string'||!str.length)return 0;
+    const len=str.length;
+    const first=str.charCodeAt(0);
+    const last=str.charCodeAt(len-1);
+    const prev=tokenEstimateCache.get(cacheKey);
+    if(prev&&prev.len===len&&prev.first===first&&prev.last===last&&prev.str===str)return prev.tokens;
+    let cjk=0,start=0;
+    if(prev&&len>prev.len&&prev.first===first&&str.charCodeAt(prev.len-1)===prev.last&&str.startsWith(prev.str)){
+      cjk=prev.cjk;
+      start=prev.len;
+    }
+    for(let i=start;i<len;i++){
+      const c=str.charCodeAt(i);
+      if((c>=0x4e00&&c<=0x9fff)||(c>=0x3400&&c<=0x4dbf)||(c>=0x3000&&c<=0x303f)||(c>=0xff00&&c<=0xffef))cjk++;
+    }
+    const tokens=cjk*0.72+(len-cjk)/3.8;
+    if(tokenEstimateCache.size>64)tokenEstimateCache.clear();
+    tokenEstimateCache.set(cacheKey,{str,len,first,last,cjk,tokens});
+    return tokens;
+  }
   function executionState(conversationId) {
     if(!conversationId)return null;
     const inputs=typeof document?.querySelectorAll==='function'?[...document.querySelectorAll('[aria-label="Message input"],[data-agy-original-aria-label="Message input"]')]:[];
@@ -121,24 +143,17 @@
           const gens=Array.isArray(slice?.generatorMetadatasInSlice)?slice.generatorMetadatasInSlice:[];
           const lastGen=gens.at(-1);
           const genError=lastGen?.error?String(lastGen.error).trim().slice(0,180):'';
-          const estimateTextTokens=str=>{
-            if(typeof str!=='string'||!str.length)return 0;
-            let cjk=0;
-            for(let i=0;i<str.length;i++){
-              const c=str.charCodeAt(i);
-              if((c>=0x4e00&&c<=0x9fff)||(c>=0x3400&&c<=0x4dbf)||(c>=0x3000&&c<=0x303f)||(c>=0xff00&&c<=0xffef))cjk++;
-            }
-            return cjk*0.72+(str.length-cjk)/3.8;
-          };
           const streamStepIndex=baseIdx+steps.length-1;
+          const cacheBase=`${conversationId}:${streamStepIndex}`;
           let streamTokens=0;
           if(lastCase!=='userInput'){
-            streamTokens+=estimateTextTokens(val.thinking);
-            streamTokens+=estimateTextTokens(val.response);
-            if(typeof val.modifiedResponse==='string'&&val.modifiedResponse!==val.response)streamTokens+=estimateTextTokens(val.modifiedResponse);
-            for(const tc of toolCalls){
-              if(typeof tc?.argumentsJson==='string')streamTokens+=estimateTextTokens(tc.argumentsJson);
-              else if(typeof tc?.arguments==='string')streamTokens+=estimateTextTokens(tc.arguments);
+            streamTokens+=estimateTextTokensCached(`${cacheBase}:th`,val.thinking);
+            streamTokens+=estimateTextTokensCached(`${cacheBase}:rs`,val.response);
+            if(typeof val.modifiedResponse==='string'&&val.modifiedResponse!==val.response)streamTokens+=estimateTextTokensCached(`${cacheBase}:mr`,val.modifiedResponse);
+            for(let ti=0;ti<toolCalls.length;ti++){
+              const tc=toolCalls[ti];
+              if(typeof tc?.argumentsJson==='string')streamTokens+=estimateTextTokensCached(`${cacheBase}:tc:${ti}`,tc.argumentsJson);
+              else if(typeof tc?.arguments==='string')streamTokens+=estimateTextTokensCached(`${cacheBase}:tc:${ti}`,tc.arguments);
             }
           }
           live={
@@ -1057,6 +1072,6 @@
     });
   }
   globalThis.__agyNativeAdapter = { version,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, service, authService, loginSession, onLoginSessionChange, cancelAccountLogin, startAccountLogin, wrap, store, router, overview, capabilities, executionState, runningConversationIds, unreadCount, conversationDirectory, subagents, openSubagent, composerCascadeId, fileTreeEntry, findComposer, attachFileToComposer, setEnabled, setContextLimit, setStageUpdates, setEfficientIO, setSidebarProjectLimit, installPage, fork, forkViaSideQuestion, forkPoint, nextBranchTitle, renameForkedConversation, userMessage, extractFinalResponseFromSteps, finalResponseText, navigateTurn, replaceText, editAndResend,
-    dispose(){disposed=true;suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)globalThis[hookNames.resolve]=originalResolve;if(originalSegmentRender&&globalThis[hookNames.segment]===stageSegmentRender)globalThis[hookNames.segment]=originalSegmentRender;if(originalSidebarItems&&hookNames.sidebarItems&&globalThis[hookNames.sidebarItems]===wrappedSidebarItems){globalThis[hookNames.sidebarItems]=originalSidebarItems;refreshSidebarList();}} };
+    dispose(){disposed=true;tokenEstimateCache.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)globalThis[hookNames.resolve]=originalResolve;if(originalSegmentRender&&globalThis[hookNames.segment]===stageSegmentRender)globalThis[hookNames.segment]=originalSegmentRender;if(originalSidebarItems&&hookNames.sidebarItems&&globalThis[hookNames.sidebarItems]===wrappedSidebarItems){globalThis[hookNames.sidebarItems]=originalSidebarItems;refreshSidebarList();}} };
   try { if (pageSource()) installRequestOverrides(); } catch {}
 })();

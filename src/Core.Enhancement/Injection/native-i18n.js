@@ -481,6 +481,7 @@
   ]);
   const zh=new Map(pairs),en=new Map(pairs.map(([a,b])=>[b,a]));
   function nativeTranslation(text){
+    if(!text||text.length>260||!/[A-Za-z]/.test(text))return null;
     if(zh.has(text))return zh.get(text);
     if(/^overview\s+.\s+from the narrator['’]s notes$/i.test(text))return '概览 - 来自旁白笔记';
     const plan=text.match(/^Your Plan:\s*(.+)$/);if(plan)return `当前套餐：${plan[1]}`;
