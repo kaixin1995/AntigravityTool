@@ -114,6 +114,10 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _trafficText = "↑ 0 B/s   ↓ 0 B/s   （累计 ↑ 0 B  ↓ 0 B）";
     [ObservableProperty] private bool _nativeReady;
     [ObservableProperty] private string _nativeStatusText = "";
+    [ObservableProperty] private string _accountTrafficTitle = "按账号流量明细（近 30 天）";
+    [ObservableProperty] private bool _hasAccountTrafficHistory;
+
+    public ObservableCollection<AccountTrafficRowVm> AccountTrafficRows { get; } = [];
 
     public event Action<string>? Toast;
 
@@ -436,7 +440,32 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
 
         RefreshSelfRoutePreview();
+        RefreshAccountTraffic();
         _ = RunDiscoveryAsync(forceRefresh: false);
+    }
+
+    [RelayCommand]
+    public void RefreshAccountTraffic()
+    {
+        int days = AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30;
+        AccountTrafficTitle = $"按账号流量明细（保留期 {days} 天）";
+        AccountTrafficRows.Clear();
+        if (AppServices.TrafficHistory is null)
+        {
+            HasAccountTrafficHistory = false;
+            return;
+        }
+        var items = AppServices.TrafficHistory.GetAccountSummaries(days);
+        foreach (var item in items)
+        {
+            AccountTrafficRows.Add(new AccountTrafficRowVm(
+                item.AccountEmail,
+                $"↑ {TrafficStatsService.FormatBytesStatic(item.TotalUpBytes)}",
+                $"↓ {TrafficStatsService.FormatBytesStatic(item.TotalDownBytes)}",
+                $"合计 {TrafficStatsService.FormatBytesStatic(item.TotalBytes)}",
+                $"{item.ActiveDays} 天"));
+        }
+        HasAccountTrafficHistory = AccountTrafficRows.Count > 0;
     }
 
     [RelayCommand]
@@ -824,6 +853,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         {
             // 立刻归零速率显示并让 UI 保持完全流畅，把耗时的原生 aio_free 放到后台线程执行
             AppServices.TrafficStats.Stop();
+            AppServices.TrafficHistory?.Flush(AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30);
+            RefreshAccountTraffic();
             await Task.Run(() => AppServices.Proxy.Stop());
             Toast?.Invoke("进程代理已停止");
         }
@@ -876,16 +907,37 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             }
 
             var authMode = string.IsNullOrEmpty(c.Username) ? "免认证" : "账密认证";
+            string handshakeText;
             if (upstream.IsHttp)
             {
-                TestResult = $"✓ HTTP CONNECT 正常（{authMode}，{probe.ResolvedIp}:{c.Port} → 自动走内置中转桥）";
-                return;
+                handshakeText = $"✓ HTTP CONNECT 正常（{authMode}，{probe.ResolvedIp}:{c.Port} → 自动走内置中转桥）";
+            }
+            else
+            {
+                var udpOk = await Task.Run(() => Socks5UpstreamProber.Default.ProbeSocks5UdpAssociateAsync(upstream, CancellationToken.None));
+                handshakeText = udpOk
+                    ? $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}，支持 UDP）"
+                    : $"✓ SOCKS5 TCP 正常（{authMode}，{probe.ResolvedIp}:{c.Port}，无 UDP → 内置 TCP/DoH DNS 中转兼容）";
             }
 
-            var udpOk = await Task.Run(() => Socks5UpstreamProber.Default.ProbeSocks5UdpAssociateAsync(upstream, CancellationToken.None));
-            TestResult = udpOk
-                ? $"✓ SOCKS5 握手成功（{authMode}，{probe.ResolvedIp}:{c.Port}，支持 UDP）"
-                : $"✓ SOCKS5 TCP 正常（{authMode}，{probe.ResolvedIp}:{c.Port}，无 UDP → 内置 TCP/DoH DNS 中转兼容）";
+            // 握手通过只说明端口通；再经代理真正向 Antigravity 依赖的 Google API 建一条隧道，确认代理端能转发
+            TestResult = handshakeText + Environment.NewLine + "正在经代理连接 Google API…";
+            int? relayPort = AppServices.Proxy is { State: ProxyState.Started } running ? running.ActiveRelayPort : null;
+            string credentials = string.IsNullOrEmpty(c.Username) ? "" : $"{Uri.EscapeDataString(c.Username)}:{Uri.EscapeDataString(c.Password)}@";
+            string probeTarget = relayPort is { } local
+                ? $"socks5://127.0.0.1:{local}"
+                : $"{(upstream.IsHttp ? "http" : "socks5")}://{credentials}{c.Host.Trim()}:{c.Port}";
+            var tunnel = await Core.Enhancement.Rpc.ProxyProbe.ProbeConnectivityAsync(probeTarget);
+            if (tunnel.Ok)
+            {
+                TestSucceeded = true;
+                TestResult = $"{handshakeText}{Environment.NewLine}✓ 已通过代理连通 Google API（{tunnel.LatencyMs:0} ms{(relayPort is null ? "" : "，经本地中继，与 Antigravity 实际路径一致")}）";
+            }
+            else
+            {
+                TestSucceeded = false;
+                TestResult = $"{handshakeText}{Environment.NewLine}✗ 连不上 Google API：{tunnel.Error}";
+            }
         }
         catch (Exception ex)
         {
@@ -900,3 +952,10 @@ public record RuleRowVm(string Pattern, string Kind, string Source = "规则组"
     public bool IsBypass => string.Equals(Kind, "Bypass", StringComparison.OrdinalIgnoreCase);
     public bool CanRemove => !IsAutoGenerated;
 }
+
+public sealed record AccountTrafficRowVm(
+    string AccountEmail,
+    string UpText,
+    string DownText,
+    string TotalText,
+    string DaysText);

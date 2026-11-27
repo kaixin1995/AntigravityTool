@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Core.Proxy.Controller;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
@@ -353,7 +354,9 @@ public class ProxyControllerTests
     {
         var aio = new MockAio { Up = 1000, Down = 0 };
         var driver = new MockDriverService();
-        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "192.168.3.3", "OK"));
+        // 探活器回报的 IP 必须与上游地址一致。否则每个检测周期都会因"上游 IP 变更"触发重连：
+        // 既轮不到"有上行无下行"黑洞生效，恢复后下一个周期又会再次重连，断言只能靠抢在它前面通过
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "1.2.3.4", "OK"));
 
         using var controller = new ProxyController(
             aio, driver, prober,
@@ -362,13 +365,24 @@ public class ProxyControllerTests
             isAdministrator: () => true);
 
         var reconnectedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        controller.Reconnected += count => reconnectedTcs.TrySetResult(count);
+        int reconnects = 0;
+        var healthMessages = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        controller.Reconnected += count =>
+        {
+            Interlocked.Increment(ref reconnects);
+            reconnectedTcs.TrySetResult(count);
+        };
+        controller.HealthMessageChanged += healthMessages.Enqueue;
 
         controller.Start(Upstream, Filters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
         try
         {
-            // 模拟截图场景：上游探活仍返回 Healthy，但连续多个周期仅有上传增量（↑ >= 1 KiB）且下载恒为 0 B
-            for (int i = 0; i < 6 && !reconnectedTcs.Task.IsCompleted; i++)
+            // 模拟截图场景：上游探活仍返回 Healthy，但连续多个周期仅有上传增量（↑ >= 1 KiB）且下载恒为 0 B。
+            // 一直加到看门狗动手为止。看门狗的检测周期和这里的延时受同一个定时器精度约束（Windows 上约 15ms），
+            // 只加固定几次的话，它的读数可能次次落在两次增量之间，凑不满"连续 2 个周期"；
+            // 而且看门狗是在线程池上起步的，起步前的增量会被算进它的起始读数
+            var clock = Stopwatch.StartNew();
+            while (!reconnectedTcs.Task.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(2.5))
             {
                 aio.Up += 2048;
                 await Task.Delay(35);
@@ -380,6 +394,14 @@ public class ProxyControllerTests
             Assert.Equal(ProxyState.Started, controller.State);
             Assert.True(aio.FreeCount >= 1);
             Assert.True(aio.InitCount >= 2);
+            // 触发重连的确实是黑洞检测，而不是别的链路异常
+            Assert.Contains(healthMessages, message => message.Contains("假死黑洞", StringComparison.Ordinal));
+
+            // 恢复之后流量不再增长：再多等几个检测周期，看门狗不应再次重连
+            await Task.Delay(150);
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(1, reconnects);
+            Assert.Equal(2, aio.InitCount);
         }
         finally
         {

@@ -32,6 +32,10 @@
                             <Run Text=" 条记录"/>
                         </TextBlock>
                     </Border>
+                    <Border Style="{DynamicResource BadgeMuted}" Margin="8,2,0,0">
+                        <TextBlock Text="{Binding RetentionBadgeText}" Style="{DynamicResource BadgeText}"
+                                   Foreground="{DynamicResource Brush.ContentMuted}"/>
+                    </Border>
                 </StackPanel>
                 <TextBlock Text="实时查看代理启停、OAuth 登录、自动配额刷新与切号执行日志（最新记录显示在最上方）"
                            Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
@@ -46,11 +50,13 @@
             </StackPanel>
         </Grid>
 
-        <!-- 级别筛选 + 搜索 -->
+        <!-- 级别筛选 + 账号筛选 + 搜索 -->
         <Grid Grid.Row="1" Margin="0,0,0,14">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="10"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}"
@@ -72,7 +78,11 @@
                 </StackPanel>
             </Border>
 
-            <Grid Grid.Column="2" Width="280">
+            <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Width="184"
+                      ItemsSource="{Binding AccountFilters}" SelectedItem="{Binding SelectedAccountFilter}"
+                      DisplayMemberPath="Label"/>
+
+            <Grid Grid.Column="4" Width="220">
                 <TextBox Style="{DynamicResource Input}" Padding="34,8,12,8"
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
                          Tag="过滤日志关键词…"/>

@@ -200,16 +200,16 @@
                             </DockPanel>
                         </Button>
 
-                        <TextBlock Text="v1.0.0  ·  Windows x64" FontSize="11"
+                        <TextBlock Text="{Binding AppVersionText}" FontSize="11"
                                    Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.65"
                                    HorizontalAlignment="Center" Margin="0,12,0,0"/>
                     </StackPanel>
 
-                    <!-- 主导航列表 -->
-                    <StackPanel Margin="0,8,0,0">
+                    <!-- 主导航列表（没有滚动条：7 项连同上下间距必须能放进最小窗口高度 680，有排版测试把关） -->
+                    <StackPanel Margin="0,6,0,0">
                         <TextBlock Text="工作台" FontSize="11" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.7"
-                                   Margin="24,4,0,8"/>
+                                   Margin="24,4,0,6"/>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
                                      IsChecked="{Binding IsDashboardPage, Mode=OneWay}"
@@ -262,6 +262,44 @@
                                     <TextBlock Text="进程代理" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DockPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                     IsChecked="{Binding IsEnhancementPage, Mode=OneWay}"
+                                     ToolTip="{Binding EnhancementSidebarTooltip}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="enhancement">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                             Visibility="{Binding IsEnhancementConnected, Converter={StaticResource BoolToVis}}"
+                                             Fill="{DynamicResource Brush.Success}"/>
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                             Visibility="{Binding IsEnhancementWarning, Converter={StaticResource BoolToVis}}"
+                                             Fill="{DynamicResource Brush.Warning}"/>
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                             Visibility="{Binding IsEnhancementError, Converter={StaticResource BoolToVis}}"
+                                             Fill="{DynamicResource Brush.Error}"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.7" StrokeLineJoin="Round"
+                                          Data="M12,3 L13.6,8.4 L19,10 L13.6,11.6 L12,17 L10.4,11.6 L5,10 L10.4,8.4 Z M18.5,15.5 L19.2,17.8 L21.5,18.5 L19.2,19.2 L18.5,21.5 L17.8,19.2 L15.5,18.5 L17.8,17.8 Z"/>
+                                    <TextBlock Text="Antigravity 增强" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                     IsChecked="{Binding IsPricingPage, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="pricing">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M4,20 H20 M7,16 V11 M12,16 V6 M17,16 V9"/>
+                                <TextBlock Text="用量与费用" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </RadioButton>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"

@@ -17,11 +17,15 @@ public partial class MainWindow : Window
     private DashboardView? _dashboardView;
     private AccountsView? _accountsView;
     private ProxyView? _proxyView;
+    private EnhancementView? _enhancementView;
+    private PricingView? _pricingView;
     private LogsView? _logsView;
     private SettingsView? _settingsView;
     private readonly DispatcherTimer _toastTimer;
 
     private TrayService? _tray;
+    private Action<string>? _quotaObservedHandler;
+    private Action<Core.Enhancement.EnhancementStatus>? _enhancementTrayHandler;
     private System.Timers.Timer? _autoRefreshTimer;
     private CancellationTokenSource _lifetimeCts = new();
     private DateTimeOffset? _lastAutoRefreshAt;
@@ -41,9 +45,11 @@ public partial class MainWindow : Window
         var dashboard = new DashboardViewModel();
         var accounts = new AccountsViewModel();
         var proxy = new ProxyViewModel();
+        var enhancement = new EnhancementViewModel(() => proxy.StartAsync(), ShowToast);
+        var pricing = new PricingViewModel();
         var logs = new LogsViewModel();
         var settings = new SettingsViewModel();
-        _vm = new MainViewModel(dashboard, accounts, proxy, logs, settings);
+        _vm = new MainViewModel(dashboard, accounts, proxy, enhancement, pricing, logs, settings);
         DataContext = _vm;
 
         // 按需懒加载各页面 XAML 视觉树，降低冷启动耗时与静默托盘启动初始内存占用
@@ -58,6 +64,13 @@ public partial class MainWindow : Window
         logs.Toast += ShowToast;
         settings.Toast += ShowToast;
         settings.ThemeChanged += theme => _vm.ApplyTheme(theme);
+
+        // Antigravity 里每次刷新额度都会让本机重新估算"满额值多少"，账号页的提示随之更新
+        if (AppServices.EnhancementRpc is not null)
+        {
+            _quotaObservedHandler = _ => Dispatcher.BeginInvoke(accounts.ApplyQuotaEstimates);
+            AppServices.EnhancementRpc.QuotaObserved += _quotaObservedHandler;
+        }
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
         _toastTimer.Tick += (_, _) =>
@@ -85,6 +98,8 @@ public partial class MainWindow : Window
     {
         AccountsViewModel => _accountsView ??= new AccountsView { DataContext = _vm.Accounts },
         ProxyViewModel => _proxyView ??= new ProxyView { DataContext = _vm.ProxyVm },
+        EnhancementViewModel => _enhancementView ??= new EnhancementView { DataContext = _vm.Enhancement },
+        PricingViewModel => _pricingView ??= new PricingView { DataContext = _vm.Pricing },
         LogsViewModel => _logsView ??= new LogsView { DataContext = _vm.Logs },
         SettingsViewModel => _settingsView ??= new SettingsView { DataContext = _vm.Settings },
         _ => _dashboardView ??= new DashboardView { DataContext = _vm.Dashboard },
@@ -133,10 +148,28 @@ public partial class MainWindow : Window
                     return;
                 }
                 var result = await AppServices.SwitchService.SwitchAllInstalledAsync(acc);
+                if (result.Success)
+                    AppServices.RecordSwitchedAccountForEnhancement(acc.Email);
                 ShowToast(result.Message);
                 await _vm.Dashboard.RefreshAsync();
                 await _vm.Accounts.RefreshAsync();
-            });
+            },
+            reinjectEnhancement: () => Dispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    if (AppServices.EnhancementStatus.State == Core.Enhancement.EnhancementConnectionState.Connected)
+                        await _vm.Enhancement.ReinjectAsync();
+                    else
+                    {
+                        _vm.Navigate("enhancement");
+                        Show();
+                        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                        Activate();
+                    }
+                }
+                catch (Exception ex) { AppLog.Error($"托盘增强操作失败：{ex.Message}", ex); }
+            }));
         _tray.ExitRequested += () =>
         {
             if (Application.Current is App app)
@@ -149,6 +182,13 @@ public partial class MainWindow : Window
             }
         };
         _tray.UpdateProxyState(AppServices.Proxy.State);
+        _tray.UpdateEnhancementState(AppServices.EnhancementStatus);
+        _enhancementTrayHandler = st =>
+        {
+            if (_preparedForExit) return;
+            Dispatcher.BeginInvoke(() => _tray?.UpdateEnhancementState(st));
+        };
+        AppServices.EnhancementStatusChanged += _enhancementTrayHandler;
 
         AppServices.Proxy.StateChanged += OnProxyStateChanged;
         AppServices.AccountStore.Changed += OnAccountsChanged;
@@ -367,6 +407,10 @@ public partial class MainWindow : Window
         try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         if (AppServices.Proxy is not null) AppServices.Proxy.StateChanged -= OnProxyStateChanged;
         if (AppServices.AccountStore is not null) AppServices.AccountStore.Changed -= OnAccountsChanged;
+        if (_quotaObservedHandler is not null && AppServices.EnhancementRpc is not null)
+            AppServices.EnhancementRpc.QuotaObserved -= _quotaObservedHandler;
+        if (_enhancementTrayHandler is not null)
+            AppServices.EnhancementStatusChanged -= _enhancementTrayHandler;
         AppServices.ConfigSaved -= OnConfigSaved;
 
         try { _toastTimer.Stop(); } catch { }

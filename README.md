@@ -5,9 +5,12 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows" alt="Windows x64"/>
   <img src="https://img.shields.io/badge/Driver-netfilter2%20(WFP)-10B981" alt="netfilter2"/>
   <img src="https://img.shields.io/badge/License-GPLv3%20%2F%20CC%20BY--NC--SA%204.0-F59E0B" alt="License"/>
+  <a href="https://github.com/kaixin1995/AntigravityTool/releases"><img src="https://img.shields.io/github/v/release/kaixin1995/AntigravityTool?label=Release&color=6355E8" alt="GitHub Release"/></a>
 </p>
 
-专为 **Google Antigravity**（Desktop 桌面版 / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面工作台，将 **「多账号 5H & 周配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」** 与 **「基于 `netfilter2` 内核驱动的指定进程透明代理（原生兼容 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 合二为一。
+专为 **Google Antigravity**（Desktop 桌面版 / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面工作台，将 **「多账号 5H & 周配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」**、**「基于 `netfilter2` 内核驱动的指定进程透明代理（原生兼容 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 与 **「精简自主维护的 Antigravity 界面增强 & 分账号用量/流量统计」** 合二为一：提供全量中文汉化、400ms 高频多会话独立 `tok/s`、输入框内联 Gemini 5H & 周限额进度条、360° 仅外边框工作流光、左侧运行中任务高亮，以及默认 30 天可配置留存的日志、分账号流量与用量费用看板。
+
+> 📦 **一键下载**：前往 [GitHub Releases](https://github.com/kaixin1995/AntigravityTool/releases) 获取最新 Windows x64 独立安装包。
 
 ---
 
@@ -20,6 +23,7 @@
   - [第一步：配置代理与网络（进程代理页）](#第一步配置代理与网络进程代理页)
   - [第二步：添加账号、区分新老套餐与一键切号（账号管理页）](#第二步添加账号区分新老套餐与一键切号账号管理页)
   - [第三步：日常监控、最优推荐与快速启动（仪表盘与系统设置）](#第三步日常监控最优推荐与快速启动仪表盘与系统设置)
+- [Antigravity 增强与用量费用统计](#antigravity-增强与用量费用统计)
 - [从源码构建与发布](#从源码构建与发布)
 - [常见问题排查（FAQ）](#常见问题排查faq)
 - [项目结构](#项目结构)
@@ -38,12 +42,13 @@
 
 ## 参考与致谢（Acknowledgements）
 
-本项目站在以下两个优秀开源项目的肩膀上构建，特此致谢：
+本项目站在以下三个优秀开源项目的肩膀上构建，特此致谢：
 
 | 参考项目 | 开源协议 | 本项目借鉴与复用说明 |
 | :--- | :--- | :--- |
 | **[lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)** | `CC BY-NC-SA 4.0` | 参考并移植了其 Google OAuth 多客户端授权管线、`cloudcode-pa.googleapis.com/v1internal` 配额拉取、跨客户端（`state.vscdb` / Keyring / `storage.json` 设备指纹）切号机制，界面卡片布局亦致敬其现代视觉风格。 |
 | **[netchx/netch](https://github.com/netchx/netch)** (v1.9.7) | `GPLv3` | 进程透明代理层复用了 Netch v1.9.7 的原生二进制组件（`Redirector.bin` + `nfapi.dll` + `nfdriver.sys`），并在 C# 托管层扩展了**内置 SOCKS5→HTTP 协议转换桥**、**免上游 UDP 的 TCP/DoH DNS 中转桥**与**零下行黑洞看门狗自愈引擎**。 |
+| **[WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)** | `MIT` | 「Antigravity 增强」最初参考了该项目的注入桥接与本地会话解析思路（`src/Core.Enhancement/`），现已完全独立维护与深度定制裁剪：移除冗余页面/多账号/独立代理/提示词改写，新增 400ms 多会话独立流式 `tok/s`、内联 Gemini 5H/周限额条、360° 仅边框流光、侧栏运行任务高亮与 360+ 条 Antigravity 2.35+ 补充汉化词条。 |
 
 ---
 
@@ -58,6 +63,14 @@
 
 ### 3. 进程代理（SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）
 ![进程代理页](docs/images/proxy-light.png)
+
+### 4. Antigravity 增强（界面全量汉化 · 实时 `tok/s` · 内联限额 · 360° 流光 · 运行任务高亮）
+![Antigravity 增强页 - 浅色模式](docs/images/enhancement-light.png)
+![Antigravity 增强页 - 深色模式](docs/images/enhancement-dark.png)
+
+### 5. 用量与费用（顶部 5 栏多页切换：用量概览 · 最近会话 · 请求事件 · 错误事件 · 模型单价）
+![用量与费用页 - 浅色模式](docs/images/pricing-light.png)
+![用量与费用页 - 深色模式](docs/images/pricing-dark.png)
 
 ---
 
@@ -163,6 +176,48 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 
 ---
 
+## Antigravity 增强与用量费用统计
+
+增强功能将精简自研的界面脚本通过本机调试端口注入 Antigravity 桌面版，不修改任何客户端安装文件，彻底移除了杂七杂八的冗余功能，只保留高频实用体验，并将全部统计看板与分账号明细收归本程序管理。
+
+### 怎么用
+
+1. 打开 **「Antigravity 增强」** 页，确认 **「启用 Antigravity 增强」** 已勾选（默认开启）；
+2. **从本软件启动 Antigravity**（左侧边栏或仪表盘的启动按钮）。启动时会带上一个只有本机能连的调试端口，脚本经这个端口进入界面；
+3. 如果 Antigravity 已经在运行但不是从本软件启动的，增强页会提示，并提供 **「重启 Antigravity 以启用」**（会关闭并重新打开它，进行中的对话会中断）。
+
+### 在 Antigravity 里能得到什么（轻量无侵入）
+
+- **全量界面汉化**（简体 / 繁体 / 英文可切换）：内置 Antigravity `2.35+` 全面扫描补齐的 360+ 条界面词条与动态步骤/时间/工具摘要翻译规则；
+- **400ms 高频多会话独立 `tok/s`**：生成过程中按 `conversationId` 独立做增量流式词元采样并局部微组件重绘（分屏双会话互不串值、不卡界面），结束后自动无缝回落到 SQLite 精确值；
+- **输入框内联 Gemini 5H & 周限额彩色进度条**：直接嵌在底栏 `tok/s` 右侧，悬停查看精确重置倒计时，点击立即刷新；
+- **360° 仅外边框工作流光**：模型工作期间仅沿输入框完整外边框 2px 环绕发光，输入框内部 100% 干净不染色（支持 Gemini / 极光 / 缤纷 / 霓虹 / 主题色 / 随额度变化 6 套配色）；
+- **左侧运行中任务醒目高亮**：正在执行的前后台会话在左侧栏自动呈现翡翠柔光圆角胶囊 + 绿标运行动画，任务结束立刻恢复原生配色；
+- **上下文占用圆环**：紧凑显示当前上下文占用百分比与明细。
+
+### 在本软件里能得到什么
+
+- **「Antigravity 增强」页**：连接状态、当前会话实时统计、精简后的 **4 个核心功能开关** + **2 项语言/流光外观配置**，以及完全脱离上游更新的 **本地维护与免编译热覆盖目录（`scripts-override`）**；
+- **「用量与费用」页（顶部 5 栏多页切换）**：支持按时间范围与账号筛选，顶部直接切换 **「用量概览（KPI + 模型健康分布）」「最近会话」「请求事件」「错误事件」「模型单价」** 5 个独立视图，所有明细均标明账号归属；
+- **全维度分账号与 30 天可配置留存周期**：
+  - 在 **「系统设置 → 日志与明细保留周期」** 可自定义 1 ~ 365 天（**默认 30 天**，提供 7 / 15 / 30 / 90 天预设与一键立即清理）；
+  - 统一联动清理 **运行日志**（支持在「运行日志」页按账号筛选）、**按账号代理流量明细**（`traffic-history.json`，在「进程代理」页展示各账号保留期内累计流量）、**额度观测样本** 与 **用量看板统计窗口**；
+- **账号管理页与全局联动**：账号卡片展示「满额估算」微标签；侧边栏与托盘同步展示增强实时状态灯与快捷重注入；切号时自动同步账号时间线。
+
+### 自主维护与 AI 接管适配
+
+增强脚本现已彻底脱离上游，作为本软件**完全独立的可定制模块**维护：
+- **秒级热覆盖调试（免编译 C#）**：把修改后的脚本放到 `%APPDATA%\AntigravityAccountManager\enhancement\scripts-override\`（或在增强页点「热覆盖目录」），点击右上角 **「重新注入」** 即可 2 秒在当前 Antigravity 窗口生效；改坏点 **「恢复内置」** 立即回滚；
+- **一键诊断与 AI 维护工具链**：仓库内置 [`scripts/adapt-antigravity.ps1`](scripts/adapt-antigravity.ps1)（支持 `-Check -WithStandIn` 无重启替身演练、`-Diagnose` 抓取 `/main.js` 逐条体检绑定特征、`-HotDeploy` 秒级热部署）以及 AI 专属维护技能 [`.agent/skills/maintain-enhancement/SKILL.md`](.agent/skills/maintain-enhancement/SKILL.md)。后续 Antigravity 升级或想自定义插件功能时，直接交给 AI 闭环维护即可。
+
+### 需要知道的
+
+- **参考费用不是账单**：按官方 API 单价在本地估算，只用来横向比较用量，订阅套餐实际不按这个计费。
+- **统计全部在本机完成**：仅读取本机 Antigravity 会话记录，绝不上传任何对话或账号信息。
+- **Antigravity 升级适配**：如遇官方客户端大版本升级导致绑定不兼容，增强页会明确提示且不影响账号与代理功能，直接让 AI 执行 `adapt-antigravity.ps1 -Diagnose` 与替身演练即可快速完成适配。
+
+---
+
 ## 从源码构建与发布
 
 ### 环境要求
@@ -182,7 +237,8 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 dotnet build src\AntigravityManager.sln -c Release
 # 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
 
-# 2. 运行全量自动化单元测试（共 116 项 xUnit 用例）
+# 2. 运行全量自动化单元测试（共 266 项 xUnit 用例；其中 AntigravityManager.Tests 会在屏幕外
+#    真实显示一次主窗口来量排版，所以需要有桌面会话，不能在无桌面的环境里跑）
 dotnet test src\AntigravityManager.sln -c Release --no-build
 
 # 3. 发布为独立单文件可执行程序（无需目标机器安装 .NET 运行时）
@@ -216,6 +272,14 @@ dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r wi
 - **便携模式**：在 `AntigravityManager.exe` 同级目录下新建一个名为 `portable.flag` 的空白文件并重启软件，所有配置与账号数据将自动保存在程序同级的 `data/` 文件夹内，方便放入 U 盘或随目录迁移。
 </details>
 
+<details>
+<summary><b>Q4：增强页一直显示"等待 Antigravity"，或者 Antigravity 界面里没有出现增强效果？</b></summary>
+
+- 增强只在 Antigravity **从本软件启动**时生效：请用左侧边栏或仪表盘的启动按钮打开它。如果它已经在运行，增强页会出现 **「重启 Antigravity 以启用」**；
+- 增强页显示 **"与当前 Antigravity 不兼容"** 说明客户端升级后脚本需要重新适配，按 [`src/Core.Enhancement/Injection/README.md`](src/Core.Enhancement/Injection/README.md) 操作，期间账号与进程代理功能不受影响。想先确认新版本还兼不兼容，不必重启客户端，跑一次替身演练即可：`$env:AGY_STANDIN = "1"; dotnet test src\tests\Core.Enhancement.Tests --filter StandInRehearsalTests`；
+- 页面里的 **Powertools 设置**与本软件增强页共用同一份设置，在任意一边修改都会同步。
+</details>
+
 ---
 
 ## 项目结构
@@ -225,12 +289,13 @@ AntigravityTool/
 ├── docs/
 │   └── images/               # README 全界面脱敏预览截图
 ├── src/
-│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、运行日志、系统设置、托盘与守卫弹窗）
+│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、Antigravity 增强、用量与费用、运行日志、系统设置、托盘与守卫弹窗）
 │   ├── Core.Accounts/        # 账号领域层（OAuth 授权管线、v1internal 双池配额刷新、新老套餐代际分析引擎、全端无感切号与设备指纹）
-│   ├── Core.Proxy/           # 进程代理层（aio_* P/Invoke、netfilter2 驱动服务、LocalSocks5RelayBridge 本地中转桥、DnsTcpResolver TCP/DoH 解析器、看门狗黑洞自愈状态机、实时流量统计）
-│   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、结构化日志）
+│   ├── Core.Proxy/           # 进程代理层（aio_* P/Invoke、netfilter2 驱动服务、LocalSocks5RelayBridge 本地中转桥、DnsTcpResolver TCP/DoH 解析器、看门狗黑洞自愈状态机、按账号流量历史与实时统计）
+│   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、按天数滚动清理的结构化日志）
+│   ├── Core.Enhancement/     # Antigravity 增强层（自研精简界面脚本与热覆盖、调试端口注入宿主、本地会话统计引擎、API 单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（Core.Common.Tests / Core.Accounts.Tests / Core.Proxy.Tests，116 个用例）
+│   └── tests/                # xUnit 自动化单元测试套件（共 266 个用例；覆盖账号、代理、留存清理、增强、6 档 DPI 全子页排版与无重启替身演练）
 └── README.md
 ```
 
@@ -240,4 +305,5 @@ AntigravityTool/
 
 - **Netch 原生组件（GPLv3）**：进程代理所使用的 `Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 来自 [netchx/netch](https://github.com/netchx/netch)（遵循 **GPLv3** 协议）。分发本软件或其衍生版本时，必须以 GPLv3 兼容方式开源并提供显著的来源声明。
 - **Antigravity-Manager 参考设计（CC BY-NC-SA 4.0）**：账号管理与切号逻辑参考自 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)（遵循 `CC BY-NC-SA 4.0` 署名-非商业性使用-相同方式共享协议），**严禁将本项目用于任何闭源分发或商业售卖用途**。
+- **agy-powertools 参考实现（MIT）**：「Antigravity 增强」早期参考了 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（遵循 **MIT** 协议），现已独立裁剪与二次开发，原许可证全文保留于 [`src/Core.Enhancement/Injection/LICENSE-agy-powertools.txt`](src/Core.Enhancement/Injection/LICENSE-agy-powertools.txt)。
 - **隐私与免责声明**：本工具仅供个人学习与管理自有 Google Antigravity 账号使用。所有 OAuth Token、配额快照与设备指纹均保存在用户本地计算机磁盘，绝不上传至任何第三方服务器。

@@ -21,6 +21,10 @@ logs/
 *.log
 data/
 
+# ===== 本地对照样本与 AI 临时计划目录（绝不入库） =====
+.local/
+.zcode/
+
 # ===== 原生二进制资产（体积大且来自 GPL 项目 Releases，不入库；见 assets/bin/README.md） =====
 src/assets/bin/*.bin
 src/assets/bin/*.dll

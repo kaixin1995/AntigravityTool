@@ -1,0 +1,4 @@
+# 内嵌的注入脚本要与上游仓库逐字节一致：固定 LF，不做换行转换
+src/Core.Enhancement/Injection/*.js text eol=lf
+src/Core.Enhancement/Injection/*.mjs text eol=lf
+src/Core.Enhancement/Injection/*.txt text eol=lf

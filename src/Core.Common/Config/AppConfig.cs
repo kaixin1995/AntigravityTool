@@ -45,6 +45,11 @@ public class GeneralConfig
     public bool AutoStart { get; set; }
     public bool QuietStart { get; set; }
     public bool AutoStartProxy { get; set; }
+
+    /// <summary>运行日志、代理流量明细、额度观测样本与用量明细的保留天数（默认 30 天，支持 1 ~ 365 自定义）。</summary>
+    public int DataRetentionDays { get; set; } = 30;
+
+    public int EffectiveDataRetentionDays => Math.Clamp(DataRetentionDays <= 0 ? 30 : DataRetentionDays, 1, 365);
 }
 
 public class ProxySectionConfig

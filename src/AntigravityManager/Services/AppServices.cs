@@ -1,4 +1,7 @@
 using System.IO;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using AntigravityManager.App.Services;
 using Core.Accounts.GoogleApi;
 using Core.Accounts.OAuth;
@@ -8,6 +11,10 @@ using Core.Accounts.Switching;
 using Core.Common.Config;
 using Core.Common.Logging;
 using Core.Common.Utils;
+using Core.Enhancement;
+using Core.Enhancement.Injection;
+using Core.Enhancement.Rpc;
+using Core.Enhancement.Settings;
 using Core.Proxy.Controller;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
@@ -27,6 +34,31 @@ public static class AppServices
     public static NetFilterDriverService DriverService { get; private set; } = null!;
     public static ProxyController Proxy { get; private set; } = null!;
     public static TrafficStatsService TrafficStats { get; private set; } = null!;
+    public static TrafficHistoryStore TrafficHistory { get; private set; } = null!;
+
+    // ---- Antigravity 增强（注入脚本 + 本地会话统计）----
+    /// <summary>增强数据目录：settings.json、pricing.json、quota-samples.json、account-timeline.json 等。</summary>
+    public static string EnhancementDataDirectory => Path.Combine(AppPaths.DataDirectory, "enhancement");
+    /// <summary>外部热覆盖脚本目录：存在白名单脚本时免重新编译优先加载，清空即回退内置脚本。</summary>
+    public static string EnhancementScriptOverrideDirectory => Path.Combine(EnhancementDataDirectory, "scripts-override");
+    public static JsonFileEnhancementSettingsStore EnhancementSettings { get; private set; } = null!;
+    public static EnhancementRpcDispatcher EnhancementRpc { get; private set; } = null!;
+    /// <summary>注入宿主；增强关闭时为 null。</summary>
+    public static EnhancementHost? EnhancementHost { get; private set; }
+    public static EnhancementStatus EnhancementStatus { get; private set; } =
+        new(EnhancementConnectionState.Disabled, "增强未启动", 0, "", "", InjectionBundle.Version);
+    /// <summary>连接状态变化（在工作线程触发，界面需自行切回界面线程）。</summary>
+    public static event Action<EnhancementStatus>? EnhancementStatusChanged;
+    /// <summary>增强设置变化（无论来自本软件界面还是 Antigravity 内的设置页；可能在工作线程触发）。</summary>
+    public static event Action<EnhancementSettings>? EnhancementSettingsChanged;
+
+    private static readonly SemaphoreSlim EnhancementRestartGate = new(1, 1);
+    private static readonly object EnhancementSettingsSnapshotGate = new();
+    private static EnhancementSettings? _lastEnhancementSettings;
+    private static int _suppressHostSyncFromChangedEvent;
+
+    /// <summary>仅供测试：把注入宿主指向固定的调试端口文件路径，免得测试碰到本机真实运行的 Antigravity。</summary>
+    internal static string? EnhancementPortFileOverride { get; set; }
 
     public static bool NativeBinariesPresent { get; private set; }
     public static event Action? ConfigSaved;
@@ -39,6 +71,8 @@ public static class AppServices
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
+        int retentionDays = Config.General.EffectiveDataRetentionDays;
+        AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
         // UA 覆写（同源校验失败自动回退基线）
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
@@ -55,12 +89,229 @@ public static class AppServices
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
         Proxy = new ProxyController(Aio, DriverService);
         TrafficStats = new TrafficStatsService(Aio);
+        TrafficHistory = new TrafficHistoryStore(AppPaths.DataDirectory);
+        TrafficStats.DeltaSampled += (up, down) =>
+            TrafficHistory.RecordDelta(CurrentActiveAccountEmail(), up, down, Config?.General?.EffectiveDataRetentionDays ?? 30);
+
+        InitializeEnhancement();
+        ApplyDataRetentionPolicy(logSummary: false);
+
+        // 切号会关闭并重新拉起客户端：拉起时沿用快速启动的参数规则，增强开启的话调试端口不会丢
+        Core.Accounts.Switching.ProcessKiller.LaunchArgumentsProvider = ClientLauncherService.DebugPortArgumentsFor;
+    }
+
+    private static void InitializeEnhancement()
+    {
+        try
+        {
+            EnhancementSettings = new JsonFileEnhancementSettingsStore(EnhancementDataDirectory);
+            lock (EnhancementSettingsSnapshotGate)
+                _lastEnhancementSettings = EnhancementSettings.Get();
+            EnhancementSettings.Changed += () =>
+            {
+                EnhancementSettings current = EnhancementSettings.Get();
+                EnhancementSettings? previousToSync = null;
+                if (Volatile.Read(ref _suppressHostSyncFromChangedEvent) == 0)
+                {
+                    lock (EnhancementSettingsSnapshotGate)
+                    {
+                        if (_lastEnhancementSettings is null || !_lastEnhancementSettings.SameAs(current))
+                        {
+                            previousToSync = _lastEnhancementSettings;
+                            _lastEnhancementSettings = current;
+                        }
+                    }
+                }
+                if (previousToSync is not null)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await AfterEnhancementSettingsChangedAsync(previousToSync, current).ConfigureAwait(false); }
+                        catch (Exception ex) { AppLog.Warn($"[enhancement] 响应设置变更失败：{ex.Message}"); }
+                    });
+                }
+                try { EnhancementSettingsChanged?.Invoke(current); }
+                catch (Exception ex) { AppLog.Warn($"[enhancement] 通知设置变化失败：{ex.Message}"); }
+            };
+            EnhancementRpc = new EnhancementRpcDispatcher(new EnhancementRpcOptions
+            {
+                Settings = EnhancementSettings,
+                DataDirectory = EnhancementDataDirectory,
+                ScriptOverrideDirectory = EnhancementScriptOverrideDirectory,
+                KnownAccountCount = () =>
+                {
+                    try { return AccountStore?.ListAll().Count ?? 0; }
+                    catch { return 0; }
+                },
+                RetentionDays = () => Config?.General?.EffectiveDataRetentionDays ?? 30,
+                // 出站请求（价目页、上游发布、热更新脚本）沿用本软件的自身代理模式
+                SendHttp = (request, ct) => GoogleApiClientFactory.GetClient(GetSelfProxyOptions())
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct),
+            });
+            _ = RestartEnhancementAsync();
+        }
+        catch (Exception ex)
+        {
+            // 增强是附加功能：初始化失败只记录日志，不影响账号与进程代理
+            AppLog.Error($"[enhancement] 增强功能初始化失败：{ex.Message}", ex);
+        }
+    }
+
+    /// <summary>本软件切号成功后，同步写入增强模块的账号时间线，保证多账号满额估算与看板按账号统计准确归属。</summary>
+    public static void RecordSwitchedAccountForEnhancement(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email) || EnhancementRpc is null) return;
+        try
+        {
+            int knownCount = AccountStore?.ListAll().Count ?? 0;
+            EnhancementRpc.Quota.RecordAccount(email, null, knownCount);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"[enhancement] 同步切号时间线失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>按当前开关重建注入宿主：开启时启动轮询，关闭时让页面里的脚本实例自行清理并停止。</summary>
+    public static async Task RestartEnhancementAsync()
+    {
+        await EnhancementRestartGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            EnhancementHost? previous = EnhancementHost;
+            EnhancementHost = null;
+            if (previous is not null)
+            {
+                try
+                {
+                    await previous.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"[enhancement] 停止旧的注入宿主超时或失败：{ex.Message}");
+                }
+            }
+
+            string effectiveVersion = InjectionBundle.GetOverrideInfo(EnhancementScriptOverrideDirectory).EffectiveVersion;
+            if (!EnhancementSettings.Get().Enabled)
+            {
+                SetEnhancementStatus(new EnhancementStatus(EnhancementConnectionState.Disabled, "增强已关闭", 0, "", "", effectiveVersion));
+                return;
+            }
+
+            var host = new EnhancementHost(new EnhancementHostOptions
+            {
+                Settings = EnhancementSettings,
+                Rpc = EnhancementRpc,
+                PortFile = EnhancementPortFileOverride ?? Core.Enhancement.EnhancementPaths.DevToolsPortFile(),
+                ScriptOverrideDirectory = EnhancementScriptOverrideDirectory,
+            });
+            host.StatusChanged += SetEnhancementStatus;
+            EnhancementHost = host;
+            host.Start();
+            AppLog.Info($"[enhancement] 注入宿主已启动，脚本版本 {effectiveVersion}");
+        }
+        finally
+        {
+            EnhancementRestartGate.Release();
+        }
+    }
+
+    private static void SetEnhancementStatus(EnhancementStatus status)
+    {
+        EnhancementStatus = status;
+        try { EnhancementStatusChanged?.Invoke(status); }
+        catch (Exception ex) { AppLog.Warn($"[enhancement] 通知状态变化失败：{ex.Message}"); }
+    }
+
+    /// <summary>修改一项增强设置并立即生效；值不合法时返回 false（设置保持不变）。</summary>
+    public static async Task<bool> SetEnhancementSettingAsync(string key, JsonNode value) =>
+        await SetEnhancementSettingsAsync([(key, value)]).ConfigureAwait(false);
+
+    /// <summary>一次性写入多项设置；任何一项不合法则整体不保存，返回 false。</summary>
+    public static async Task<bool> SetEnhancementSettingsAsync(IEnumerable<(string Key, JsonNode Value)> patch)
+    {
+        if (EnhancementSettings is null || EnhancementRpc is null) return false;
+        EnhancementSettings previous = EnhancementSettings.Get();
+        var changes = new JsonObject();
+        foreach (var (key, value) in patch) changes[key] = value.DeepClone();
+        EnhancementSettings? next;
+        Interlocked.Increment(ref _suppressHostSyncFromChangedEvent);
+        try
+        {
+            next = EnhancementSettings.SetPatch(JsonSerializer.SerializeToElement(changes), out string? error);
+            if (next is null)
+            {
+                AppLog.Warn($"[enhancement] 设置未保存：{error}");
+                return false;
+            }
+            lock (EnhancementSettingsSnapshotGate)
+                _lastEnhancementSettings = next;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _suppressHostSyncFromChangedEvent);
+        }
+        await AfterEnhancementSettingsChangedAsync(previous, next).ConfigureAwait(false);
+        return true;
+    }
+
+    private static async Task AfterEnhancementSettingsChangedAsync(EnhancementSettings previous, EnhancementSettings current)
+    {
+        if (previous.Enabled != current.Enabled)
+        {
+            await RestartEnhancementAsync().ConfigureAwait(false);
+            return;
+        }
+        if (!current.Enabled || EnhancementHost is not { } host) return;
+
+        // 这几项由页面里的适配器在启动时读取，之后不会随状态刷新重新应用；语言切换也要走页面自己的启动流程
+        bool needsReinjection = previous.Language != current.Language
+            || previous.ContextLimit != current.ContextLimit
+            || previous.EfficientIO != current.EfficientIO
+            || previous.StageUpdates != current.StageUpdates
+            || previous.SidebarProjectLimit != current.SidebarProjectLimit;
+        if (needsReinjection) await host.ReinjectAllAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>解析当前活动 Antigravity 账号邮箱（用于分账号流量明细与日志归属）。</summary>
+    public static string? CurrentActiveAccountEmail()
+    {
+        try
+        {
+            var id = Config?.Switch?.CurrentClassicAccountId
+                ?? Config?.Switch?.CurrentIdeAccountId
+                ?? Config?.Switch?.CurrentAgyAccountId;
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                var matched = AccountStore?.ListAll().FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(matched?.Email)) return matched.Email;
+            }
+            var accounts = EnhancementRpc?.Quota.Accounts();
+            if (accounts is { Count: > 0 }) return accounts[0];
+        }
+        catch { /* ignore */ }
+        return null;
+    }
+
+    /// <summary>统一按配置保留天数（默认 30 天）清理过期的运行日志、代理流量明细与额度/时间线历史。</summary>
+    public static (int LogsDeleted, int TrafficDeleted, int QuotaDeleted) ApplyDataRetentionPolicy(bool logSummary = false)
+    {
+        int days = Config?.General?.EffectiveDataRetentionDays ?? 30;
+        int logs = 0, traffic = 0, quota = 0;
+        try { logs = AppLog.ApplyRetention(AppPaths.LogsDirectory, days); } catch { }
+        try { traffic = TrafficHistory?.Prune(days) ?? 0; } catch { }
+        try { quota = EnhancementRpc?.PruneRetentionData(days) ?? 0; } catch { }
+        if (logSummary || logs > 0 || traffic > 0 || quota > 0)
+            AppLog.Info($"[retention] 已执行数据保留清理（周期 {days} 天）：清理日志 {logs} 个、流量记录 {traffic} 条、额度/时间线 {quota} 条");
+        return (logs, traffic, quota);
     }
 
     /// <summary>配置热更新（代理设置变化后重建配额刷新器并通知订阅者）。</summary>
     public static void OnConfigSaved()
     {
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
+        ApplyDataRetentionPolicy(logSummary: false);
         QuotaRefresher = BuildRefresher();
         SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
         try { ConfigSaved?.Invoke(); } catch { /* ignore */ }
@@ -89,7 +340,22 @@ public static class AppServices
     /// <summary>退出前统一释放代理、统计定时器与 HTTP 连接池（带超时保护，绝不卡死退出）。</summary>
     public static void ShutdownAll(int proxyStopTimeoutMs = 3000)
     {
+        // 退出前让页面里的脚本实例自行清理，否则页面的调用会一直等到超时
+        EnhancementHost? enhancement = EnhancementHost;
+        EnhancementHost = null;
+        if (enhancement is not null)
+        {
+            try
+            {
+                var disposeTask = Task.Run(() => enhancement.DisposeAsync().AsTask());
+                if (!disposeTask.Wait(4000))
+                    AppLog.Warn("停止增强宿主超过 4000ms，继续退出流程");
+            }
+            catch (Exception ex) { AppLog.Warn($"退出停止增强宿主异常：{ex.Message}"); }
+        }
+
         try { TrafficStats?.Dispose(); } catch { }
+        try { TrafficHistory?.Flush(Config?.General?.EffectiveDataRetentionDays ?? 30); } catch { }
 
         if (Proxy is not null && Proxy.State != ProxyState.Stopped)
         {

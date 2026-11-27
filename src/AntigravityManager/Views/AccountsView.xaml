@@ -128,11 +128,11 @@
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=abnormal, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="abnormal"/>
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="✦ 新模型"
-                                 ToolTip="仅显示已解锁 Gemini 4 系列或 Claude 5.5 系列的新模型套餐账号"
+                                 ToolTip="仅显示已解锁 Gemini 4 Argon / Neon 的新模型套餐账号"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=nextgen, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="nextgen"/>
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="旧模型"
-                                 ToolTip="仅显示未包含 Gemini 4 / Claude 5.5（仅含 Gemini 3.8 / Claude 4.6）的旧模型套餐账号"
+                                 ToolTip="仅显示未解锁 Gemini 4 Argon / Neon（仅含默认 Hydrogen / Gemini 3.8 / Claude 4.6）的旧模型套餐账号"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=legacy, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="legacy"/>
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="ULTRA"
@@ -338,6 +338,13 @@
                                                         Visibility="{Binding ModelsCountLabel, Converter={StaticResource StrToVis}}">
                                                     <TextBlock Text="{Binding ModelsCountLabel}" FontSize="10.5"
                                                                Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </Border>
+                                                <Border CornerRadius="6" Padding="6,2" Margin="5,0,0,3"
+                                                        Background="{DynamicResource Brush.PrimarySoft}"
+                                                        ToolTip="由本机实际使用记录推算的整个额度周期参考容量（悬停右侧进度条查看明细）"
+                                                        Visibility="{Binding HasAnyQuotaEstimate, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding QuotaEstimateBadgeText}" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.Primary}"/>
                                                 </Border>
                                             </WrapPanel>
                                         </StackPanel>

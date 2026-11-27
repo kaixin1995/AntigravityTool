@@ -1,0 +1,236 @@
+<UserControl x:Class="AntigravityManager.App.Views.EnhancementView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <views:InverseBoolConverter x:Key="InverseBoolConverter"/>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="30,10,30,34" MaxWidth="980">
+
+            <!-- 页面头部 -->
+            <Grid Margin="0,0,0,22">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="Antigravity 增强" Style="{DynamicResource TextTitle}"/>
+                    <TextBlock Text="界面全量汉化 · 实时 tok/s · Gemini 限额进度条 · 360° 工作流光 · 运行中任务醒目着色"
+                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{DynamicResource BtnSecondary}" Content="重新注入" MinWidth="88" Margin="0,0,10,0"
+                            Command="{Binding ReinjectCommand}"
+                            IsEnabled="{Binding IsEnabled}"/>
+                    <Button Style="{DynamicResource BtnPrimary}" Content="重启 Antigravity 以启用" MinWidth="170"
+                            Command="{Binding RestartClientCommand}"
+                            Visibility="{Binding ShowRestartButton, Converter={StaticResource BoolToVis}}"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- 总开关 + 连接状态 -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Content="启用 Antigravity 增强"
+                              IsChecked="{Binding IsEnabled}" Margin="0,0,0,14"
+                              ToolTip="开启后，从本软件启动的 Antigravity 会被注入增强脚本；关闭时脚本会从已打开的窗口里移除。"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse Grid.Column="0" Width="10" Height="10" VerticalAlignment="Center" Margin="2,0,14,2">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding StatusKind}" Value="success">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusKind}" Value="warning">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusKind}" Value="error">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Error}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusKind}" Value="info">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Info}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="{Binding StatusTitle}" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}"/>
+                            <TextBlock Text="{Binding StatusDetail}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                       TextWrapping="Wrap" Margin="0,4,24,0"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- 当前会话 -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="当前会话" Style="{DynamicResource TextSection}"/>
+                        <TextBlock Grid.Column="1" Text="{Binding SessionModel}" Style="{DynamicResource TextMuted}"
+                                   VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <TextBlock Text="在 Antigravity 里打开一个会话，这里会显示它的实时统计（数据来自注入的脚本，每几秒刷新一次）。"
+                               Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"
+                               Visibility="{Binding HasCurrentSession, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+
+                    <StackPanel Visibility="{Binding HasCurrentSession, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="上下文占用" Style="{DynamicResource TextMuted}" FontSize="12"/>
+                        <Grid Margin="0,4,0,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Height="6"
+                                         Value="{Binding SessionContextPercent, Mode=OneWay}"
+                                         Foreground="{DynamicResource Brush.Primary}"
+                                         Background="{DynamicResource Brush.Base3}"/>
+                            <TextBlock Grid.Column="2" Text="{Binding SessionContextText}" FontSize="12"
+                                       Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                        </Grid>
+                        <UniformGrid Columns="3" Margin="0,12,0,0">
+                            <UniformGrid.Resources>
+                                <Style TargetType="TextBlock" x:Key="StatLabel">
+                                    <Setter Property="FontSize" Value="11"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                                    <Setter Property="Margin" Value="0,0,0,3"/>
+                                </Style>
+                                <Style TargetType="TextBlock" x:Key="StatValue">
+                                    <Setter Property="FontSize" Value="13"/>
+                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Content}"/>
+                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                    <Setter Property="Margin" Value="0,0,16,10"/>
+                                </Style>
+                            </UniformGrid.Resources>
+                            <StackPanel Margin="0,0,16,10">
+                                <TextBlock Text="生成速度与缓存" Style="{StaticResource StatLabel}"/>
+                                <TextBlock Text="{Binding SessionSpeed}" Style="{StaticResource StatValue}"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,16,10">
+                                <TextBlock Text="计时" Style="{StaticResource StatLabel}"/>
+                                <TextBlock Text="{Binding SessionTiming}" Style="{StaticResource StatValue}"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,16,10">
+                                <TextBlock Text="当前阶段" Style="{StaticResource StatLabel}"/>
+                                <TextBlock Text="{Binding SessionPhase}" Style="{StaticResource StatValue}"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,16,10">
+                                <TextBlock Text="任务进度" Style="{StaticResource StatLabel}"/>
+                                <TextBlock Text="{Binding SessionProgress}" Style="{StaticResource StatValue}"/>
+                            </StackPanel>
+                            <StackPanel Margin="0,0,16,10">
+                                <TextBlock Text="参考费用" Style="{StaticResource StatLabel}"/>
+                                <TextBlock Text="{Binding SessionCost}" Style="{StaticResource StatValue}"/>
+                            </StackPanel>
+                        </UniformGrid>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Grid Margin="0,0,0,14">
+                <!-- 左右 5:4：右侧下拉框的文字区在最小窗口宽度下约 150px，选项文字放得下（有排版测试把关） -->
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="5*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="4*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- 功能开关 -->
+                <Border Grid.Column="0" Style="{DynamicResource Card}" VerticalAlignment="Top">
+                    <StackPanel>
+                        <TextBlock Text="核心增强开关" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                        <TextBlock Text="仅保留精简高频功能，开关改动立即生效。启用总开关后自动生效「界面全量汉化」与「左侧运行中任务醒目着色」，已移除多余的右键菜单、气泡着色、提示词改写等杂项功能。"
+                                   Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <ItemsControl ItemsSource="{Binding Features}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,10"
+                                              IsChecked="{Binding IsOn, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              IsEnabled="{Binding DataContext.IsEnabled, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              ToolTip="{Binding Description}">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="13"/>
+                                            <TextBlock Text="{Binding Description}" FontSize="11" Style="{DynamicResource TextMuted}"
+                                                       TextWrapping="Wrap" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                    </CheckBox>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Grid.Column="2">
+                    <!-- 外观与语言 -->
+                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="语言与流光外观" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                            <TextBlock Text="配置 Antigravity 界面汉化语言与工作时 360° 流光边框配色。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="78"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="界面语言" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                                <ComboBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource Select}" Margin="0,0,0,10"
+                                          ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage}" DisplayMemberPath="Label"/>
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="流光配色" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource Select}"
+                                          ItemsSource="{Binding BeamPalettes}" SelectedItem="{Binding SelectedBeamPalette}" DisplayMemberPath="Label"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 本地维护与热覆盖调试（完全独立维护，不再依赖上游更新） -->
+                    <Border Style="{DynamicResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="本地维护与热覆盖调试" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                            <TextBlock Text="本增强模块已独立自研维护，支持免重新编译热覆盖：由 AI 或手动修改脚本放入热覆盖目录后，点右上角「重新注入」即可秒级生效。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <TextBlock Text="{Binding ScriptSourceSummary}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                       TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <TextBlock Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,12">
+                                <Run Text="脚本 v"/><Run Text="{Binding ScriptVersion, Mode=OneWay}"/>
+                                <Run Text=" · 客户端 "/><Run Text="{Binding ClientVersion, Mode=OneWay}"/>
+                            </TextBlock>
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Style="{DynamicResource BtnSecondary}" Content="热覆盖目录" MinWidth="92" Margin="0,0,8,8"
+                                        ToolTip="打开 scripts-override 目录，放入修改后的脚本后点右上角「重新注入」免编译调试"
+                                        Command="{Binding OpenOverrideDirectoryCommand}"/>
+                                <Button Style="{DynamicResource BtnGhost}" Content="恢复内置" MinWidth="82" Margin="0,0,8,8"
+                                        Visibility="{Binding HasScriptOverrides, Converter={StaticResource BoolToVis}}"
+                                        Command="{Binding ClearScriptOverridesCommand}"/>
+                                <Button Style="{DynamicResource BtnGhost}" Content="数据目录" MinWidth="82" Margin="0,0,0,8"
+                                        Command="{Binding OpenDataDirectoryCommand}"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

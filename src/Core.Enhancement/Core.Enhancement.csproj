@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Core.Common\Core.Common.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Core.Enhancement.Tests" />
+  </ItemGroup>
+
+  <!-- 注入脚本原样内嵌（上游 agy-powertools lib/，见 Injection/README.md） -->
+  <ItemGroup>
+    <None Remove="Injection\*.js;Injection\*.mjs" />
+    <EmbeddedResource Include="Injection\*.js;Injection\*.mjs" LogicalName="Core.Enhancement.Injection.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

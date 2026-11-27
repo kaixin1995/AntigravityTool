@@ -493,6 +493,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         try
         {
             var result = await AppServices.SwitchService.SwitchAllInstalledAsync(BestAccount);
+            if (result.Success)
+                AppServices.RecordSwitchedAccountForEnhancement(BestAccount.Email);
             Toast?.Invoke(result.Message);
             await RefreshAsync();
             if (result.Success)

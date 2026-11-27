@@ -1,0 +1,406 @@
+<UserControl x:Class="AntigravityManager.App.Views.PricingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+        <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <views:StringEqualsConverter x:Key="StrEq"/>
+        <Style TargetType="TextBlock" x:Key="TableHead">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+            <Setter Property="Margin" Value="0,0,12,8"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="TableCell">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Content}"/>
+            <Setter Property="Margin" Value="0,0,12,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <Style TargetType="Border" x:Key="TableRow">
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="0,8"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="30,10,30,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 页面头部：标题 + 全局筛选（时间范围 / 账号 / 刷新） -->
+        <Grid Grid.Row="0" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                <TextBlock Text="用量与费用" Style="{DynamicResource TextTitle}"/>
+                <TextBlock Text="按账号与保留期统计用量、明细与 API 单价"
+                           Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <ComboBox Style="{DynamicResource Select}" Width="164" Margin="0,0,8,0"
+                          ItemsSource="{Binding SummaryRanges}" SelectedItem="{Binding SelectedSummaryRange}" DisplayMemberPath="Label"/>
+                <ComboBox Style="{DynamicResource Select}" Width="168" Margin="0,0,8,0"
+                          ItemsSource="{Binding SummaryAccounts}" SelectedItem="{Binding SelectedSummaryAccount}" DisplayMemberPath="Label"/>
+                <Button Style="{DynamicResource BtnSecondary}" Content="刷新统计" MinWidth="82"
+                        Command="{Binding RefreshSessionsCommand}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- 顶部子页面切换导航栏 -->
+        <Grid Grid.Row="1" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                    BorderThickness="1" CornerRadius="10" Padding="3">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="usageMainTab" Content="用量概览" Padding="12,5" FontSize="12.5"
+                                 IsChecked="{Binding ActiveTab, Converter={StaticResource StrEq}, ConverterParameter=overview, Mode=OneWay}"
+                                 Command="{Binding SetActiveTabCommand}" CommandParameter="overview"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="usageMainTab" Content="最近会话" Padding="12,5" FontSize="12.5"
+                                 IsChecked="{Binding ActiveTab, Converter={StaticResource StrEq}, ConverterParameter=sessions, Mode=OneWay}"
+                                 Command="{Binding SetActiveTabCommand}" CommandParameter="sessions"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="usageMainTab" Content="{Binding RequestsTabLabel}" Padding="12,5" FontSize="12.5"
+                                 IsChecked="{Binding ActiveTab, Converter={StaticResource StrEq}, ConverterParameter=requests, Mode=OneWay}"
+                                 Command="{Binding SetActiveTabCommand}" CommandParameter="requests"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="usageMainTab" Content="{Binding ErrorsTabLabel}" Padding="12,5" FontSize="12.5"
+                                 IsChecked="{Binding ActiveTab, Converter={StaticResource StrEq}, ConverterParameter=errors, Mode=OneWay}"
+                                 Command="{Binding SetActiveTabCommand}" CommandParameter="errors"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="usageMainTab" Content="模型单价" Padding="12,5" FontSize="12.5"
+                                 IsChecked="{Binding ActiveTab, Converter={StaticResource StrEq}, ConverterParameter=rates, Mode=OneWay}"
+                                 Command="{Binding SetActiveTabCommand}" CommandParameter="rates"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 子页专属右侧工具：最近会话条数 / 单价口径与更新 -->
+            <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Width="146" VerticalAlignment="Center"
+                      Visibility="{Binding IsSessionsTab, Converter={StaticResource BoolToVis}}"
+                      ItemsSource="{Binding SessionLimits}" SelectedItem="{Binding SelectedSessionLimit}" DisplayMemberPath="Label"/>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                        Visibility="{Binding IsRatesTab, Converter={StaticResource BoolToVis}}">
+                <ComboBox Style="{DynamicResource Select}" Width="148" Margin="0,0,8,0"
+                          ItemsSource="{Binding PricingModes}" SelectedItem="{Binding SelectedPricingMode}" DisplayMemberPath="Label"/>
+                <Button Style="{DynamicResource BtnPrimary}" Content="更新单价" MinWidth="84"
+                        ToolTip="从官方价目页拉取最新 API 单价"
+                        Command="{Binding RefreshOnlineCommand}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- 主内容区（按顶部选中的子页独立展示，不再冗长堆叠） -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="1180" Margin="0,0,0,10">
+
+                <!-- ========== 子页 1：用量概览 ========== -->
+                <StackPanel Visibility="{Binding IsOverviewTab, Converter={StaticResource BoolToVis}}">
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{DynamicResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="请求次数" Style="{DynamicResource TextMuted}" FontSize="11.5"/>
+                                <TextBlock Text="{Binding SummaryRequestsText}" FontSize="20" FontWeight="Bold"
+                                           Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,6,0,4"/>
+                                <TextBlock Text="{Binding SummaryRequestsSubText}" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{DynamicResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="累计 Token" Style="{DynamicResource TextMuted}" FontSize="11.5"/>
+                                <TextBlock Text="{Binding SummaryTokensText}" FontSize="20" FontWeight="Bold"
+                                           Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,6,0,4"/>
+                                <TextBlock Text="{Binding SummaryTokensSubText}" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="4" Style="{DynamicResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="平均缓存命中" Style="{DynamicResource TextMuted}" FontSize="11.5"/>
+                                <TextBlock Text="{Binding SummaryCacheHitText}" FontSize="20" FontWeight="Bold"
+                                           Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,6,0,4"/>
+                                <TextBlock Text="{Binding SummaryCacheSubText}" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="6" Style="{DynamicResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="汇总参考费用" Style="{DynamicResource TextMuted}" FontSize="11.5"/>
+                                <TextBlock Text="{Binding SummaryCostText}" FontSize="20" FontWeight="Bold"
+                                           Foreground="{DynamicResource Brush.Primary}" TextWrapping="Wrap" Margin="0,6,0,4"/>
+                                <TextBlock Text="{Binding SummaryCostSubText}" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Border Style="{DynamicResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="模型健康与用量分布" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                            <TextBlock Text="参考费用基于官方 API 单价在本地估算，仅用于横向衡量用量，不代表订阅套餐实际计费。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                            <TextBlock Text="当前筛选条件下暂无模型请求记录。" Style="{DynamicResource TextMuted}" FontSize="12" Margin="0,4,0,4"
+                                       Visibility="{Binding HasModelBreakdowns, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+                            <ItemsControl ItemsSource="{Binding ModelBreakdowns}" Visibility="{Binding HasModelBreakdowns, Converter={StaticResource BoolToVis}}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource TableRow}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="180"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="72"/>
+                                                    <ColumnDefinition Width="82"/>
+                                                    <ColumnDefinition Width="126"/>
+                                                    <ColumnDefinition Width="80"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Model}" Style="{StaticResource TableCell}" FontWeight="SemiBold" ToolTip="{Binding Model}"/>
+                                                <ProgressBar Grid.Column="1" Style="{DynamicResource QuotaProgressBar}" Height="5" VerticalAlignment="Center" Margin="0,0,12,0"
+                                                             Value="{Binding TokenSharePercent, Mode=OneWay}" Foreground="{DynamicResource Brush.Primary}"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding RequestsText}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding SuccessRateText}" Style="{StaticResource TableCell}" TextAlignment="Right"
+                                                           Foreground="{DynamicResource Brush.Success}"/>
+                                                <TextBlock Grid.Column="4" Text="{Binding TokensText}" Style="{StaticResource TableCell}" TextAlignment="Right"
+                                                           Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                <TextBlock Grid.Column="5" Text="{Binding CostText}" Style="{StaticResource TableCell}" TextAlignment="Right" FontWeight="SemiBold"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ========== 子页 2：最近会话 ========== -->
+                <Border Style="{DynamicResource Card}" Visibility="{Binding IsSessionsTab, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding TotalCostText}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                   TextWrapping="Wrap" Margin="0,0,0,4"
+                                   Visibility="{Binding TotalCostText, Converter={StaticResource StrToVis}}"/>
+                        <TextBlock Text="按本机保留期内的会话记录统计，切换右上角账号筛选器可只查看单个账号的会话。"
+                                   Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                        <TextBlock Text="{Binding SessionStatusText}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                   Visibility="{Binding SessionStatusText, Converter={StaticResource StrToVis}}"
+                                   Margin="0,0,0,10"/>
+
+                        <Grid Margin="0,0,0,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="70"/>
+                                <ColumnDefinition Width="112"/>
+                                <ColumnDefinition Width="62"/>
+                                <ColumnDefinition Width="92"/>
+                                <ColumnDefinition Width="58"/>
+                                <ColumnDefinition Width="76"/>
+                                <ColumnDefinition Width="84"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="会话 / 模型与账号" Style="{StaticResource TableHead}"/>
+                            <TextBlock Grid.Column="1" Text="轮次 / 请求" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="2" Text="Token 总 / 输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="3" Text="缓存命中" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="4" Text="平均速度" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="5" Text="首字" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="6" Text="参考费用" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="7" Text="最后活动" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                        </Grid>
+
+                        <ItemsControl ItemsSource="{Binding Sessions}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource TableRow}" ToolTip="{Binding Row.Title}">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="70"/>
+                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="62"/>
+                                                <ColumnDefinition Width="92"/>
+                                                <ColumnDefinition Width="58"/>
+                                                <ColumnDefinition Width="76"/>
+                                                <ColumnDefinition Width="84"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Title}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Row="0" Grid.Column="7" Grid.RowSpan="2" Text="{Binding Updated}" Style="{StaticResource TableCell}" TextAlignment="Right"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding Model}" Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.ContentMuted}" ToolTip="{Binding Model}"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding TurnsAndRequests}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding Tokens}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="3" Text="{Binding CacheHit}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="4" Text="{Binding Speed}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="5" Text="{Binding Ttft}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Row="1" Grid.Column="6" Text="{Binding Cost}" Style="{StaticResource TableCell}" TextAlignment="Right" FontWeight="SemiBold"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- ========== 子页 3：请求事件明细 ========== -->
+                <Border Style="{DynamicResource Card}" Visibility="{Binding IsRequestsTab, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="当前筛选范围内暂无请求事件记录。" Style="{DynamicResource TextMuted}" FontSize="12" Margin="0,4,0,4"
+                                   Visibility="{Binding HasRecentRequests, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+                        <StackPanel Visibility="{Binding HasRecentRequests, Converter={StaticResource BoolToVis}}">
+                            <Grid Margin="0,0,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="114"/>
+                                    <ColumnDefinition Width="64"/>
+                                    <ColumnDefinition Width="90"/>
+                                    <ColumnDefinition Width="62"/>
+                                    <ColumnDefinition Width="72"/>
+                                    <ColumnDefinition Width="106"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="模型 · 账号" Style="{StaticResource TableHead}"/>
+                                <TextBlock Grid.Column="1" Text="Token 总 / 输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="2" Text="缓存命中" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="3" Text="速度" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="4" Text="首字" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="5" Text="费用" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                                <TextBlock Grid.Column="6" Text="时间" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding RecentRequests}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource TableRow}" ToolTip="{Binding TooltipText}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="114"/>
+                                                    <ColumnDefinition Width="64"/>
+                                                    <ColumnDefinition Width="90"/>
+                                                    <ColumnDefinition Width="62"/>
+                                                    <ColumnDefinition Width="72"/>
+                                                    <ColumnDefinition Width="106"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Model}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding TokensText}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding CacheHitText}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding SpeedText}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                                <TextBlock Grid.Column="4" Text="{Binding TtftText}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                                <TextBlock Grid.Column="5" Text="{Binding CostText}" Style="{StaticResource TableCell}" TextAlignment="Right" FontWeight="SemiBold"/>
+                                                <TextBlock Grid.Column="6" Text="{Binding TimeText}" Style="{StaticResource TableCell}" TextAlignment="Right"
+                                                           Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- ========== 子页 4：错误事件明细 ========== -->
+                <Border Style="{DynamicResource Card}" Visibility="{Binding IsErrorsTab, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="当前筛选范围内没有错误事件记录，运行一切正常。" Style="{DynamicResource TextMuted}" FontSize="12" Margin="0,4,0,4"
+                                   Visibility="{Binding HasRecentErrors, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+                        <ItemsControl ItemsSource="{Binding RecentErrors}" Visibility="{Binding HasRecentErrors, Converter={StaticResource BoolToVis}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource TableRow}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,3">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Model}" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.Error}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding TimeText}" FontSize="11"
+                                                           Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                            </Grid>
+                                            <TextBlock Text="{Binding ErrorText}" FontSize="11.5" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource Brush.ContentSub}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- ========== 子页 5：模型单价 ========== -->
+                <Border Style="{DynamicResource Card}" Visibility="{Binding IsRatesTab, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="官方 API 模型单价" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                        <TextBlock Text="美元 / 一百万 token。输出价含思考部分；缓存写入价只有 Claude 这类合作方模型才有。"
+                                   Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                        <TextBlock Text="{Binding StatusText}" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                        <Grid Margin="0,0,0,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="66"/>
+                                <ColumnDefinition Width="66"/>
+                                <ColumnDefinition Width="82"/>
+                                <ColumnDefinition Width="82"/>
+                                <ColumnDefinition Width="160"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="模型与价格安排" Style="{StaticResource TableHead}"/>
+                            <TextBlock Grid.Column="1" Text="输入" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="2" Text="输出" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="3" Text="缓存读取" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="4" Text="缓存写入" Style="{StaticResource TableHead}" TextAlignment="Right"/>
+                            <TextBlock Grid.Column="5" Text="来源 / 核对日期" Style="{StaticResource TableHead}"/>
+                        </Grid>
+
+                        <ItemsControl ItemsSource="{Binding Rates}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource TableRow}" ToolTip="{Binding Model}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="66"/>
+                                                <ColumnDefinition Width="66"/>
+                                                <ColumnDefinition Width="82"/>
+                                                <ColumnDefinition Width="82"/>
+                                                <ColumnDefinition Width="160"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" ToolTip="{Binding Schedule}">
+                                                <TextBlock Text="{Binding Model}" Style="{StaticResource TableCell}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding Schedule}" Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.Warning}"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding Input}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding Output}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding Cache}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <TextBlock Grid.Column="4" Text="{Binding CacheWrite}" Style="{StaticResource TableCell}" TextAlignment="Right"/>
+                                            <StackPanel Grid.Column="5" ToolTip="{Binding Source}">
+                                                <TextBlock Text="{Binding Source}" Style="{StaticResource TableCell}"/>
+                                                <TextBlock Style="{StaticResource TableCell}" Foreground="{DynamicResource Brush.ContentMuted}">
+                                                    <Run Text="核对 "/><Run Text="{Binding VerifiedAt, Mode=OneWay}"/>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

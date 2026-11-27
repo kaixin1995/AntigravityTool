@@ -39,7 +39,11 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _levelFilter = "all"; // all | info | warn | error
     [ObservableProperty] private string _searchText = "";
     [ObservableProperty] private int _totalCount;
+    [ObservableProperty] private string _retentionBadgeText = "保留 30 天";
+    [ObservableProperty] private OptionVm? _selectedAccountFilter;
     [ObservableProperty] private ObservableCollection<LogRowVm> _filteredEntries = new();
+
+    public ObservableCollection<OptionVm> AccountFilters { get; } = [new("", "全部账号")];
 
     public event Action<string>? Toast;
 
@@ -47,12 +51,49 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     {
         foreach (var e in AppLog.Snapshot.TakeLast(MaxVisibleEntries))
             _allEntries.Add(e);
+        SelectedAccountFilter = AccountFilters[0];
+        RefreshMetadata();
         RebuildFiltered();
         AppLog.EntryAdded += OnLogEntryAdded;
+        AppServices.ConfigSaved += OnConfigSaved;
     }
 
     partial void OnLevelFilterChanged(string value) => RebuildFiltered();
     partial void OnSearchTextChanged(string value) => RebuildFiltered();
+    partial void OnSelectedAccountFilterChanged(OptionVm? value) => RebuildFiltered();
+
+    private void OnConfigSaved()
+    {
+        if (_disposed) return;
+        Application.Current?.Dispatcher.BeginInvoke(RefreshMetadata);
+    }
+
+    public void RefreshMetadata()
+    {
+        int days = AppServices.Config?.General?.EffectiveDataRetentionDays ?? AppLog.RetentionDays;
+        RetentionBadgeText = $"日志保留 {days} 天";
+        var emails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var acc in AppServices.AccountStore?.ListAll() ?? [])
+                if (!string.IsNullOrWhiteSpace(acc.Email)) emails.Add(acc.Email.Trim());
+        }
+        catch { /* ignore */ }
+        foreach (var entry in _allEntries)
+            if (!string.IsNullOrWhiteSpace(entry.Account)) emails.Add(entry.Account!);
+
+        var desired = new List<OptionVm> { new("", "全部账号") };
+        foreach (var email in emails.OrderBy(e => e, StringComparer.OrdinalIgnoreCase))
+            desired.Add(new OptionVm(email.ToLowerInvariant(), email));
+
+        if (!desired.Select(d => d.Value).SequenceEqual(AccountFilters.Select(a => a.Value)))
+        {
+            string currentKey = SelectedAccountFilter?.Value ?? "";
+            AccountFilters.Clear();
+            foreach (var opt in desired) AccountFilters.Add(opt);
+            SelectedAccountFilter = AccountFilters.FirstOrDefault(a => a.Value == currentKey) ?? AccountFilters[0];
+        }
+    }
 
     [RelayCommand]
     private void SetLevel(string level) => LevelFilter = level;
@@ -106,7 +147,12 @@ public partial class LogsViewModel : ObservableObject, IDisposable
                 _allEntries.RemoveAt(0);
             TotalCount = _allEntries.Count;
 
-            if (MatchesFilter(entry))
+            if (!string.IsNullOrWhiteSpace(entry.Account)
+            && !AccountFilters.Any(a => string.Equals(a.Value, entry.Account, StringComparison.OrdinalIgnoreCase)))
+        {
+            AccountFilters.Add(new OptionVm(entry.Account.ToLowerInvariant(), entry.Account));
+        }
+        if (MatchesFilter(entry))
             {
                 FilteredEntries.Insert(0, LogRowVm.From(entry));
                 if (FilteredEntries.Count > MaxVisibleEntries)
@@ -125,6 +171,13 @@ public partial class LogsViewModel : ObservableObject, IDisposable
             _ => true,
         };
         if (!levelOk) return false;
+        var acc = SelectedAccountFilter?.Value;
+        if (!string.IsNullOrEmpty(acc))
+        {
+            bool accOk = string.Equals(e.Account, acc, StringComparison.OrdinalIgnoreCase)
+                || e.Message.Contains(acc, StringComparison.OrdinalIgnoreCase);
+            if (!accOk) return false;
+        }
         var q = SearchText?.Trim();
         if (!string.IsNullOrEmpty(q) && !e.Message.Contains(q, StringComparison.OrdinalIgnoreCase))
             return false;
@@ -147,5 +200,6 @@ public partial class LogsViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         AppLog.EntryAdded -= OnLogEntryAdded;
+        AppServices.ConfigSaved -= OnConfigSaved;
     }
 }
