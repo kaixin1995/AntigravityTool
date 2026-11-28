@@ -17,6 +17,7 @@ public partial class MainWindow : Window
     private DashboardView? _dashboardView;
     private AccountsView? _accountsView;
     private ProxyView? _proxyView;
+    private ConnectionsView? _connectionsView;
     private EnhancementView? _enhancementView;
     private PricingView? _pricingView;
     private LogsView? _logsView;
@@ -45,11 +46,12 @@ public partial class MainWindow : Window
         var dashboard = new DashboardViewModel();
         var accounts = new AccountsViewModel();
         var proxy = new ProxyViewModel();
+        var connections = new ConnectionsViewModel();
         var enhancement = new EnhancementViewModel(() => proxy.StartAsync(), ShowToast);
         var pricing = new PricingViewModel();
         var logs = new LogsViewModel();
         var settings = new SettingsViewModel();
-        _vm = new MainViewModel(dashboard, accounts, proxy, enhancement, pricing, logs, settings);
+        _vm = new MainViewModel(dashboard, accounts, proxy, connections, enhancement, pricing, logs, settings);
         DataContext = _vm;
 
         // 按需懒加载各页面 XAML 视觉树，降低冷启动耗时与静默托盘启动初始内存占用
@@ -61,6 +63,7 @@ public partial class MainWindow : Window
         dashboard.Toast += ShowToast;
         dashboard.AccountQuotaUpdated += () => _ = accounts.RefreshAsync();
         proxy.Toast += ShowToast;
+        connections.Toast += ShowToast;
         logs.Toast += ShowToast;
         settings.Toast += ShowToast;
         settings.ThemeChanged += theme => _vm.ApplyTheme(theme);
@@ -98,6 +101,7 @@ public partial class MainWindow : Window
     {
         AccountsViewModel => _accountsView ??= new AccountsView { DataContext = _vm.Accounts },
         ProxyViewModel => _proxyView ??= new ProxyView { DataContext = _vm.ProxyVm },
+        ConnectionsViewModel => _connectionsView ??= new ConnectionsView { DataContext = _vm.Connections },
         EnhancementViewModel => _enhancementView ??= new EnhancementView { DataContext = _vm.Enhancement },
         PricingViewModel => _pricingView ??= new PricingView { DataContext = _vm.Pricing },
         LogsViewModel => _logsView ??= new LogsView { DataContext = _vm.Logs },
@@ -107,11 +111,10 @@ public partial class MainWindow : Window
 
     private void SyncTrafficStatsPauseState()
     {
-        bool needsLiveTraffic = !_preparedForExit
-            && IsVisible
-            && WindowState != WindowState.Minimized
-            && (_vm.CurrentView is DashboardViewModel or ProxyViewModel);
+        bool visibleAndNormal = !_preparedForExit && IsVisible && WindowState != WindowState.Minimized;
+        bool needsLiveTraffic = visibleAndNormal && (_vm.CurrentView is DashboardViewModel or ProxyViewModel);
         AppServices.TrafficStats?.SetPaused(!needsLiveTraffic);
+        _vm.Connections.SetActive(visibleAndNormal && _vm.CurrentView is ConnectionsViewModel);
     }
 
     private static string ComputeClientPathsKey(Core.Common.Config.AppConfig? cfg)
@@ -122,7 +125,11 @@ public partial class MainWindow : Window
             cfg.Paths?.IdeExecutable ?? "",
             cfg.Paths?.CliExecutable ?? "",
             cfg.Proxy?.Targets?.DesktopPath ?? "",
-            cfg.Proxy?.Targets?.CliPath ?? "");
+            cfg.Proxy?.Targets?.CliPath ?? "",
+            cfg.Proxy?.Targets?.ClaudeDesktopPath ?? "",
+            cfg.Proxy?.Targets?.ClaudeCliPath ?? "",
+            cfg.Proxy?.Targets?.CodexDesktopPath ?? "",
+            cfg.Proxy?.Targets?.CodexCliPath ?? "");
     }
 
     /// <summary>初始化托盘、事件监听、自动刷新与自启代理（支持静默启动时在 Show 之前调用）。</summary>
@@ -466,6 +473,17 @@ public partial class MainWindow : Window
             _toastTimer.Start();
         });
     }
+
+    public void OpenQuickLaunchManagerDialog()
+    {
+        var current = AppServices.Config?.QuickLaunch ?? new Core.Common.Config.QuickLaunchConfig();
+        current.EnsureInitialized();
+        var dlg = new Views.Dialogs.QuickLaunchManagerDialog(current) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.ResultConfig is not null)
+            _vm.ApplyQuickLaunchConfig(dlg.ResultConfig);
+    }
+
+    private void OnManageQuickLaunchClick(object sender, RoutedEventArgs e) => OpenQuickLaunchManagerDialog();
 
     // ---------- 自定义窗口标题栏按钮 ----------
 

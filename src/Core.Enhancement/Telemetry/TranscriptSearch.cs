@@ -136,7 +136,8 @@ internal static class TranscriptSearch
             for (int index = 0; index < lines.Length; index++)
             {
                 string line = lines[index];
-                if (line.Length == 0) continue;
+                var trimmed = line.AsSpan().Trim();
+                if (trimmed.Length < 2 || trimmed[0] != '{' || trimmed[^1] != '}') continue;
                 bool userInputHint = line.Contains("\"USER_INPUT\"", StringComparison.Ordinal);
                 bool matchHint = line.ToLowerInvariant().Contains(needleLower, StringComparison.Ordinal);
                 if (!userInputHint && !matchHint) continue;
@@ -270,7 +271,7 @@ internal static class TranscriptSearch
     {
         if (value.ValueKind != JsonValueKind.String) return "";
         string text = value.GetString()!;
-        if (!text.StartsWith('"')) return text;
+        if (!text.StartsWith('"') || text.Length < 2 || text[^1] != '"' || text.AsSpan().ContainsAny('\r', '\n')) return text;
         try
         {
             return Js.String(JsonSerializer.SerializeToNode(JsonDocument.Parse(text).RootElement.Clone(), Js.Json));

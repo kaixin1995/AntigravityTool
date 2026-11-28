@@ -418,7 +418,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{DynamicResource CardInset}" Padding="15,13" Margin="5">
+                                <Border Style="{DynamicResource CardInset}" Padding="12,12" Margin="5">
                                     <StackPanel>
                                         <!-- 卡片头部：品牌图标 + 名称 + 快捷启动/目录 + 纳入代理开关 -->
                                         <Grid Margin="0,0,0,9">
@@ -429,25 +429,26 @@
                                             </Grid.ColumnDefinitions>
 
                                             <Border Grid.Column="0" Width="34" Height="34" CornerRadius="10"
-                                                    Background="{Binding BrandSoftBg}" Margin="0,0,10,0">
+                                                    Background="{Binding BrandSoftBg}" Margin="0,0,8,0">
                                                 <Path Width="16" Height="16" Stretch="Uniform"
                                                       Data="{Binding IconGeometry}"
                                                       Stroke="{Binding BrandColor}" StrokeThickness="1.8"
                                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                             </Border>
 
-                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                <WrapPanel VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
-                                                               Style="{DynamicResource TextBase}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                                    <Border CornerRadius="4" Padding="5,1" Margin="6,0,0,0"
+                                                               Style="{DynamicResource TextBase}" TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center" Margin="0,0,6,1"/>
+                                                    <Border CornerRadius="4" Padding="5,1" Margin="0,0,0,1"
                                                             Background="{DynamicResource Brush.Base2}"
                                                             BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
                                                             VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding KindLabel}" FontSize="9.5" FontWeight="SemiBold"
                                                                    Foreground="{DynamicResource Brush.ContentMuted}"/>
                                                     </Border>
-                                                </StackPanel>
+                                                </WrapPanel>
                                                 <TextBlock Text="{Binding Subtitle}" FontSize="11" Style="{DynamicResource TextMuted}"
                                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Subtitle}"/>
                                             </StackPanel>
@@ -760,14 +761,21 @@
                                     Command="{Binding UninstallDriverCommand}"/>
                         </Grid>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="断线自动重连（监测上游代理、驱动与休眠唤醒，推荐）"
-                                  IsChecked="{Binding AutoReconnect}" Margin="0,0,0,12"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding AutoReconnect}" Margin="0,0,0,12">
+                            <TextBlock Text="断线自动重连（监测上游代理、驱动与休眠唤醒，推荐）" TextWrapping="Wrap"/>
+                        </CheckBox>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="DNS 经代理远程解析（防 DNS 泄漏，推荐）"
-                                  IsChecked="{Binding DnsProxy}" Margin="0,0,0,12"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding ForceHijackAppProxy}" Margin="0,0,0,12">
+                            <TextBlock Text="强制接管客户端自带代理（启动时覆盖系统代理，防旁路偷连）" TextWrapping="Wrap"/>
+                        </CheckBox>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="DNS 走 TCP/DoH 中转（兼容无 UDP 与 HTTP，推荐）"
-                                  IsChecked="{Binding DnsUseTcpRelay}" IsEnabled="{Binding DnsProxy}" Margin="0,0,0,12"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding DnsProxy}" Margin="0,0,0,12">
+                            <TextBlock Text="DNS 经代理远程解析（防 DNS 泄漏，推荐）" TextWrapping="Wrap"/>
+                        </CheckBox>
+
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding DnsUseTcpRelay}" IsEnabled="{Binding DnsProxy}" Margin="0,0,0,12">
+                            <TextBlock Text="DNS 走 TCP/DoH 中转（兼容无 UDP 与 HTTP，推荐）" TextWrapping="Wrap"/>
+                        </CheckBox>
 
                         <StackPanel Orientation="Horizontal" Margin="51,0,0,12" IsEnabled="{Binding DnsProxy}">
                             <TextBlock Text="DNS 服务器" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -776,11 +784,13 @@
                             <TextBox Style="{DynamicResource InputMono}" Width="72" Text="{Binding DnsPort}" Tag="53"/>
                         </StackPanel>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="拦截局域网流量（默认关闭，避免误拦内网 DNS）"
-                                  IsChecked="{Binding FilterIntranet}" Margin="0,0,0,12"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding FilterIntranet}" Margin="0,0,0,12">
+                            <TextBlock Text="拦截局域网流量（默认关闭，避免误拦内网 DNS）" TextWrapping="Wrap"/>
+                        </CheckBox>
 
-                        <CheckBox Style="{DynamicResource ToggleSwitch}" Content="跟随父进程（自动代理桌面端 / CLI 拉起的子进程）"
-                                  IsChecked="{Binding FilterParent}" Margin="0,0,0,12"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding FilterParent}" Margin="0,0,0,12">
+                            <TextBlock Text="跟随父进程（自动代理桌面端 / CLI 拉起的子进程）" TextWrapping="Wrap"/>
+                        </CheckBox>
 
                         <StackPanel Orientation="Horizontal">
                             <CheckBox Style="{DynamicResource ToggleSwitch}" Content="ICMP 伪装延迟"
@@ -847,7 +857,7 @@
                     <!-- 内联新增自定义规则 -->
                     <Grid Margin="0,8,0,14">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="110"/>
+                            <ColumnDefinition Width="136"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>

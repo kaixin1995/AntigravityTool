@@ -18,6 +18,7 @@ using Core.Enhancement.Settings;
 using Core.Proxy.Controller;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
+using Core.Proxy.Monitor;
 using Core.Proxy.Stats;
 
 namespace AntigravityManager.App;
@@ -32,6 +33,7 @@ public static class AppServices
     public static SwitchService SwitchService { get; private set; } = null!;
     public static AioInterop Aio { get; private set; } = null!;
     public static NetFilterDriverService DriverService { get; private set; } = null!;
+    public static ProxyConnectionTracker ConnectionTracker { get; private set; } = new();
     public static ProxyController Proxy { get; private set; } = null!;
     public static TrafficStatsService TrafficStats { get; private set; } = null!;
     public static TrafficHistoryStore TrafficHistory { get; private set; } = null!;
@@ -71,6 +73,8 @@ public static class AppServices
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
+        Config.QuickLaunch ??= new QuickLaunchConfig();
+        Config.QuickLaunch.EnsureInitialized();
         int retentionDays = Config.General.EffectiveDataRetentionDays;
         AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
@@ -87,7 +91,9 @@ public static class AppServices
             && File.Exists(AppPaths.NfApiDllPath);
         Aio = new AioInterop();
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
-        Proxy = new ProxyController(Aio, DriverService);
+        ConnectionTracker = new ProxyConnectionTracker();
+        ConnectionTracker.UpdateCustomBrands(Config.QuickLaunch);
+        Proxy = new ProxyController(Aio, DriverService, connectionTracker: ConnectionTracker);
         TrafficStats = new TrafficStatsService(Aio);
         TrafficHistory = new TrafficHistoryStore(AppPaths.DataDirectory);
         TrafficStats.DeltaSampled += (up, down) =>
@@ -310,6 +316,9 @@ public static class AppServices
     /// <summary>配置热更新（代理设置变化后重建配额刷新器并通知订阅者）。</summary>
     public static void OnConfigSaved()
     {
+        Config.QuickLaunch ??= new QuickLaunchConfig();
+        Config.QuickLaunch.EnsureInitialized();
+        ConnectionTracker?.UpdateCustomBrands(Config.QuickLaunch);
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
         ApplyDataRetentionPolicy(logSummary: false);
         QuotaRefresher = BuildRefresher();

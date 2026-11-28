@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
@@ -6,6 +7,7 @@ using Core.Accounts.Switching;
 using Core.Common.Discovery;
 using Core.Common.Logging;
 using Core.Proxy.Controller;
+using Core.Proxy.Monitor;
 
 namespace AntigravityManager.App.Services;
 
@@ -14,7 +16,9 @@ namespace AntigravityManager.App.Services;
 /// 1. 启动前检测进程代理状态：若需走代理且代理未启动或正在重连，弹出主题化 ProxyLaunchGuardDialog；
 /// 2. 代理刚启动（无论是弹窗内一键开启还是用户刚手动点启动）均强制等待至少 2.0 秒驱动分流通道稳定期，
 ///    确保客户端首包 100% 走代理；
-/// 3. Antigravity 桌面版在增强开启时自动附加仅本机可连的调试端口参数。
+/// 3. 开启「强制接管受控程序自带代理」且本地混合监控桥运行中时，自动向子进程注入 HTTP(S)_PROXY / ALL_PROXY
+///    以及 Chromium --proxy-server 参数，覆盖系统代理（如 10808 绕过大陆），确保 100% 收束至本软件指定的全局出口；
+/// 4. Antigravity 桌面版在增强开启时自动附加仅本机可连的调试端口参数。
 /// </summary>
 public static class ClientLauncherService
 {
@@ -58,7 +62,7 @@ public static class ClientLauncherService
         }
 
         string extraArgs = target == SwitchTarget.Classic ? DebugPortArgumentsFor(exePath) : "";
-        return StartExecutable(name, exePath, isCli: target == SwitchTarget.Agy, extraArgs, toast);
+        return StartExecutable(name, exePath, isCli: target == SwitchTarget.Agy, injectRelayProxy: true, extraArgs, toast);
     }
 
     /// <summary>
@@ -73,7 +77,8 @@ public static class ClientLauncherService
         bool isCli,
         bool requireProxyGuard,
         Func<Task> startProxyAsync,
-        Action<string>? toast = null)
+        Action<string>? toast = null,
+        string? customExtraArguments = null)
     {
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
         {
@@ -84,8 +89,103 @@ public static class ClientLauncherService
         if (!await EnsureProxyReadyIfRequiredAsync(displayName, requireProxyGuard, startProxyAsync, toast))
             return false;
 
-        string extraArgs = !isCli ? DebugPortArgumentsFor(exePath) : "";
-        return StartExecutable(displayName, exePath, isCli, extraArgs, toast);
+        string debugArgs = !isCli ? DebugPortArgumentsFor(exePath) : "";
+        string combinedArgs = string.Join(" ", new[] { debugArgs, customExtraArguments?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return StartExecutable(displayName, exePath, isCli, injectRelayProxy: requireProxyGuard, combinedArgs, toast);
+    }
+
+    /// <summary>
+    /// 一键重启当前处于「自带代理 / 直连公网」旁路状态的桌面端 AI 客户端，并通过强接管模式重新拉起进入本地混合监控桥。
+    /// 为避免中断交互式终端会话，仅自动重启桌面端进程；若旁路进程属于 CLI，则给出明确指引。
+    /// </summary>
+    public static async Task<(int RestartedCount, string SummaryMessage)> RestartBypassedDesktopClientsAsync(
+        IReadOnlyList<TrackedConnectionSnapshot> bypassSnapshots,
+        Func<Task> startProxyAsync,
+        Action<string>? toast = null)
+    {
+        if (bypassSnapshots.Count == 0)
+            return (0, "当前没有需要接管的旁路 AI 连接");
+
+        if ((AppServices.Proxy?.State ?? ProxyState.Stopped) != ProxyState.Started)
+        {
+            await startProxyAsync();
+            if ((AppServices.Proxy?.State ?? ProxyState.Stopped) != ProxyState.Started)
+                return (0, "请先开启「进程代理」后再执行旁路接管");
+            await Task.Delay(MinimumPostStartSettleMs);
+        }
+
+        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
+        var desktopTargets = new List<(string Label, string ExePath, List<int> Pids)>();
+        var skippedCliLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void CollectDesktopGroup(string family, string labelMatch, string? exePath, string displayName)
+        {
+            var pids = bypassSnapshots
+                .Where(s => string.Equals(s.AiFamily, family, StringComparison.OrdinalIgnoreCase)
+                            && s.ProcessLabel.Contains(labelMatch, StringComparison.OrdinalIgnoreCase)
+                            && s.ProcessPid > 0)
+                .Select(s => s.ProcessPid)
+                .Distinct()
+                .ToList();
+            if (pids.Count == 0) return;
+
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+                desktopTargets.Add((displayName, exePath, pids));
+        }
+
+        CollectDesktopGroup("Codex", "Desktop", discovery.EffectiveCodexDesktop.PrimaryPath, "Codex Desktop");
+        CollectDesktopGroup("Claude", "Desktop", discovery.EffectiveClaudeDesktop.PrimaryPath, "Claude Desktop");
+        CollectDesktopGroup("Antigravity", "Desktop", discovery.Desktop.PrimaryPath, "Antigravity Desktop");
+
+        foreach (var s in bypassSnapshots)
+        {
+            if (s.ProcessLabel.Contains("CLI", StringComparison.OrdinalIgnoreCase))
+                skippedCliLabels.Add(s.ProcessLabel);
+        }
+
+        int restarted = 0;
+        var restartedNames = new List<string>();
+
+        foreach (var (displayName, exePath, pids) in desktopTargets)
+        {
+            foreach (var pid in pids)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    if (!p.HasExited)
+                        p.Kill(entireProcessTree: true);
+                }
+                catch { /* 进程可能已退出或受系统保护 */ }
+            }
+
+            await Task.Delay(700);
+            string extraArgs = DebugPortArgumentsFor(exePath);
+            if (StartExecutable(displayName, exePath, isCli: false, injectRelayProxy: true, extraArgs, toast: null))
+            {
+                restarted++;
+                restartedNames.Add(displayName);
+            }
+        }
+
+        string msg;
+        if (restarted > 0)
+        {
+            msg = $"已重启并强接管：{string.Join("、", restartedNames)}（已切入本地监控桥）";
+            if (skippedCliLabels.Count > 0)
+                msg += $"；请从侧栏重开 {string.Join("、", skippedCliLabels)}";
+        }
+        else if (skippedCliLabels.Count > 0)
+        {
+            msg = $"检测到旁路终端 {string.Join("、", skippedCliLabels)}，请关闭原终端并从左侧边栏「快速启动」重开以强制接管";
+        }
+        else
+        {
+            msg = "未定位到可自动重启的旁路桌面端程序，请先在「进程代理」页确认安装路径或从侧栏启动";
+        }
+
+        toast?.Invoke(msg);
+        return (restarted, msg);
     }
 
     private static async Task<bool> EnsureProxyReadyIfRequiredAsync(
@@ -131,44 +231,69 @@ public static class ClientLauncherService
         return true;
     }
 
+    private static int? ResolveActiveHijackRelayPort(bool injectRelayProxy)
+    {
+        if (!injectRelayProxy) return null;
+        if (AppServices.Config?.Proxy?.ForceHijackAppProxy == false) return null;
+        if (AppServices.Proxy?.State != ProxyState.Started) return null;
+        return AppServices.Proxy.ActiveRelayPort is > 0 ? AppServices.Proxy.ActiveRelayPort : null;
+    }
+
     private static bool StartExecutable(
         string displayName,
         string exePath,
         bool isCli,
+        bool injectRelayProxy,
         string extraArguments,
         Action<string>? toast)
     {
         try
         {
+            int? hijackPort = ResolveActiveHijackRelayPort(injectRelayProxy);
             bool withDebugPort = !string.IsNullOrEmpty(extraArguments);
+
             if (isCli)
             {
                 var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
                     workDir = Path.GetDirectoryName(exePath) ?? "";
 
+                string cmdArgs;
+                if (hijackPort is int port && port > 0)
+                {
+                    string httpUrl = $"http://127.0.0.1:{port}";
+                    string socksUrl = $"socks5://127.0.0.1:{port}";
+                    cmdArgs = $"/K \"title {displayName} [代理监控桥 :{port}]&& set HTTP_PROXY={httpUrl}&& set HTTPS_PROXY={httpUrl}&& set ALL_PROXY={socksUrl}&& set http_proxy={httpUrl}&& set https_proxy={httpUrl}&& set all_proxy={socksUrl}&& set NO_PROXY=localhost,127.0.0.1,::1&& set no_proxy=localhost,127.0.0.1,::1&& \"{exePath}\"\"";
+                }
+                else
+                {
+                    cmdArgs = $"/K \"\"{exePath}\"\"";
+                }
+
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = "cmd.exe",
-                    Arguments = $"/K \"\"{exePath}\"\"",
+                    Arguments = cmdArgs,
                     WorkingDirectory = workDir,
                     UseShellExecute = true,
                 });
             }
             else
             {
-                // 增强功能开启时让 Antigravity 客户端开一个仅本机可连的调试端口，注入脚本经它进入界面
-                Process.Start(new ProcessStartInfo
+                string finalArgs = extraArguments ?? "";
+                if (hijackPort is int port && port > 0)
                 {
-                    FileName = exePath,
-                    Arguments = extraArguments,
-                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
-                    UseShellExecute = true,
-                });
+                    // Chromium 中不要使用 <-loopback>（减号会反向把 127.0.0.1 内部 IPC 也强送代理），显式绕过本机回环地址
+                    string proxyFlag = $"--proxy-server=\"http://127.0.0.1:{port}\" --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\"";
+                    finalArgs = string.IsNullOrWhiteSpace(finalArgs) ? proxyFlag : $"{finalArgs} {proxyFlag}";
+                }
+
+                StartDesktopWithEnvFallback(exePath, finalArgs, hijackPort);
             }
 
-            AppLog.Info($"[快速启动] 已启动 {displayName}：{exePath}{(withDebugPort ? "（带调试端口）" : "")}");
-            toast?.Invoke($"已打开 {displayName}");
+            string tag = hijackPort is int p && p > 0 ? $"（已强接管至监控桥 127.0.0.1:{p}）" : "";
+            AppLog.Info($"[快速启动] 已启动 {displayName}：{exePath}{(withDebugPort ? "（带调试端口）" : "")}{tag}");
+            toast?.Invoke(hijackPort is > 0 ? $"已打开 {displayName}（已强接管代理出口）" : $"已打开 {displayName}");
             return true;
         }
         catch (Exception ex)
@@ -177,5 +302,49 @@ public static class ClientLauncherService
             toast?.Invoke($"启动 {displayName} 失败：{ex.Message}");
             return false;
         }
+    }
+
+    private static void StartDesktopWithEnvFallback(string exePath, string arguments, int? hijackPort)
+    {
+        var workDir = Path.GetDirectoryName(exePath) ?? "";
+        if (hijackPort is int port && port > 0)
+        {
+            // 优先通过 UseShellExecute = false 注入进程级代理环境变量 + Chromium 参数，覆盖系统代理
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = arguments,
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                };
+                string httpUrl = $"http://127.0.0.1:{port}";
+                string socksUrl = $"socks5://127.0.0.1:{port}";
+                psi.Environment["HTTP_PROXY"] = httpUrl;
+                psi.Environment["HTTPS_PROXY"] = httpUrl;
+                psi.Environment["ALL_PROXY"] = socksUrl;
+                psi.Environment["http_proxy"] = httpUrl;
+                psi.Environment["https_proxy"] = httpUrl;
+                psi.Environment["all_proxy"] = socksUrl;
+                psi.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
+                psi.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
+                Process.Start(psi);
+                return;
+            }
+            catch (Win32Exception ex)
+            {
+                // Microsoft Store / WindowsApps 受保护 MSIX 可执行文件偶发拒绝对直接创建子进程授权，平滑回退 Shell 启动
+                AppLog.Debug($"[快速启动] 直接注入环境启动受限（{ex.Message}），回退 Shell 方式启动：{exePath}");
+            }
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = exePath,
+            Arguments = arguments,
+            WorkingDirectory = workDir,
+            UseShellExecute = true,
+        });
     }
 }

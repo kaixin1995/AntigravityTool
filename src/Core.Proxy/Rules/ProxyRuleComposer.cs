@@ -53,7 +53,8 @@ public static class ProxyRuleComposer
     public static ComposedProxyRules Compose(
         ProxySectionConfig proxyConfig,
         ClientDiscoveryResult discovery,
-        string appSelfPath)
+        string appSelfPath,
+        QuickLaunchConfig? quickLaunch = null)
     {
         var handles = new List<ResolvedProxyRule>();
         var bypasses = new List<ResolvedProxyRule>();
@@ -157,6 +158,25 @@ public static class ProxyRuleComposer
             }
             AddHandle(CodexCliFallbackPathPattern, "Codex CLI 兜底", isAuto: true);
             AddHandle(CodexCliFallbackExePattern, "Codex CLI 兜底", isAuto: true);
+        }
+
+        // 6.5 自定义快速启动品牌联动规则（用户在「快速启动管理」新增且勾选联动代理的自定义工具）
+        if (quickLaunch?.Brands is { Count: > 0 })
+        {
+            foreach (var brand in quickLaunch.Brands)
+            {
+                if (brand.Items is null) continue;
+                foreach (var item in brand.Items)
+                {
+                    if (!string.IsNullOrWhiteSpace(item.BuiltinTargetKey)) continue;
+                    if (!item.AutoAddProxyRule || string.IsNullOrWhiteSpace(item.ExecutablePath)) continue;
+                    if (ClientDiscoveryService.IsScriptOrNodeWrapperPath(item.ExecutablePath)) continue;
+
+                    var regex = BuildRuleForClientPath(item.ExecutablePath, isCli: item.IsCli);
+                    if (!string.IsNullOrEmpty(regex))
+                        AddHandle(regex, $"{brand.Name} ({item.Label})", isAuto: true);
+                }
+            }
         }
 
         // 7. 当前启用的规则组（内置 Antigravity 组已由上方精细目标接管，仅合并用户新增条目）

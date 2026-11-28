@@ -1,15 +1,42 @@
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Media;
 using AntigravityManager.App.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
+using Core.Common.Config;
 using Core.Common.Discovery;
 using Core.Enhancement;
 using Core.Proxy.Controller;
 
 namespace AntigravityManager.App.ViewModels;
+
+public sealed class QuickLaunchSidebarItemVm
+{
+    public string Id { get; init; } = "";
+    public string BrandName { get; init; } = "";
+    public string Label { get; init; } = "";
+    public string? ExecutablePath { get; init; }
+    public bool IsCli { get; init; }
+    public bool EnableProxyGuard { get; init; } = true;
+    public string? ExtraArguments { get; init; }
+    public string? BuiltinTargetKey { get; init; }
+    public bool IsAvailable { get; init; }
+    public string Tooltip { get; init; } = "";
+}
+
+public sealed class QuickLaunchSidebarBrandVm
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public Brush AccentBrush { get; init; } = Brushes.MediumSlateBlue;
+    public int ColumnsCount { get; init; } = 2;
+    public IReadOnlyList<QuickLaunchSidebarItemVm> Items { get; init; } = Array.Empty<QuickLaunchSidebarItemVm>();
+}
 
 public partial class MainViewModel : ObservableObject, IDisposable
 {
@@ -21,6 +48,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public DashboardViewModel Dashboard { get; }
     public AccountsViewModel Accounts { get; }
     public ProxyViewModel ProxyVm { get; }
+    public ConnectionsViewModel Connections { get; }
     public EnhancementViewModel Enhancement { get; }
     public PricingViewModel Pricing { get; }
     public LogsViewModel Logs { get; }
@@ -33,6 +61,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsDashboardPage))]
     [NotifyPropertyChangedFor(nameof(IsAccountsPage))]
     [NotifyPropertyChangedFor(nameof(IsProxyPage))]
+    [NotifyPropertyChangedFor(nameof(IsConnectionsPage))]
     [NotifyPropertyChangedFor(nameof(IsEnhancementPage))]
     [NotifyPropertyChangedFor(nameof(IsPricingPage))]
     [NotifyPropertyChangedFor(nameof(IsLogsPage))]
@@ -80,7 +109,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _activeAccountClients = "";
     [ObservableProperty] private string _activeAccountTooltip = "尚未识别到当前客户端登录账号";
 
-    // 左侧边栏三端快速启动（未安装置灰禁用，点击前检查进程代理状态）
+    // 左侧边栏多 AI 快速启动（未安装置灰禁用，点击前检查进程代理状态并自动强接管代理出口）
     [ObservableProperty] private bool _isClassicInstalled;
     [ObservableProperty] private bool _isIdeInstalled;
     [ObservableProperty] private bool _isAgyInstalled;
@@ -91,11 +120,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _ideLaunchTooltip = "本机未安装 Antigravity IDE";
     [ObservableProperty] private string _agyLaunchTooltip = "本机未安装 agy CLI";
 
+    [ObservableProperty] private bool _isClaudeDesktopInstalled;
+    [ObservableProperty] private bool _isClaudeCliInstalled;
+    [ObservableProperty] private string? _claudeDesktopExePath;
+    [ObservableProperty] private string? _claudeCliExePath;
+    [ObservableProperty] private string _claudeDesktopLaunchTooltip = "本机未安装 Claude Desktop";
+    [ObservableProperty] private string _claudeCliLaunchTooltip = "本机未安装 Claude Code CLI";
+
+    [ObservableProperty] private bool _isCodexDesktopInstalled;
+    [ObservableProperty] private bool _isCodexCliInstalled;
+    [ObservableProperty] private string? _codexDesktopExePath;
+    [ObservableProperty] private string? _codexCliExePath;
+    [ObservableProperty] private string _codexDesktopLaunchTooltip = "本机未安装 Codex Desktop";
+    [ObservableProperty] private string _codexCliLaunchTooltip = "本机未安装 Codex CLI";
+
+    /// <summary>左侧边栏「快速启动」统一大卡片内的动态品牌小卡片列表（由 config.json 驱动，支持增删改与自动发现）。</summary>
+    public ObservableCollection<QuickLaunchSidebarBrandVm> QuickLaunchBrands { get; } = new();
+
     public event Action<string>? Toast;
 
     public bool IsDashboardPage => CurrentPageKey == "dashboard";
     public bool IsAccountsPage => CurrentPageKey == "accounts";
     public bool IsProxyPage => CurrentPageKey == "proxy";
+    public bool IsConnectionsPage => CurrentPageKey == "connections";
     public bool IsEnhancementPage => CurrentPageKey == "enhancement";
     public bool IsPricingPage => CurrentPageKey == "pricing";
     public bool IsLogsPage => CurrentPageKey == "logs";
@@ -108,6 +155,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         DashboardViewModel dashboard,
         AccountsViewModel accounts,
         ProxyViewModel proxy,
+        ConnectionsViewModel connections,
         EnhancementViewModel enhancement,
         PricingViewModel pricing,
         LogsViewModel logs,
@@ -116,6 +164,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Dashboard = dashboard;
         Accounts = accounts;
         ProxyVm = proxy;
+        Connections = connections;
         Enhancement = enhancement;
         Pricing = pricing;
         Logs = logs;
@@ -128,6 +177,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Dashboard.ActiveAccountDetected += UpdateActiveAccount;
         Accounts.ActiveAccountDetected += UpdateActiveAccount;
         ProxyVm.TargetsConfigChanged += () => Dashboard.RefreshProxySummary();
+        Connections.StartProxyHandler = () => ProxyVm.StartAsync();
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
             var result = await Accounts.RefreshAllSilentlyAsync();
@@ -156,6 +206,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (ev.PropertyName == nameof(AccountsViewModel.TotalCount))
                 AccountCount = Accounts.TotalCount;
         };
+
+        RebuildQuickLaunchBrands();
     }
 
     private void ApplyEnhancementStatus(EnhancementStatus status)
@@ -233,9 +285,163 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public async Task RefreshInstalledClientsAsync(bool forceRefresh = false)
     {
         if (AppServices.Config is null) return;
-        var installed = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledClients(AppServices.Config, forceRefresh));
+        var installedTask = Task.Run(() => ClientDiscoveryService.DiscoverInstalledClients(AppServices.Config, forceRefresh));
+        var multiAiTask = Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh));
+        await Task.WhenAll(installedTask, multiAiTask);
+
+        var installed = await installedTask;
+        var multiAi = await multiAiTask;
         ApplyInstalledClients(installed);
+        ApplyExtraAiClients(multiAi);
         Dashboard.ApplyInstalledClients(installed);
+    }
+
+    public void ApplyExtraAiClients(ClientDiscoveryResult discovery)
+    {
+        var claudeDesk = discovery.EffectiveClaudeDesktop;
+        var claudeCli = discovery.EffectiveClaudeCli;
+        IsClaudeDesktopInstalled = claudeDesk.IsFound;
+        IsClaudeCliInstalled = claudeCli.IsFound;
+        ClaudeDesktopExePath = claudeDesk.PrimaryPath;
+        ClaudeCliExePath = claudeCli.PrimaryPath;
+        ClaudeDesktopLaunchTooltip = IsClaudeDesktopInstalled
+            ? $"快速启动 Claude Desktop（自动强接管代理出口）\n{ClaudeDesktopExePath}"
+            : "本机未安装 Claude Desktop（可在「进程代理」页手动指定路径）";
+        ClaudeCliLaunchTooltip = IsClaudeCliInstalled
+            ? $"快速打开 Claude Code CLI 终端（自动强接管代理出口）\n{ClaudeCliExePath}"
+            : "本机未安装 Claude Code CLI（可在「进程代理」页手动指定路径）";
+
+        var codexDesk = discovery.EffectiveCodexDesktop;
+        var codexCli = discovery.EffectiveCodexCli;
+        IsCodexDesktopInstalled = codexDesk.IsFound;
+        IsCodexCliInstalled = codexCli.IsFound;
+        CodexDesktopExePath = codexDesk.PrimaryPath;
+        CodexCliExePath = codexCli.PrimaryPath;
+        CodexDesktopLaunchTooltip = IsCodexDesktopInstalled
+            ? $"快速启动 Codex Desktop（自动强接管代理出口）\n{CodexDesktopExePath}"
+            : "本机未安装 Codex Desktop（可在「进程代理」页手动指定路径）";
+        CodexCliLaunchTooltip = IsCodexCliInstalled
+            ? $"快速打开 Codex CLI 终端（自动强接管代理出口）\n{CodexCliExePath}"
+            : "本机未安装 Codex CLI（可在「进程代理」页手动指定路径）";
+
+        RebuildQuickLaunchBrands();
+    }
+
+    public void RebuildQuickLaunchBrands()
+    {
+        var ql = AppServices.Config?.QuickLaunch ?? new QuickLaunchConfig();
+        ql.EnsureInitialized();
+
+        QuickLaunchBrands.Clear();
+        foreach (var brand in ql.Brands)
+        {
+            if (!brand.Visible || brand.Items is null || brand.Items.Count == 0)
+                continue;
+
+            var itemVms = new List<QuickLaunchSidebarItemVm>(brand.Items.Count);
+            foreach (var it in brand.Items)
+            {
+                var (resolvedPath, installed, defaultTip) = ResolveQuickLaunchItemPath(it);
+                string tip = installed
+                    ? $"快速启动 {brand.Name} {it.Label}{(it.EnableProxyGuard ? "（自动强接管代理出口）" : "")}\n{resolvedPath}"
+                    : defaultTip;
+
+                itemVms.Add(new QuickLaunchSidebarItemVm
+                {
+                    Id = it.Id,
+                    BrandName = brand.Name,
+                    Label = it.Label,
+                    ExecutablePath = resolvedPath,
+                    IsCli = it.IsCli,
+                    EnableProxyGuard = it.EnableProxyGuard,
+                    ExtraArguments = it.ExtraArguments,
+                    BuiltinTargetKey = it.BuiltinTargetKey,
+                    IsAvailable = installed,
+                    Tooltip = tip,
+                });
+            }
+
+            QuickLaunchBrands.Add(new QuickLaunchSidebarBrandVm
+            {
+                Id = brand.Id,
+                Name = brand.Name,
+                AccentBrush = ParseFrozenBrushSafe(brand.AccentColor),
+                ColumnsCount = Math.Clamp(itemVms.Count, 1, 3),
+                Items = itemVms,
+            });
+        }
+    }
+
+    public void ApplyQuickLaunchConfig(QuickLaunchConfig updated)
+    {
+        if (AppServices.Config is null) return;
+        AppServices.Config.QuickLaunch = updated;
+        AppServices.Config.QuickLaunch.EnsureInitialized();
+        AppServices.SaveConfig();
+        RebuildQuickLaunchBrands();
+        ProxyVm.Refresh();
+        Toast?.Invoke($"快速启动配置已保存（共 {updated.Brands.Count(b => b.Visible)} 个侧栏品牌卡片）");
+    }
+
+    private (string? Path, bool IsInstalled, string UnavailableTip) ResolveQuickLaunchItemPath(QuickLaunchItemConfig item)
+    {
+        // 若用户显式填写了路径，优先采用该路径
+        if (!string.IsNullOrWhiteSpace(item.ExecutablePath))
+        {
+            var trimmed = item.ExecutablePath.Trim().Trim('"');
+            bool exists = File.Exists(trimmed);
+            return (trimmed, exists, exists ? "" : $"指定路径不存在：{trimmed}");
+        }
+
+        return (item.BuiltinTargetKey?.Trim().ToLowerInvariant()) switch
+        {
+            "classic" => (ClassicExePath, IsClassicInstalled, ClassicLaunchTooltip),
+            "ide" => (IdeExePath, IsIdeInstalled, IdeLaunchTooltip),
+            "cli" or "agy" => (AgyExePath, IsAgyInstalled, AgyLaunchTooltip),
+            "claude-desktop" => (ClaudeDesktopExePath, IsClaudeDesktopInstalled, ClaudeDesktopLaunchTooltip),
+            "claude-cli" => (ClaudeCliExePath, IsClaudeCliInstalled, ClaudeCliLaunchTooltip),
+            "codex-desktop" => (CodexDesktopExePath, IsCodexDesktopInstalled, CodexDesktopLaunchTooltip),
+            "codex-cli" => (CodexCliExePath, IsCodexCliInstalled, CodexCliLaunchTooltip),
+            _ => (null, false, $"尚未配置「{item.Label}」可执行文件路径，请点击右上角「管理」指定"),
+        };
+    }
+
+    private static Brush ParseFrozenBrushSafe(string? hex)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(hex))
+            {
+                var b = (SolidColorBrush)new BrushConverter().ConvertFromInvariantString(hex.Trim())!;
+                b.Freeze();
+                return b;
+            }
+        }
+        catch { }
+        var fallback = (SolidColorBrush)new BrushConverter().ConvertFromInvariantString("#38BDF8")!;
+        fallback.Freeze();
+        return fallback;
+    }
+
+    [RelayCommand]
+    public async Task LaunchQuickItemAsync(QuickLaunchSidebarItemVm? item)
+    {
+        if (item is null) return;
+        var key = item.BuiltinTargetKey?.Trim().ToLowerInvariant();
+        if (key is "classic" or "ide" or "cli" or "agy" && string.IsNullOrWhiteSpace(item.ExtraArguments))
+        {
+            await LaunchClientAsync(key);
+            return;
+        }
+
+        await ClientLauncherService.LaunchClientAsync(
+            displayName: $"{item.BrandName} {item.Label}".Trim(),
+            exePath: item.ExecutablePath,
+            isCli: item.IsCli,
+            requireProxyGuard: item.EnableProxyGuard,
+            startProxyAsync: () => ProxyVm.StartAsync(),
+            toast: msg => Toast?.Invoke(msg),
+            customExtraArguments: item.ExtraArguments);
     }
 
     public void ApplyInstalledClients(InstalledClientsDiscovery installed)
@@ -257,12 +463,43 @@ public partial class MainViewModel : ObservableObject, IDisposable
         AgyLaunchTooltip = IsAgyInstalled
             ? $"快速打开 agy CLI 终端\n{AgyExePath}"
             : "本机未安装 agy CLI（不可用）";
+
+        RebuildQuickLaunchBrands();
     }
 
     [RelayCommand]
     public async Task LaunchClientAsync(string targetKey)
     {
-        var (target, exePath) = targetKey?.ToLowerInvariant() switch
+        var normalized = targetKey?.Trim().ToLowerInvariant() ?? "";
+        switch (normalized)
+        {
+            case "claude":
+                if (IsClaudeDesktopInstalled)
+                    await LaunchExtraClientAsync("Claude Desktop", ClaudeDesktopExePath, isCli: false);
+                else
+                    await LaunchExtraClientAsync("Claude Code CLI", ClaudeCliExePath, isCli: true);
+                return;
+            case "claude-desktop":
+                await LaunchExtraClientAsync("Claude Desktop", ClaudeDesktopExePath, isCli: false);
+                return;
+            case "claude-cli":
+                await LaunchExtraClientAsync("Claude Code CLI", ClaudeCliExePath, isCli: true);
+                return;
+            case "codex":
+                if (IsCodexDesktopInstalled)
+                    await LaunchExtraClientAsync("Codex Desktop", CodexDesktopExePath, isCli: false);
+                else
+                    await LaunchExtraClientAsync("Codex CLI", CodexCliExePath, isCli: true);
+                return;
+            case "codex-desktop":
+                await LaunchExtraClientAsync("Codex Desktop", CodexDesktopExePath, isCli: false);
+                return;
+            case "codex-cli":
+                await LaunchExtraClientAsync("Codex CLI", CodexCliExePath, isCli: true);
+                return;
+        }
+
+        var (target, exePath) = normalized switch
         {
             "ide" => (SwitchTarget.Ide, IdeExePath),
             "agy" or "cli" => (SwitchTarget.Agy, AgyExePath),
@@ -270,6 +507,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         };
         await LaunchClientByTargetAsync(target, exePath);
     }
+
+    private Task LaunchExtraClientAsync(string displayName, string? exePath, bool isCli)
+        => ClientLauncherService.LaunchClientAsync(
+            displayName,
+            exePath,
+            isCli,
+            requireProxyGuard: true,
+            startProxyAsync: () => ProxyVm.StartAsync(),
+            toast: msg => Toast?.Invoke(msg));
 
     private Task LaunchClientByTargetAsync(SwitchTarget target, string? exePath)
         => ClientLauncherService.LaunchAsync(
@@ -281,6 +527,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Connections.Dispose();
         Enhancement.Dispose();
         if (_enhancementStatusHandler is not null)
             AppServices.EnhancementStatusChanged -= _enhancementStatusHandler;
@@ -298,6 +545,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             "accounts" => "accounts",
             "proxy" => "proxy",
+            "connections" => "connections",
             "enhancement" => "enhancement",
             "pricing" => "pricing",
             "logs" => "logs",
@@ -309,6 +557,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             "accounts" => Accounts,
             "proxy" => ProxyVm,
+            "connections" => Connections,
             "enhancement" => Enhancement,
             "pricing" => Pricing,
             "logs" => Logs,
@@ -316,6 +565,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             _ => Dashboard,
         };
 
+        Connections.SetActive(CurrentView is ConnectionsViewModel);
         if (CurrentView is DashboardViewModel) _ = Dashboard.RefreshAsync();
         if (CurrentView is AccountsViewModel) _ = Accounts.RefreshAsync();
         if (CurrentView is ProxyViewModel) ProxyVm.Refresh();

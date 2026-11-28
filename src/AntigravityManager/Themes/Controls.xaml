@@ -195,18 +195,18 @@
         </Setter>
     </Style>
 
-    <!-- ===== 左侧边栏导航按钮（上下内边距 8：7 个导航项在最小窗口高度 680 及 150%-225% 缩放下均留足余量） ===== -->
+    <!-- ===== 左侧边栏导航按钮（8 个导航项 + 底部三品牌快速启动小卡片，在 1040×680 及 100%-225% 缩放下均留足余量） ===== -->
     <Style x:Key="SidebarNavButton" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource Font.Sans}"/>
         <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
-        <Setter Property="FontSize" Value="13.5"/>
+        <Setter Property="FontSize" Value="13"/>
         <Setter Property="FontWeight" Value="Medium"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Margin" Value="12,2"/>
+        <Setter Property="Margin" Value="12,1"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="bd" Background="Transparent" CornerRadius="10" Padding="12,8">
+                    <Border x:Name="bd" Background="Transparent" CornerRadius="9" Padding="12,5">
                         <Grid>
                             <Border x:Name="pill" Width="3" Height="18" CornerRadius="2"
                                     Background="{DynamicResource Brush.Primary}"
@@ -258,6 +258,7 @@
                                        FontSize="{TemplateBinding FontSize}"
                                        Margin="{TemplateBinding Padding}"
                                        VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                       TextTrimming="CharacterEllipsis"
                                        Opacity="0.6"
                                        IsHitTestVisible="False"
                                        Visibility="Collapsed"/>
@@ -507,11 +508,12 @@
         <Setter Property="FontSize" Value="12.5"/>
         <Setter Property="FontWeight" Value="Medium"/>
         <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+        <Setter Property="Padding" Value="14,6"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="bd" Background="Transparent" CornerRadius="7" Padding="14,6">
+                    <Border x:Name="bd" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>

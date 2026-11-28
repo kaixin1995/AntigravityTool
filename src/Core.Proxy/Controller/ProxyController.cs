@@ -6,6 +6,7 @@ using Core.Common.Logging;
 using Core.Common.Utils;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
+using Core.Proxy.Monitor;
 using Core.Proxy.Relay;
 
 namespace Core.Proxy.Controller;
@@ -227,6 +228,7 @@ public class ProxyController : IDisposable
     private readonly IAioInterop _aio;
     private readonly INetFilterDriverService _driver;
     private readonly IUpstreamProber _prober;
+    private readonly ProxyConnectionTracker? _connectionTracker;
     private readonly Func<bool> _isAdministrator;
     private readonly TimeSpan _healthCheckInterval;
     private readonly bool _hasCustomHealthInterval;
@@ -273,11 +275,13 @@ public class ProxyController : IDisposable
         IUpstreamProber? prober = null,
         TimeSpan? healthCheckInterval = null,
         TimeSpan? retryQuickInterval = null,
-        Func<bool>? isAdministrator = null)
+        Func<bool>? isAdministrator = null,
+        ProxyConnectionTracker? connectionTracker = null)
     {
         _aio = aio;
         _driver = driver;
         _prober = prober ?? Socks5UpstreamProber.Default;
+        _connectionTracker = connectionTracker;
         _isAdministrator = isAdministrator ?? AdminCheck.IsAdministrator;
         _hasCustomHealthInterval = healthCheckInterval.HasValue;
         _healthCheckInterval = healthCheckInterval ?? TimeSpan.FromSeconds(8);
@@ -780,8 +784,8 @@ public class ProxyController : IDisposable
             var upstreamIp = ResolveUpstream(upstream.Host);
             var resolvedUpstream = upstream with { Host = upstreamIp };
 
-            bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp);
-            bool useLocalRelay = upstream.IsHttp || useDnsTcpRelay;
+            bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp || _connectionTracker is not null);
+            bool useLocalRelay = upstream.IsHttp || useDnsTcpRelay || _connectionTracker is not null;
 
             // 3. 过滤开关（布尔值按 netch 协议传 "true"/"false" 字符串）
             DialFlag(AioType.FilterLoopback, filters.FilterLoopback);
@@ -826,7 +830,9 @@ public class ProxyController : IDisposable
                     resolvedUpstream,
                     enableDnsOverTcp: useDnsTcpRelay,
                     primaryDnsHost: dnsHost,
-                    primaryDnsPort: dnsPortInt);
+                    primaryDnsPort: dnsPortInt,
+                    tracker: _connectionTracker,
+                    displayUpstreamHost: upstream.Host);
                 DialOrThrow(AioType.TgtHost, "127.0.0.1");
                 DialOrThrow(AioType.TgtPort, _relayBridge.ListenPort.ToString());
                 DialOrThrow(AioType.TgtUser, "");

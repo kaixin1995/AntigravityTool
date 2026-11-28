@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using Core.Common.Logging;
 using Core.Proxy.Controller;
+using Core.Proxy.Monitor;
 
 namespace Core.Proxy.Relay;
 
@@ -21,8 +22,10 @@ public sealed class LocalSocks5RelayBridge : IDisposable
     private const int SioUdpConnReset = -1744830452; // IOC_IN | IOC_VENDOR | 12
 
     private readonly UpstreamSettings _upstream;
+    private readonly string _viaEndpointLabel;
     private readonly bool _enableDnsOverTcp;
     private readonly DnsTcpResolver? _dnsResolver;
+    private readonly ProxyConnectionTracker? _tracker;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<IDisposable, byte> _activeHandles = new();
@@ -39,16 +42,22 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         bool enableDnsOverTcp,
         string primaryDnsHost = "1.1.1.1",
         int primaryDnsPort = 53,
-        bool enableDohFallback = true)
+        bool enableDohFallback = true,
+        ProxyConnectionTracker? tracker = null,
+        string? displayUpstreamHost = null)
         : this(upstream, enableDnsOverTcp,
-            enableDnsOverTcp ? new DnsTcpResolver(upstream, primaryDnsHost, primaryDnsPort, enableDohFallback) : null)
+            enableDnsOverTcp ? new DnsTcpResolver(upstream, primaryDnsHost, primaryDnsPort, enableDohFallback) : null,
+            tracker,
+            displayUpstreamHost)
     {
     }
 
     internal LocalSocks5RelayBridge(
         UpstreamSettings upstream,
         bool enableDnsOverTcp,
-        DnsTcpResolver? dnsResolver)
+        DnsTcpResolver? dnsResolver,
+        ProxyConnectionTracker? tracker = null,
+        string? displayUpstreamHost = null)
     {
         if (string.IsNullOrWhiteSpace(upstream.Host))
             throw new ArgumentException("上游代理地址为空", nameof(upstream));
@@ -56,8 +65,11 @@ public sealed class LocalSocks5RelayBridge : IDisposable
             throw new ArgumentOutOfRangeException(nameof(upstream));
 
         _upstream = upstream;
+        var hostLabel = string.IsNullOrWhiteSpace(displayUpstreamHost) ? upstream.Host : displayUpstreamHost.Trim();
+        _viaEndpointLabel = $"{upstream.NormalizedScheme.ToUpperInvariant()} {hostLabel}:{upstream.Port}";
         _enableDnsOverTcp = enableDnsOverTcp && dnsResolver is not null;
         _dnsResolver = _enableDnsOverTcp ? dnsResolver : null;
+        _tracker = tracker;
 
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _listener.Start();
@@ -165,11 +177,23 @@ public sealed class LocalSocks5RelayBridge : IDisposable
                 {
                     hsCts.CancelAfter(TimeSpan.FromSeconds(10));
 
-                    // 1. SOCKS5 握手：仅本机 Redirector.bin 连入，免认证 (0x00)
-                    var header = new byte[2];
-                    await clientStream.ReadExactlyAsync(header, hsCts.Token).ConfigureAwait(false);
-                    if (header[0] != 0x05) return;
-                    int nMethods = header[1];
+                    // 首字节自适应协议探测：0x05 = SOCKS5（Redirector.bin / ALL_PROXY），ASCII 大写字母 = HTTP CONNECT / HTTP Proxy
+                    var firstByteBuf = new byte[1];
+                    await clientStream.ReadExactlyAsync(firstByteBuf, hsCts.Token).ConfigureAwait(false);
+                    byte firstByte = firstByteBuf[0];
+
+                    if (firstByte is >= (byte)'A' and <= (byte)'Z')
+                    {
+                        await HandleHttpProxyInboundAsync(client, clientStream, firstByte, hsCts.Token, ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (firstByte != 0x05) return;
+
+                    // 1. SOCKS5 握手：仅本机 Redirector.bin 或本机 AI 进程连入，免认证 (0x00)
+                    var nMethodsBuf = new byte[1];
+                    await clientStream.ReadExactlyAsync(nMethodsBuf, hsCts.Token).ConfigureAwait(false);
+                    int nMethods = nMethodsBuf[0];
                     if (nMethods > 0)
                     {
                         var methods = new byte[nMethods];
@@ -255,48 +279,222 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         }
     }
 
-    private async Task HandleTcpConnectAsync(
-        Socket client, NetworkStream clientStream, string targetHost, int targetPort,
+    /// <summary>
+    /// HTTP CONNECT / 明文 HTTP 代理入站解析器（与 SOCKS5 共用同一本地端口形成 Mixed Port）：
+    /// 服务通过 HTTP_PROXY / HTTPS_PROXY / Chromium --proxy-server 强接管进入的 AI 客户端，
+    /// 直接从首行提取 100% 原始域名并复用统一上游转发与实时监控统计。
+    /// </summary>
+    private async Task HandleHttpProxyInboundAsync(
+        Socket client,
+        NetworkStream clientStream,
+        byte firstByte,
+        CancellationToken hsCt,
         CancellationToken lifetimeCt)
     {
+        var buffer = new byte[4096];
+        buffer[0] = firstByte;
+        int filled = 1;
+        int headerEnd = -1;
+
+        while (filled < 16384)
+        {
+            if (filled == buffer.Length)
+                Array.Resize(ref buffer, buffer.Length * 2);
+
+            int n = await clientStream.ReadAsync(buffer.AsMemory(filled, buffer.Length - filled), hsCt).ConfigureAwait(false);
+            if (n <= 0) return;
+            filled += n;
+
+            headerEnd = FindHeaderEnd(buffer, filled);
+            if (headerEnd >= 0) break;
+        }
+
+        if (headerEnd < 0)
+        {
+            await SendHttpErrorAsync(clientStream, "400 Bad Request", hsCt).ConfigureAwait(false);
+            return;
+        }
+
+        string headerText = Encoding.ASCII.GetString(buffer, 0, headerEnd);
+        int firstLineEnd = headerText.IndexOf("\r\n", StringComparison.Ordinal);
+        string requestLine = firstLineEnd >= 0 ? headerText[..firstLineEnd] : headerText;
+        var parts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2)
+        {
+            await SendHttpErrorAsync(clientStream, "400 Bad Request", hsCt).ConfigureAwait(false);
+            return;
+        }
+
+        string method = parts[0].ToUpperInvariant();
+        string rawTarget = parts[1];
+        string httpVersion = parts.Length >= 3 ? parts[2] : "HTTP/1.1";
+
+        int bodyStart = headerEnd + 4;
+        byte[] trailingClientBytes = bodyStart < filled
+            ? buffer.AsSpan(bodyStart, filled - bodyStart).ToArray()
+            : Array.Empty<byte>();
+
+        if (method == "CONNECT")
+        {
+            if (!TryParseHostPort(rawTarget, defaultPort: 443, out var host, out int port))
+            {
+                await SendHttpErrorAsync(clientStream, "400 Bad Request", hsCt).ConfigureAwait(false);
+                return;
+            }
+
+            await HandleTcpConnectAsync(
+                client, clientStream, host, port, lifetimeCt,
+                isHttpInbound: true,
+                sendHttp200OnConnect: true,
+                initialClientPayload: trailingClientBytes).ConfigureAwait(false);
+            return;
+        }
+
+        // 明文 HTTP 代理请求（如 GET http://host/path HTTP/1.1）
+        if (!Uri.TryCreate(rawTarget, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+        {
+            await SendHttpErrorAsync(clientStream, "400 Bad Request", hsCt).ConfigureAwait(false);
+            return;
+        }
+
+        var sb = new StringBuilder(headerText.Length + 32);
+        sb.Append(method).Append(' ').Append(uri.PathAndQuery).Append(' ').Append(httpVersion).Append("\r\n");
+        if (firstLineEnd >= 0)
+        {
+            foreach (var rawLine in headerText[(firstLineEnd + 2)..].Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (rawLine.StartsWith("Proxy-Connection:", StringComparison.OrdinalIgnoreCase)
+                    || rawLine.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                sb.Append(rawLine).Append("\r\n");
+            }
+        }
+        sb.Append("\r\n");
+
+        byte[] rewrittenHead = Encoding.ASCII.GetBytes(sb.ToString());
+        byte[] combinedPayload;
+        if (trailingClientBytes.Length > 0)
+        {
+            combinedPayload = new byte[rewrittenHead.Length + trailingClientBytes.Length];
+            Buffer.BlockCopy(rewrittenHead, 0, combinedPayload, 0, rewrittenHead.Length);
+            Buffer.BlockCopy(trailingClientBytes, 0, combinedPayload, rewrittenHead.Length, trailingClientBytes.Length);
+        }
+        else
+        {
+            combinedPayload = rewrittenHead;
+        }
+
+        await HandleTcpConnectAsync(
+            client, clientStream, uri.Host, uri.Port, lifetimeCt,
+            isHttpInbound: true,
+            sendHttp200OnConnect: false,
+            initialClientPayload: combinedPayload).ConfigureAwait(false);
+    }
+
+    private static bool TryParseHostPort(string authority, int defaultPort, out string host, out int port)
+    {
+        host = "";
+        port = defaultPort;
+        if (string.IsNullOrWhiteSpace(authority)) return false;
+
+        var s = authority.Trim();
+        if (s.StartsWith('['))
+        {
+            int close = s.IndexOf(']');
+            if (close <= 1) return false;
+            host = s[1..close];
+            if (close + 1 < s.Length && s[close + 1] == ':')
+                return int.TryParse(s[(close + 2)..], out port) && port is > 0 and <= 65535;
+            return true;
+        }
+
+        int colon = s.LastIndexOf(':');
+        if (colon > 0 && colon < s.Length - 1)
+        {
+            host = s[..colon];
+            return int.TryParse(s[(colon + 1)..], out port) && port is > 0 and <= 65535;
+        }
+
+        host = s;
+        return host.Length > 0;
+    }
+
+    private static ValueTask SendHttpErrorAsync(Stream stream, string status, CancellationToken ct)
+        => stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"), ct);
+
+    private async Task HandleTcpConnectAsync(
+        Socket client, NetworkStream clientStream, string targetHost, int targetPort,
+        CancellationToken lifetimeCt,
+        bool isHttpInbound = false,
+        bool sendHttp200OnConnect = true,
+        byte[]? initialClientPayload = null)
+    {
+        long sessionId = _tracker?.BeginRelaySession(targetHost, targetPort, _viaEndpointLabel) ?? 0;
+        var connectSw = System.Diagnostics.Stopwatch.StartNew();
+
         Socket upstreamSocket;
         byte[] leftover = Array.Empty<byte>();
-        using (var dialCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt))
+        try
         {
-            dialCts.CancelAfter(TimeSpan.FromSeconds(10));
-            upstreamSocket = await ConnectIpv4FirstAsync(_upstream.Host, _upstream.Port, dialCts.Token).ConfigureAwait(false);
-            if (!TrackHandle(upstreamSocket)) return;
-            try
+            using (var dialCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt))
             {
-                using var hsStream = new NetworkStream(upstreamSocket, ownsSocket: false);
-                bool connectOk;
-                if (_upstream.IsHttp)
+                dialCts.CancelAfter(TimeSpan.FromSeconds(10));
+                upstreamSocket = await ConnectIpv4FirstAsync(_upstream.Host, _upstream.Port, dialCts.Token).ConfigureAwait(false);
+                if (!TrackHandle(upstreamSocket))
                 {
-                    (connectOk, leftover) = await EstablishHttpConnectAsync(
-                        hsStream, targetHost, targetPort, _upstream.Username, _upstream.Password, dialCts.Token).ConfigureAwait(false);
-                }
-                else
-                {
-                    connectOk = await EstablishSocks5TcpConnectAsync(
-                        hsStream, targetHost, targetPort, _upstream.Username, _upstream.Password, dialCts.Token).ConfigureAwait(false);
-                }
-
-                if (!connectOk)
-                {
-                    await SendSocks5ReplyAsync(clientStream, 0x05, dialCts.Token).ConfigureAwait(false);
-                    UntrackHandle(upstreamSocket);
-                    upstreamSocket.Dispose();
+                    _tracker?.MarkSessionFailed(sessionId, "中转桥正在关闭");
                     return;
                 }
+                try
+                {
+                    using var hsStream = new NetworkStream(upstreamSocket, ownsSocket: false);
+                    bool connectOk;
+                    if (_upstream.IsHttp)
+                    {
+                        (connectOk, leftover) = await EstablishHttpConnectAsync(
+                            hsStream, targetHost, targetPort, _upstream.Username, _upstream.Password, dialCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        connectOk = await EstablishSocks5TcpConnectAsync(
+                            hsStream, targetHost, targetPort, _upstream.Username, _upstream.Password, dialCts.Token).ConfigureAwait(false);
+                    }
 
-                await SendSocks5ReplyAsync(clientStream, 0x00, dialCts.Token).ConfigureAwait(false);
+                    if (!connectOk)
+                    {
+                        _tracker?.MarkSessionFailed(sessionId, "上游代理握手拒绝");
+                        if (isHttpInbound)
+                            await SendHttpErrorAsync(clientStream, "502 Bad Gateway", dialCts.Token).ConfigureAwait(false);
+                        else
+                            await SendSocks5ReplyAsync(clientStream, 0x05, dialCts.Token).ConfigureAwait(false);
+                        UntrackHandle(upstreamSocket);
+                        upstreamSocket.Dispose();
+                        return;
+                    }
+
+                    _tracker?.MarkSessionConnected(sessionId, (int)connectSw.ElapsedMilliseconds);
+                    if (isHttpInbound)
+                    {
+                        if (sendHttp200OnConnect)
+                            await clientStream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n"), dialCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await SendSocks5ReplyAsync(clientStream, 0x00, dialCts.Token).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    UntrackHandle(upstreamSocket);
+                    upstreamSocket.Dispose();
+                    throw;
+                }
             }
-            catch
-            {
-                UntrackHandle(upstreamSocket);
-                upstreamSocket.Dispose();
-                throw;
-            }
+        }
+        catch (Exception ex)
+        {
+            _tracker?.MarkSessionFailed(sessionId, ex.Message);
+            throw;
         }
 
         try
@@ -304,13 +502,28 @@ public sealed class LocalSocks5RelayBridge : IDisposable
             using (upstreamSocket)
             using (var upstreamStream = new NetworkStream(upstreamSocket, ownsSocket: false))
             {
+                if (initialClientPayload is { Length: > 0 })
+                {
+                    if (_tracker is not null && sessionId != 0)
+                    {
+                        var sni = TlsSniExtractor.TryExtractSni(initialClientPayload);
+                        if (!string.IsNullOrEmpty(sni))
+                            _tracker.UpdateSessionSni(sessionId, sni);
+                    }
+                    await upstreamStream.WriteAsync(initialClientPayload, lifetimeCt).ConfigureAwait(false);
+                    _tracker?.AddUploadedBytes(sessionId, initialClientPayload.Length);
+                }
+
                 if (leftover.Length > 0)
+                {
                     await clientStream.WriteAsync(leftover, lifetimeCt).ConfigureAwait(false);
+                    _tracker?.AddDownloadedBytes(sessionId, leftover.Length);
+                }
 
                 // 双向透明转发（正确处理 TCP 半关闭；客户端发完 FIN 后给服务端留 30s 响应窗口）
                 using var pumpCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCt);
-                var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, pumpCts.Token);
-                var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, pumpCts.Token);
+                var c2u = PumpWithHalfCloseAsync(clientStream, upstreamStream, upstreamSocket, sessionId, isClientToUpstream: true, pumpCts.Token);
+                var u2c = PumpWithHalfCloseAsync(upstreamStream, clientStream, client, sessionId, isClientToUpstream: false, pumpCts.Token);
                 var firstDone = await Task.WhenAny(c2u, u2c).ConfigureAwait(false);
                 var other = firstDone == c2u ? u2c : c2u;
 
@@ -333,6 +546,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         }
         finally
         {
+            _tracker?.CompleteSession(sessionId);
             UntrackHandle(upstreamSocket);
         }
     }
@@ -438,6 +652,8 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         {
             var answer = await _dnsResolver.ResolveAsync(query, resolverCt).ConfigureAwait(false);
             if (answer is not { Length: >= 12 } || assocCt.IsCancellationRequested) return;
+
+            _tracker?.RecordDnsResponse(answer);
 
             // 原样复用入站 SOCKS5 UDP 头（RSV+FRAG+ATYP+DST.ADDR+DST.PORT）+ DNS 应答体
             var responsePacket = new byte[headerLen + answer.Length];
@@ -703,9 +919,16 @@ public sealed class LocalSocks5RelayBridge : IDisposable
     private static ValueTask SendSocks5ReplyAsync(Stream stream, byte rep, CancellationToken ct)
         => stream.WriteAsync(new byte[] { 0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, ct);
 
-    private static async Task PumpWithHalfCloseAsync(Stream src, Stream dst, Socket dstSocket, CancellationToken ct)
+    private async Task PumpWithHalfCloseAsync(
+        Stream src,
+        Stream dst,
+        Socket dstSocket,
+        long sessionId,
+        bool isClientToUpstream,
+        CancellationToken ct)
     {
         var buf = ArrayPool<byte>.Shared.Rent(32768);
+        bool firstChunk = true;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -716,7 +939,27 @@ public sealed class LocalSocks5RelayBridge : IDisposable
                     try { dstSocket.Shutdown(SocketShutdown.Send); } catch { }
                     break;
                 }
+
+                if (firstChunk)
+                {
+                    firstChunk = false;
+                    if (isClientToUpstream && _tracker is not null && sessionId != 0)
+                    {
+                        var sni = TlsSniExtractor.TryExtractSni(buf.AsSpan(0, n));
+                        if (!string.IsNullOrEmpty(sni))
+                            _tracker.UpdateSessionSni(sessionId, sni);
+                    }
+                }
+
                 await dst.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
+
+                if (_tracker is not null && sessionId != 0)
+                {
+                    if (isClientToUpstream)
+                        _tracker.AddUploadedBytes(sessionId, n);
+                    else
+                        _tracker.AddDownloadedBytes(sessionId, n);
+                }
             }
         }
         catch (OperationCanceledException) { }

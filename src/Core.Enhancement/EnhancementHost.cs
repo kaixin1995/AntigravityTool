@@ -110,6 +110,7 @@ public sealed class EnhancementHost : IAsyncDisposable
     private bool _portReachable;
     private bool _everReached;
     private string _lastMissingPortReason = "";
+    private string _lastUnavailableLogReason = "";
     private IReadOnlyList<PageTargetInfo> _pageTargets = Array.Empty<PageTargetInfo>();
     private string _lastStatusMessage = "";
     private EnhancementStatus _status;
@@ -368,10 +369,15 @@ public sealed class EnhancementHost : IAsyncDisposable
         try
         {
             if (Volatile.Read(ref _stopped) != 0) return;
-            int port = ReadDebugPort();
+            if (!TryReadDebugPort(out int port, out string portError))
+            {
+                HandleDebugPortUnavailable(portError);
+                return;
+            }
             var targets = await ListTargetsAsync(port, ct).ConfigureAwait(false);
             _portReachable = true;
             _everReached = true;
+            _lastUnavailableLogReason = "";
 
             var hubs = new List<TargetInfo>();
             foreach (var target in targets)
@@ -440,20 +446,30 @@ public sealed class EnhancementHost : IAsyncDisposable
         }
         catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _portReachable = false;
-            Report("等待 Antigravity 本地调试接口");
-            AppLog.Debug($"[enhancement] 调试接口暂不可用：{error.Message}");
-            // 只有原因发生变化时才通知一次，避免每 4 秒刷屏
-            if (!_everReached && !HasClients && !error.Message.Contains("超时", StringComparison.Ordinal) && error.Message != _lastMissingPortReason)
-            {
-                _lastMissingPortReason = error.Message;
-                DebugPortMissing?.Invoke(error.Message);
-            }
+            HandleDebugPortUnavailable(error.Message);
         }
         finally
         {
             _polling = false;
             PublishStatus();
+        }
+    }
+
+    private void HandleDebugPortUnavailable(string reason)
+    {
+        _portReachable = false;
+        Report("等待 Antigravity 本地调试接口");
+        // 只有不可用原因变化或从已连接退回不可用时记一次日志，避免每 4 秒刷爆运行日志
+        if (reason != _lastUnavailableLogReason)
+        {
+            _lastUnavailableLogReason = reason;
+            AppLog.Debug($"[enhancement] 调试接口暂不可用：{reason}");
+        }
+        // 只有原因发生变化时才通知一次，避免每 4 秒刷屏
+        if (!_everReached && !HasClients && !reason.Contains("超时", StringComparison.Ordinal) && reason != _lastMissingPortReason)
+        {
+            _lastMissingPortReason = reason;
+            DebugPortMissing?.Invoke(reason);
         }
     }
 
@@ -764,13 +780,22 @@ public sealed class EnhancementHost : IAsyncDisposable
             ClientVersion: Text(value, "clientVersion"));
     }
 
-    private int ReadDebugPort()
+    private bool TryReadDebugPort(out int port, out string error)
     {
-        if (!File.Exists(_options.PortFile)) throw new InvalidOperationException("调试端口文件不存在");
+        port = 0;
+        if (!File.Exists(_options.PortFile))
+        {
+            error = "调试端口文件不存在";
+            return false;
+        }
         string firstLine = File.ReadAllText(_options.PortFile).Split('\n')[0].Trim();
-        return int.TryParse(firstLine, out int port) && port is >= 1 and <= 65535
-            ? port
-            : throw new InvalidOperationException("调试端口不可用");
+        if (int.TryParse(firstLine, out port) && port is >= 1 and <= 65535)
+        {
+            error = "";
+            return true;
+        }
+        error = "调试端口不可用";
+        return false;
     }
 
     private Task<IReadOnlyList<TargetInfo>> ListTargetsAsync(int port, CancellationToken ct) =>
