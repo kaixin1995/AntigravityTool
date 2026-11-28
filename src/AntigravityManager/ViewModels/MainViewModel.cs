@@ -124,6 +124,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         Dashboard.NavigateRequested += Navigate;
         Dashboard.ProxyToggleRequested += () => _ = ProxyVm.ToggleAsync();
+        ProxyVm.TransitionStateRequested += state =>
+        {
+            ApplyProxyState(state);
+            Dashboard.UpdateProxyState(state);
+        };
         Dashboard.LaunchClientRequested += LaunchClientByTargetAsync;
         Dashboard.ActiveAccountDetected += UpdateActiveAccount;
         Accounts.ActiveAccountDetected += UpdateActiveAccount;

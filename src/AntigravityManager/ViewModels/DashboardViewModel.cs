@@ -151,7 +151,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void UpdateProxyState(ProxyState state)
+    public void UpdateProxyState(ProxyState state)
     {
         IsProxyRunning = state == ProxyState.Started;
         IsProxyReconnecting = state == ProxyState.Reconnecting;

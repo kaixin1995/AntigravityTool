@@ -120,6 +120,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     public ObservableCollection<AccountTrafficRowVm> AccountTrafficRows { get; } = [];
 
     public event Action<string>? Toast;
+    /// <summary>在异步准备阶段立即同步过渡态（启动中 / 停止中）给仪表盘与侧边栏，避免按钮出现假卡顿。</summary>
+    public event Action<ProxyState>? TransitionStateRequested;
 
     public ProxyViewModel()
     {
@@ -267,9 +269,13 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         SelfConnectivityText = "正在测试连通 Google OAuth…";
         try
         {
-            SaveFromUi();
+            ApplyUiToConfig();
             var options = AppServices.GetSelfProxyOptions();
-            var result = await Task.Run(() => GoogleApiClientFactory.TestGoogleConnectivityAsync(options));
+            var result = await Task.Run(() =>
+            {
+                AppServices.SaveConfig();
+                return GoogleApiClientFactory.TestGoogleConnectivityAsync(options);
+            });
             SelfConnectivityOk = result.Reachable;
             SelfConnectivityText = (result.Reachable ? "✓ " : "✗ ") + result.Message;
             RefreshSelfRoutePreview();
@@ -336,31 +342,40 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
     private void OnStateChanged(ProxyState s)
     {
-        Application.Current?.Dispatcher.BeginInvoke(() =>
+        Application.Current?.Dispatcher.BeginInvoke(() => ApplyProxyStateUi(s));
+    }
+
+    private void ApplyProxyStateUi(ProxyState s)
+    {
+        IsRunning = s == ProxyState.Started;
+        IsReconnecting = s == ProxyState.Reconnecting;
+        IsStopAction = s is ProxyState.Started or ProxyState.Reconnecting;
+        IsStarting = s is ProxyState.Starting or ProxyState.Stopping;
+        StartButtonText = s switch
         {
-            IsRunning = s == ProxyState.Started;
-            IsReconnecting = s == ProxyState.Reconnecting;
-            IsStopAction = s is ProxyState.Started or ProxyState.Reconnecting;
-            IsStarting = s is ProxyState.Starting or ProxyState.Stopping;
-            StartButtonText = s switch
-            {
-                ProxyState.Started => "停止代理",
-                ProxyState.Reconnecting => "停止代理",
-                ProxyState.Starting => "启动中…",
-                ProxyState.Stopping => "停止中…",
-                _ => "启动代理",
-            };
-            ProxyStatusText = s switch
-            {
-                ProxyState.Started => "运行中",
-                ProxyState.Reconnecting => "重连中…",
-                ProxyState.Starting => "启动中",
-                ProxyState.Stopping => "停止中",
-                _ => "已停止",
-            };
-            if (s == ProxyState.Stopped)
-                ProxyHealthText = "";
-        });
+            ProxyState.Started => "停止代理",
+            ProxyState.Reconnecting => "停止代理",
+            ProxyState.Starting => "启动中…",
+            ProxyState.Stopping => "停止中…",
+            _ => "启动代理",
+        };
+        ProxyStatusText = s switch
+        {
+            ProxyState.Started => "运行中",
+            ProxyState.Reconnecting => "重连中…",
+            ProxyState.Starting => "启动中",
+            ProxyState.Stopping => "停止中",
+            _ => "已停止",
+        };
+        if (s == ProxyState.Stopped)
+            ProxyHealthText = "";
+    }
+
+    private void SyncStateFromProxy()
+    {
+        var current = AppServices.Proxy?.State ?? ProxyState.Stopped;
+        ApplyProxyStateUi(current);
+        TransitionStateRequested?.Invoke(current);
     }
 
     private void OnHealthMessageChanged(string message)
@@ -499,7 +514,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         catch { /* ignore */ }
     }
 
-    private void ApplyDiscoveryResult(ClientDiscoveryResult discovery)
+    private void ApplyDiscoveryResult(ClientDiscoveryResult discovery, ComposedProxyRules? precomputed = null)
     {
         _lastDiscovery = discovery;
 
@@ -519,7 +534,10 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             ? string.Join("\n", discovery.Cli.DetectedPaths)
             : discovery.Cli.SourceHint;
 
-        RebuildComposedRulesPreview();
+        if (precomputed is not null)
+            ApplyComposedRulesPreview(precomputed);
+        else
+            RebuildComposedRulesPreview();
     }
 
     private static (string Text, string Kind) MapDetectionBadge(ClientDetectionStatus status) => status switch
@@ -602,10 +620,19 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private void RebuildComposedRulesPreview()
     {
         if (AppServices.Config is null) return;
-        var discovery = _lastDiscovery ?? ClientDiscoveryService.Discover(AppServices.Config);
+        if (_lastDiscovery is null)
+        {
+            // 避免在 UI 线程同步扫描进程/注册表，统一交由后台发现完成后回填
+            _ = RunDiscoveryAsync(forceRefresh: false);
+            return;
+        }
         var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, discovery, selfPath);
+        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, _lastDiscovery, selfPath);
+        ApplyComposedRulesPreview(composed);
+    }
 
+    private void ApplyComposedRulesPreview(ComposedProxyRules composed)
+    {
         var rows = composed.Handle
             .Select(r => new RuleRowVm(r.Pattern, r.Kind, r.Source, r.IsAutoGenerated))
             .Concat(composed.Bypass.Select(r => new RuleRowVm(r.Pattern, r.Kind, r.Source, r.IsAutoGenerated)))
@@ -728,7 +755,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         Toast?.Invoke("代理与客户端路径配置已保存");
     }
 
-    private void SaveFromUi()
+    private void ApplyUiToConfig()
     {
         var c = AppServices.Config.Proxy;
         c.Targets ??= new ProxyTargetsConfig();
@@ -753,12 +780,18 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         c.Filters.Icmp = FilterIcmp;
         c.Filters.IcmpDelayMs = int.TryParse(IcmpDelay, out var d) ? Math.Clamp(d, 0, 2000) : 10;
         if (SelectedRuleSet is not null) c.ActiveRuleSetId = SelectedRuleSet.Id;
+    }
+
+    private void SaveFromUi()
+    {
+        ApplyUiToConfig();
         AppServices.SaveConfig();
     }
 
     [RelayCommand]
     public async Task ToggleAsync()
     {
+        if (IsStarting) return;
         var state = AppServices.Proxy?.State ?? ProxyState.Stopped;
         if (state is ProxyState.Starting or ProxyState.Stopping)
             return;
@@ -773,41 +806,57 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
     public async Task StartAsync()
     {
-        SaveFromUi();
-        IsStarting = true;
+        if (IsStarting) return;
+
+        // 1. 仅在 UI 线程做微秒级内存字段回填并立即切换过渡态，绝不在 UI 线程执行磁盘写入/规则编译/扫描
+        ApplyUiToConfig();
+        ApplyProxyStateUi(ProxyState.Starting);
+        TransitionStateRequested?.Invoke(ProxyState.Starting);
+        await Task.Yield();
+
         try
         {
-            var c = AppServices.Config.Proxy;
-            var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
-            ApplyDiscoveryResult(discovery);
+            var cfg = AppServices.Config;
+            var c = cfg.Proxy;
+            var ruleSetName = SelectedRuleSet?.Name ?? "代理规则";
+            var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
+
+            var prep = await Task.Run(() =>
+            {
+                AppServices.SaveConfig();
+                var discovery = ClientDiscoveryService.Discover(cfg);
+                var composed = ProxyRuleComposer.Compose(c, discovery, selfPath);
+                var handle = composed.Handle.Select(r => r.Pattern).ToList();
+                var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
+                var errors = handle.Count > 0
+                    ? RuleValidator.ValidateRuleSet(ruleSetName, handle, bypass)
+                    : [];
+                return (discovery, composed, handle, bypass, errors);
+            });
+
+            ApplyDiscoveryResult(prep.discovery, prep.composed);
 
             // 若用户手动填了路径但文件不存在，提前给出友好提示
-            if (c.Targets.ProxyDesktop && discovery.Desktop.Status == ClientDetectionStatus.ManualMissing)
+            if (c.Targets.ProxyDesktop && prep.discovery.Desktop.Status == ClientDetectionStatus.ManualMissing)
             {
                 Toast?.Invoke($"Antigravity Desktop 手动路径不存在：{c.Targets.DesktopPath}");
                 return;
             }
-            if (c.Targets.ProxyCli && discovery.Cli.Status == ClientDetectionStatus.ManualMissing)
+            if (c.Targets.ProxyCli && prep.discovery.Cli.Status == ClientDetectionStatus.ManualMissing)
             {
                 Toast?.Invoke($"Google Antigravity CLI 手动路径不存在：{c.Targets.CliPath}");
                 return;
             }
 
-            var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-            var composed = ProxyRuleComposer.Compose(c, discovery, selfPath);
-            var handle = composed.Handle.Select(r => r.Pattern).ToList();
-            var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
-
-            if (handle.Count == 0)
+            if (prep.handle.Count == 0)
             {
                 Toast?.Invoke("请至少启用一个进程代理目标（Desktop / CLI）或添加自定义 Handle 规则；若仅需本程序自身代理，选择「上游代理」即可直接生效，无需启动进程代理");
                 return;
             }
 
-            var errors = RuleValidator.ValidateRuleSet(SelectedRuleSet?.Name ?? "代理规则", handle, bypass);
-            if (errors.Count > 0)
+            if (prep.errors.Count > 0)
             {
-                Toast?.Invoke(string.Join("\n", errors.Select(e => e.Error)));
+                Toast?.Invoke(string.Join("\n", prep.errors.Select(e => e.Error)));
                 return;
             }
 
@@ -824,7 +873,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                 DnsPort: c.Dns.DnsPort,
                 UseLocalDnsBridge: c.Dns.UseTcpRelay || upstream.IsHttp);
 
-            await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect));
+            await Task.Run(() => AppServices.Proxy.Start(upstream, filters, prep.handle, prep.bypass, autoReconnect: c.AutoReconnect));
             AppServices.TrafficStats.Start();
 
             var enabledNames = new List<string>();
@@ -842,20 +891,29 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             AppServices.TrafficStats.Stop();
             Toast?.Invoke($"启动失败：{ex.Message}");
         }
-        finally { IsStarting = false; }
+        finally
+        {
+            SyncStateFromProxy();
+        }
     }
 
     public async Task StopAsync()
     {
-        if (AppServices.Proxy is null) return;
-        IsStarting = true;
+        if (AppServices.Proxy is null || IsStarting) return;
+        ApplyProxyStateUi(ProxyState.Stopping);
+        TransitionStateRequested?.Invoke(ProxyState.Stopping);
+        await Task.Yield();
         try
         {
-            // 立刻归零速率显示并让 UI 保持完全流畅，把耗时的原生 aio_free 放到后台线程执行
+            // 立刻归零速率显示并让 UI 保持完全流畅，把耗时的磁盘 Flush 与原生 aio_free 全部放到后台线程执行
             AppServices.TrafficStats.Stop();
-            AppServices.TrafficHistory?.Flush(AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30);
+            int retentionDays = AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30;
+            await Task.Run(() =>
+            {
+                AppServices.TrafficHistory?.Flush(retentionDays);
+                AppServices.Proxy.Stop();
+            });
             RefreshAccountTraffic();
-            await Task.Run(() => AppServices.Proxy.Stop());
             Toast?.Invoke("进程代理已停止");
         }
         catch (Exception ex)
@@ -864,7 +922,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            IsStarting = AppServices.Proxy.State is ProxyState.Starting or ProxyState.Stopping;
+            SyncStateFromProxy();
         }
     }
 
@@ -891,14 +949,18 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task TestUpstreamAsync()
     {
-        SaveFromUi();
+        ApplyUiToConfig();
         var c = AppServices.Config.Proxy.Upstream;
         var upstream = new UpstreamSettings(c.Host, c.Port, c.Username, c.Password, c.Type);
         TestResult = upstream.IsHttp ? "正在测试 HTTP CONNECT 隧道…" : "正在测试 SOCKS5 握手与 UDP 能力…";
         TestSucceeded = false;
         try
         {
-            var probe = await Task.Run(() => Socks5UpstreamProber.Default.ProbeAsync(upstream, CancellationToken.None));
+            var probe = await Task.Run(() =>
+            {
+                AppServices.SaveConfig();
+                return Socks5UpstreamProber.Default.ProbeAsync(upstream, CancellationToken.None);
+            });
             TestSucceeded = probe.Healthy;
             if (!probe.Healthy)
             {

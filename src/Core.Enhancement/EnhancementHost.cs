@@ -110,6 +110,7 @@ public sealed class EnhancementHost : IAsyncDisposable
     private bool _portReachable;
     private bool _everReached;
     private string _lastMissingPortReason = "";
+    private string _lastLoggedPortError = "";
     private IReadOnlyList<PageTargetInfo> _pageTargets = Array.Empty<PageTargetInfo>();
     private string _lastStatusMessage = "";
     private EnhancementStatus _status;
@@ -370,6 +371,11 @@ public sealed class EnhancementHost : IAsyncDisposable
             if (Volatile.Read(ref _stopped) != 0) return;
             int port = ReadDebugPort();
             var targets = await ListTargetsAsync(port, ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(_lastLoggedPortError))
+            {
+                _lastLoggedPortError = "";
+                AppLog.Debug($"[enhancement] 本地调试接口已恢复连接（127.0.0.1:{port}）");
+            }
             _portReachable = true;
             _everReached = true;
 
@@ -442,7 +448,12 @@ public sealed class EnhancementHost : IAsyncDisposable
         {
             _portReachable = false;
             Report("等待 Antigravity 本地调试接口");
-            AppLog.Debug($"[enhancement] 调试接口暂不可用：{error.Message}");
+            // 仅在错误原因首次出现或发生变化时记录一次调试日志，避免每 4 秒刷屏
+            if (!string.Equals(_lastLoggedPortError, error.Message, StringComparison.Ordinal))
+            {
+                _lastLoggedPortError = error.Message;
+                AppLog.Debug($"[enhancement] 调试接口暂不可用：{error.Message}（后续同原因将静默等待，不重复刷屏）");
+            }
             // 只有原因发生变化时才通知一次，避免每 4 秒刷屏
             if (!_everReached && !HasClients && !error.Message.Contains("超时", StringComparison.Ordinal) && error.Message != _lastMissingPortReason)
             {

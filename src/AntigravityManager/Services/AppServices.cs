@@ -56,6 +56,7 @@ public static class AppServices
     private static readonly object EnhancementSettingsSnapshotGate = new();
     private static EnhancementSettings? _lastEnhancementSettings;
     private static int _suppressHostSyncFromChangedEvent;
+    private static int _lastAppliedRetentionDays = -1;
 
     /// <summary>仅供测试：把注入宿主指向固定的调试端口文件路径，免得测试碰到本机真实运行的 Antigravity。</summary>
     internal static string? EnhancementPortFileOverride { get; set; }
@@ -94,7 +95,8 @@ public static class AppServices
             TrafficHistory.RecordDelta(CurrentActiveAccountEmail(), up, down, Config?.General?.EffectiveDataRetentionDays ?? 30);
 
         InitializeEnhancement();
-        ApplyDataRetentionPolicy(logSummary: false);
+        _lastAppliedRetentionDays = retentionDays;
+        _ = Task.Run(() => ApplyDataRetentionPolicy(logSummary: false));
 
         // 切号会关闭并重新拉起客户端：拉起时沿用快速启动的参数规则，增强开启的话调试端口不会丢
         Core.Accounts.Switching.ProcessKiller.LaunchArgumentsProvider = ClientLauncherService.DebugPortArgumentsFor;
@@ -297,7 +299,7 @@ public static class AppServices
     /// <summary>统一按配置保留天数（默认 30 天）清理过期的运行日志、代理流量明细与额度/时间线历史。</summary>
     public static (int LogsDeleted, int TrafficDeleted, int QuotaDeleted) ApplyDataRetentionPolicy(bool logSummary = false)
     {
-        int days = Config?.General?.EffectiveDataRetentionDays ?? 30;
+        int days = Config.General?.EffectiveDataRetentionDays ?? 30;
         int logs = 0, traffic = 0, quota = 0;
         try { logs = AppLog.ApplyRetention(AppPaths.LogsDirectory, days); } catch { }
         try { traffic = TrafficHistory?.Prune(days) ?? 0; } catch { }
@@ -311,7 +313,9 @@ public static class AppServices
     public static void OnConfigSaved()
     {
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
-        ApplyDataRetentionPolicy(logSummary: false);
+        int days = Config.General?.EffectiveDataRetentionDays ?? 30;
+        if (Interlocked.Exchange(ref _lastAppliedRetentionDays, days) != days)
+            _ = Task.Run(() => ApplyDataRetentionPolicy(logSummary: false));
         QuotaRefresher = BuildRefresher();
         SwitchService = new SwitchService(AccountStore, Config, QuotaRefresher, AppPaths.DataDirectory);
         try { ConfigSaved?.Invoke(); } catch { /* ignore */ }

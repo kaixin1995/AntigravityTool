@@ -470,6 +470,36 @@ public class EnhancementHostTests
     }
 
     [Fact]
+    public async Task Repeated_missing_port_polls_only_log_debug_reason_once()
+    {
+        using var harness = Create(Target(HubUrl));
+        harness.DeletePortFile();
+
+        var logged = new List<string>();
+        void OnLog(Core.Common.Logging.AppLogEntry e)
+        {
+            if (e.Message.Contains("[enhancement] 调试接口暂不可用", StringComparison.Ordinal))
+            {
+                lock (logged) logged.Add(e.Message);
+            }
+        }
+
+        Core.Common.Logging.AppLog.EntryAdded += OnLog;
+        try
+        {
+            await harness.Host.CheckNowAsync();
+            await harness.Host.CheckNowAsync();
+            await harness.Host.CheckNowAsync();
+        }
+        finally
+        {
+            Core.Common.Logging.AppLog.EntryAdded -= OnLog;
+        }
+
+        Assert.Single(logged);
+    }
+
+    [Fact]
     public async Task Stopping_removes_injected_scripts_and_disposes_page_instances()
     {
         using var harness = Create(Target(HubUrl), Target("plugin://swarm--swarm_board-1/en/index.html", "", "iframe"));
