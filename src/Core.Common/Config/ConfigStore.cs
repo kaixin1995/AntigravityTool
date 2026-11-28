@@ -45,9 +45,29 @@ public class ConfigStore
         }
     }
 
+    public string Serialize(AppConfig config)
+        => System.Text.Json.JsonSerializer.Serialize(config, JsonOpts.Default);
+
     public void Save(AppConfig config)
     {
         lock (_gate) SaveInternal(config);
+    }
+
+    /// <summary>直接把已序列化的 JSON 快照原子落盘（供后台序列化队列使用，避免调用线程阻塞在磁盘与杀毒软件扫描上）。</summary>
+    public void SaveJson(string json)
+    {
+        lock (_gate)
+        {
+            try
+            {
+                AtomicFile.WriteText(_path, json);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error($"配置写入失败：{ex.Message}", ex);
+                throw;
+            }
+        }
     }
 
     private void SaveInternal(AppConfig config)

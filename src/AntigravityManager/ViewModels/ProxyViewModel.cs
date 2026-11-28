@@ -153,7 +153,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.AutoReconnect = value;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         if (IsStopAction) Toast?.Invoke("断线自动重连开关已保存，下次启动代理生效");
     }
 
@@ -161,7 +161,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.Dns.UseTcpRelay = value;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         if (IsStopAction) Toast?.Invoke("DNS 中转模式已保存，重启进程代理后生效");
     }
 
@@ -176,7 +176,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (AppServices.Config is not null)
         {
             AppServices.Config.Proxy.Upstream.Type = normalized;
-            AppServices.SaveConfig();
+            AppServices.SaveConfigInBackground();
         }
         RefreshSelfRoutePreview();
 
@@ -190,7 +190,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.Targets.ProxyDesktop = value;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         RebuildComposedRulesPreview();
         if (IsRunning) Toast?.Invoke("Desktop 代理开关已更新，重启代理后生效");
     }
@@ -199,7 +199,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         if (_loading || AppServices.Config is null) return;
         AppServices.Config.Proxy.Targets.ProxyCli = value;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         RebuildComposedRulesPreview();
         if (IsRunning) Toast?.Invoke("CLI 代理开关已更新，重启代理后生效");
     }
@@ -273,7 +273,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             var options = AppServices.GetSelfProxyOptions();
             var result = await Task.Run(() =>
             {
-                AppServices.SaveConfig();
+                AppServices.SaveConfigInBackground();
                 return GoogleApiClientFactory.TestGoogleConnectivityAsync(options);
             });
             SelfConnectivityOk = result.Reachable;
@@ -335,7 +335,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (AppServices.Config.Proxy.ActiveRuleSetId != value.Id)
         {
             AppServices.Config.Proxy.ActiveRuleSetId = value.Id;
-            AppServices.SaveConfig();
+            AppServices.SaveConfigInBackground();
         }
         RebuildComposedRulesPreview();
     }
@@ -574,7 +574,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                 AppServices.Config.Paths.ClassicExecutable = dlg.FileName;
         }
         ClientDiscoveryService.InvalidateCache();
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         Toast?.Invoke("已手动指定 Antigravity Desktop 路径");
     }
 
@@ -584,7 +584,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         DesktopPathInput = "";
         AppServices.Config.Proxy.Targets.DesktopPath = null;
         ClientDiscoveryService.InvalidateCache();
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         _ = RunDiscoveryAsync(forceRefresh: true);
         Toast?.Invoke("已恢复 Antigravity Desktop 自动扫描");
     }
@@ -602,7 +602,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (File.Exists(dlg.FileName))
             AppServices.Config.Paths.CliExecutable = dlg.FileName;
         ClientDiscoveryService.InvalidateCache();
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         Toast?.Invoke("已手动指定 Google Antigravity CLI 路径");
     }
 
@@ -612,7 +612,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         CliPathInput = "";
         AppServices.Config.Proxy.Targets.CliPath = null;
         ClientDiscoveryService.InvalidateCache();
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         _ = RunDiscoveryAsync(forceRefresh: true);
         Toast?.Invoke("已恢复 Google Antigravity CLI 自动扫描");
     }
@@ -666,7 +666,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         };
         AppServices.Config.Proxy.RuleSets.Add(created);
         AppServices.Config.Proxy.ActiveRuleSetId = created.Id;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
 
         _loading = true;
         try
@@ -696,7 +696,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             ?? AppServices.Config.Proxy.RuleSets.FirstOrDefault();
         if (fallback is not null)
             AppServices.Config.Proxy.ActiveRuleSetId = fallback.Id;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
 
         _loading = true;
         try
@@ -727,7 +727,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (!targetList.Contains(pattern))
         {
             targetList.Add(pattern);
-            AppServices.SaveConfig();
+            AppServices.SaveConfigInBackground();
             RebuildComposedRulesPreview();
             NewRulePattern = "";
             Toast?.Invoke($"已添加 {NewRuleKind} 自定义规则");
@@ -741,7 +741,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (active is null || row is null || row.IsAutoGenerated) return;
         if (row.Kind == "Bypass") active.Bypass.Remove(row.Pattern);
         else active.Handle.Remove(row.Pattern);
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         RebuildComposedRulesPreview();
         Toast?.Invoke("已移除自定义规则");
     }
@@ -785,7 +785,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private void SaveFromUi()
     {
         ApplyUiToConfig();
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
     }
 
     [RelayCommand]
@@ -823,7 +823,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
             var prep = await Task.Run(() =>
             {
-                AppServices.SaveConfig();
+                AppServices.SaveConfigInBackground();
                 var discovery = ClientDiscoveryService.Discover(cfg);
                 var composed = ProxyRuleComposer.Compose(c, discovery, selfPath);
                 var handle = composed.Handle.Select(r => r.Pattern).ToList();
@@ -958,7 +958,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         {
             var probe = await Task.Run(() =>
             {
-                AppServices.SaveConfig();
+                AppServices.SaveConfigInBackground();
                 return Socks5UpstreamProber.Default.ProbeAsync(upstream, CancellationToken.None);
             });
             TestSucceeded = probe.Healthy;

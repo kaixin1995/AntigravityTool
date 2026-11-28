@@ -54,6 +54,8 @@ public static class AppServices
 
     private static readonly SemaphoreSlim EnhancementRestartGate = new(1, 1);
     private static readonly object EnhancementSettingsSnapshotGate = new();
+    private static readonly object BackgroundSaveGate = new();
+    private static Task _backgroundSaveChain = Task.CompletedTask;
     private static EnhancementSettings? _lastEnhancementSettings;
     private static int _suppressHostSyncFromChangedEvent;
     private static int _lastAppliedRetentionDays = -1;
@@ -327,6 +329,33 @@ public static class AppServices
         OnConfigSaved();
     }
 
+    /// <summary>
+    /// 非阻塞保存配置：在调用线程以微秒级完成 JSON 快照序列化并立即触发内存热更新，
+    /// 随后把真正的磁盘原子写入（含 Windows Defender 扫描开销）排入串行后台队列，彻底杜绝点击开关/主题/规则时 UI 掉帧。
+    /// </summary>
+    public static void SaveConfigInBackground()
+    {
+        if (ConfigStore is null || Config is null) return;
+        string json = ConfigStore.Serialize(Config);
+        OnConfigSaved();
+        lock (BackgroundSaveGate)
+        {
+            _backgroundSaveChain = _backgroundSaveChain.ContinueWith(_ =>
+            {
+                try { ConfigStore.SaveJson(json); }
+                catch (Exception ex) { AppLog.Warn($"后台保存配置失败：{ex.Message}"); }
+            }, TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>等待排队中的后台配置写入全部落盘（供优雅退出前收尾使用）。</summary>
+    public static void FlushPendingConfigSaves(int timeoutMs = 1500)
+    {
+        Task pending;
+        lock (BackgroundSaveGate) pending = _backgroundSaveChain;
+        try { pending.Wait(timeoutMs); } catch { /* ignore */ }
+    }
+
     /// <summary>获取当前本程序自身（OAuth 登录与配额刷新）的出站代理选项。</summary>
     public static OutboundProxyOptions GetSelfProxyOptions() =>
         OutboundProxyOptions.FromConfig(Config?.Proxy);
@@ -335,7 +364,7 @@ public static class AppServices
     public static void SetSelfProxyMode(string mode)
     {
         Config.Proxy.SetSelfProxyMode(mode);
-        SaveConfig();
+        SaveConfigInBackground();
     }
 
     /// <summary>构建遵循 SelfProxyMode 配置的 OAuth 客户端。</summary>
@@ -360,6 +389,7 @@ public static class AppServices
 
         try { TrafficStats?.Dispose(); } catch { }
         try { TrafficHistory?.Flush(Config?.General?.EffectiveDataRetentionDays ?? 30); } catch { }
+        FlushPendingConfigSaves(1500);
 
         if (Proxy is not null && Proxy.State != ProxyState.Stopped)
         {

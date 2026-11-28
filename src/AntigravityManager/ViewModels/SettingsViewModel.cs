@@ -80,16 +80,19 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void PruneExpiredData()
+    public async Task PruneExpiredDataAsync()
     {
         int days = int.TryParse(DataRetentionDays, out var parsed) ? Math.Clamp(parsed, 1, 365) : 30;
         DataRetentionDays = days.ToString();
-        if (AppServices.Config is not null)
+        var (logs, traffic, quota) = await Task.Run(() =>
         {
-            AppServices.Config.General.DataRetentionDays = days;
-            AppServices.ConfigStore?.Save(AppServices.Config);
-        }
-        var (logs, traffic, quota) = AppServices.ApplyDataRetentionPolicy(logSummary: true);
+            if (AppServices.Config is not null)
+            {
+                AppServices.Config.General.DataRetentionDays = days;
+                AppServices.ConfigStore?.Save(AppServices.Config);
+            }
+            return AppServices.ApplyDataRetentionPolicy(logSummary: true);
+        });
         Toast?.Invoke($"已按 {days} 天周期完成清理：日志 {logs} 个 · 流量记录 {traffic} 条 · 额度/时间线 {quota} 条");
     }
 
@@ -187,10 +190,10 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void ExportAccounts()
+    public async Task ExportAccountsAsync()
     {
         if (AppServices.AccountStore is null) return;
-        var all = AppServices.AccountStore.ListAll();
+        var all = await Task.Run(() => AppServices.AccountStore.ListAll());
         if (all.Count == 0)
         {
             Toast?.Invoke("当前暂无可导出的账号");
@@ -210,9 +213,13 @@ public partial class SettingsViewModel : ObservableObject
         if (dlg.ShowDialog() != true) return;
         try
         {
-            var json = AppServices.AccountStore.ExportBackupJson();
-            System.IO.File.WriteAllText(dlg.FileName, json, System.Text.Encoding.UTF8);
-            Toast?.Invoke($"已导出 {all.Count} 个账号到 {System.IO.Path.GetFileName(dlg.FileName)}");
+            string targetFile = dlg.FileName;
+            await Task.Run(() =>
+            {
+                var json = AppServices.AccountStore.ExportBackupJson();
+                System.IO.File.WriteAllText(targetFile, json, System.Text.Encoding.UTF8);
+            });
+            Toast?.Invoke($"已导出 {all.Count} 个账号到 {System.IO.Path.GetFileName(targetFile)}");
         }
         catch (Exception ex)
         {
@@ -236,7 +243,7 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void Save()
+    public async Task SaveAsync()
     {
         // 1. 先做全量校验，失败时绝不污染内存配置和系统计划任务
         var ua = string.IsNullOrWhiteSpace(UserAgentOverride) ? null : UserAgentOverride.Trim();
@@ -254,23 +261,30 @@ public partial class SettingsViewModel : ObservableObject
         RefreshSlideDelayMs = slideDelayMs.ToString();
         DataRetentionDays = retentionDays.ToString();
 
-        // 2. 应用开机自启计划任务（仅在状态变化时调用 schtasks）
+        // 2. 应用开机自启计划任务（schtasks.exe 可能耗时数秒，必须放在后台线程，绝不阻塞 UI）
         var c = AppServices.Config;
+        bool desiredAutoStart = AutoStart;
+        bool autoStartChanged = c.General.AutoStart != desiredAutoStart;
         string? autoStartWarning = null;
-        if (c.General.AutoStart != AutoStart)
+        if (autoStartChanged)
         {
-            if (!Services.AutoStartService.SetEnabled(AutoStart, out var err))
+            var (ok, err) = await Task.Run(() =>
+            {
+                bool success = Services.AutoStartService.SetEnabled(desiredAutoStart, out var errMsg);
+                return (success, errMsg);
+            });
+            if (!ok)
             {
                 autoStartWarning = err;
                 AutoStart = c.General.AutoStart; // 回滚 UI 勾选
             }
             else
             {
-                c.General.AutoStart = AutoStart;
+                c.General.AutoStart = desiredAutoStart;
             }
         }
 
-        // 3. 写入配置并保存（触发 ConfigSaved 事件热重建定时器与代理客户端）
+        // 3. 写入配置并在后台原子落盘（触发 ConfigSaved 事件热重建定时器与代理客户端）
         c.AutoRefresh.Enabled = AutoRefreshEnabled;
         c.AutoRefresh.IntervalMinutes = interval;
         c.AutoRefresh.Concurrency = concurrency;
@@ -287,7 +301,7 @@ public partial class SettingsViewModel : ObservableObject
         c.UserAgent.Override = ua;
         c.UserAgent.Saved = ua;
 
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         Toast?.Invoke(autoStartWarning is null
             ? "设置已保存并立即生效"
             : $"设置已保存（开机自启未生效：{autoStartWarning}）");

@@ -308,6 +308,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             "settings" => "settings",
             _ => "dashboard",
         };
+        if (string.Equals(CurrentPageKey, key, StringComparison.Ordinal) && CurrentView is not null)
+            return;
+
         CurrentPageKey = key;
         CurrentView = key switch
         {
@@ -338,7 +341,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var normalized = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase) ? "Light" : "Dark";
         App.ApplyThemeResource(normalized);
         AppServices.Config.Theme = normalized.ToLowerInvariant();
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
 
         OnPropertyChanged(nameof(IsDarkTheme));
         OnPropertyChanged(nameof(ThemeToggleLabel));

@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Common.Logging;
@@ -34,6 +36,11 @@ public partial class LogsViewModel : ObservableObject, IDisposable
 {
     private const int MaxVisibleEntries = 1000;
     private readonly List<AppLogEntry> _allEntries = new();
+    private readonly ConcurrentQueue<AppLogEntry> _pendingEntries = new();
+    private readonly DispatcherTimer _flushTimer;
+    private int _flushScheduled;
+    private bool _isActive;
+    private bool _viewDirty;
     private bool _disposed;
 
     [ObservableProperty] private string _levelFilter = "all"; // all | info | warn | error
@@ -52,10 +59,31 @@ public partial class LogsViewModel : ObservableObject, IDisposable
         foreach (var e in AppLog.Snapshot.TakeLast(MaxVisibleEntries))
             _allEntries.Add(e);
         SelectedAccountFilter = AccountFilters[0];
-        RefreshMetadata();
+        _flushTimer = new DispatcherTimer(
+            TimeSpan.FromMilliseconds(80),
+            DispatcherPriority.Background,
+            (_, _) => FlushPendingEntries(),
+            Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+        _ = RefreshMetadataAsync();
         RebuildFiltered();
         AppLog.EntryAdded += OnLogEntryAdded;
         AppServices.ConfigSaved += OnConfigSaved;
+    }
+
+    /// <summary>切换页面或最小化到托盘时暂停日志列表的逐条 UI 变更，切回日志页时一次性批量刷新。</summary>
+    public void SetActive(bool active)
+    {
+        if (_disposed || _isActive == active) return;
+        _isActive = active;
+        if (active)
+        {
+            FlushPendingEntries();
+            if (_viewDirty)
+            {
+                _viewDirty = false;
+                RebuildFiltered();
+            }
+        }
     }
 
     partial void OnLevelFilterChanged(string value) => RebuildFiltered();
@@ -65,34 +93,54 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     private void OnConfigSaved()
     {
         if (_disposed) return;
-        Application.Current?.Dispatcher.BeginInvoke(RefreshMetadata);
+        _ = RefreshMetadataAsync();
     }
 
-    public void RefreshMetadata()
+    public void RefreshMetadata() => _ = RefreshMetadataAsync();
+
+    public async Task RefreshMetadataAsync()
     {
+        if (_disposed) return;
         int days = AppServices.Config?.General?.EffectiveDataRetentionDays ?? AppLog.RetentionDays;
-        RetentionBadgeText = $"日志保留 {days} 天";
-        var emails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<string> storeEmails;
         try
         {
-            foreach (var acc in AppServices.AccountStore?.ListAll() ?? [])
-                if (!string.IsNullOrWhiteSpace(acc.Email)) emails.Add(acc.Email.Trim());
+            storeEmails = await Task.Run(() =>
+                (AppServices.AccountStore?.ListAll() ?? [])
+                    .Select(a => a.Email?.Trim() ?? "")
+                    .Where(e => !string.IsNullOrWhiteSpace(e))
+                    .ToList());
         }
-        catch { /* ignore */ }
-        foreach (var entry in _allEntries)
-            if (!string.IsNullOrWhiteSpace(entry.Account)) emails.Add(entry.Account!);
-
-        var desired = new List<OptionVm> { new("", "全部账号") };
-        foreach (var email in emails.OrderBy(e => e, StringComparer.OrdinalIgnoreCase))
-            desired.Add(new OptionVm(email.ToLowerInvariant(), email));
-
-        if (!desired.Select(d => d.Value).SequenceEqual(AccountFilters.Select(a => a.Value)))
+        catch
         {
-            string currentKey = SelectedAccountFilter?.Value ?? "";
-            AccountFilters.Clear();
-            foreach (var opt in desired) AccountFilters.Add(opt);
-            SelectedAccountFilter = AccountFilters.FirstOrDefault(a => a.Value == currentKey) ?? AccountFilters[0];
+            storeEmails = [];
         }
+        if (_disposed) return;
+
+        void Apply()
+        {
+            if (_disposed) return;
+            RetentionBadgeText = $"日志保留 {days} 天";
+            var emails = new HashSet<string>(storeEmails, StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in _allEntries)
+                if (!string.IsNullOrWhiteSpace(entry.Account)) emails.Add(entry.Account!);
+
+            var desired = new List<OptionVm> { new("", "全部账号") };
+            foreach (var email in emails.OrderBy(e => e, StringComparer.OrdinalIgnoreCase))
+                desired.Add(new OptionVm(email.ToLowerInvariant(), email));
+
+            if (!desired.Select(d => d.Value).SequenceEqual(AccountFilters.Select(a => a.Value)))
+            {
+                string currentKey = SelectedAccountFilter?.Value ?? "";
+                AccountFilters.Clear();
+                foreach (var opt in desired) AccountFilters.Add(opt);
+                SelectedAccountFilter = AccountFilters.FirstOrDefault(a => a.Value == currentKey) ?? AccountFilters[0];
+            }
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+        else _ = dispatcher.BeginInvoke(Apply);
     }
 
     [RelayCommand]
@@ -101,7 +149,9 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ClearView()
     {
+        while (_pendingEntries.TryDequeue(out _)) { }
         _allEntries.Clear();
+        _viewDirty = false;
         RebuildFiltered();
         Toast?.Invoke("已清空当前日志视图（本地日志文件保留）");
     }
@@ -139,26 +189,64 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     private void OnLogEntryAdded(AppLogEntry entry)
     {
         if (_disposed) return;
-        Application.Current?.Dispatcher.BeginInvoke(() =>
+        _pendingEntries.Enqueue(entry);
+        // 合并高频突发日志：80ms 窗口内最多向 UI 线程派发一次批量刷新，避免逐条 Insert(0) 卡顿
+        if (Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
         {
-            if (_disposed) return;
-            _allEntries.Add(entry);
-            if (_allEntries.Count > MaxVisibleEntries)
-                _allEntries.RemoveAt(0);
-            TotalCount = _allEntries.Count;
-
-            if (!string.IsNullOrWhiteSpace(entry.Account)
-            && !AccountFilters.Any(a => string.Equals(a.Value, entry.Account, StringComparison.OrdinalIgnoreCase)))
-        {
-            AccountFilters.Add(new OptionVm(entry.Account.ToLowerInvariant(), entry.Account));
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed) return;
+                if (!_flushTimer.IsEnabled) _flushTimer.Start();
+            });
         }
-        if (MatchesFilter(entry))
+    }
+
+    private void FlushPendingEntries()
+    {
+        _flushTimer.Stop();
+        Interlocked.Exchange(ref _flushScheduled, 0);
+        if (_disposed) return;
+
+        var batch = new List<AppLogEntry>();
+        while (_pendingEntries.TryDequeue(out var entry))
+            batch.Add(entry);
+        if (batch.Count == 0) return;
+
+        foreach (var entry in batch)
+        {
+            _allEntries.Add(entry);
+            if (!string.IsNullOrWhiteSpace(entry.Account)
+                && !AccountFilters.Any(a => string.Equals(a.Value, entry.Account, StringComparison.OrdinalIgnoreCase)))
+            {
+                AccountFilters.Add(new OptionVm(entry.Account.ToLowerInvariant(), entry.Account));
+            }
+        }
+        if (_allEntries.Count > MaxVisibleEntries)
+            _allEntries.RemoveRange(0, _allEntries.Count - MaxVisibleEntries);
+        TotalCount = _allEntries.Count;
+
+        // 日志页未处于可见激活状态时，仅保留内存缓冲，不做任何 ListBox 变更
+        if (!_isActive)
+        {
+            _viewDirty = true;
+            return;
+        }
+
+        if (batch.Count > 8)
+        {
+            RebuildFiltered();
+            return;
+        }
+
+        foreach (var entry in batch)
+        {
+            if (MatchesFilter(entry))
             {
                 FilteredEntries.Insert(0, LogRowVm.From(entry));
                 if (FilteredEntries.Count > MaxVisibleEntries)
                     FilteredEntries.RemoveAt(FilteredEntries.Count - 1);
             }
-        });
+        }
     }
 
     private bool MatchesFilter(AppLogEntry e)
@@ -199,6 +287,7 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _flushTimer.Stop();
         AppLog.EntryAdded -= OnLogEntryAdded;
         AppServices.ConfigSaved -= OnConfigSaved;
     }

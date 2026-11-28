@@ -364,7 +364,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         if (minutes <= 0)
         {
             AppServices.Config.AutoRefresh.Enabled = false;
-            AppServices.SaveConfig();
+            AppServices.SaveConfigInBackground();
             SyncAutoRefreshPresetFromConfig();
             Toast?.Invoke("已关闭后台自动刷新额度");
             return;
@@ -373,7 +373,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         minutes = Math.Clamp(minutes, 1, 1440);
         AppServices.Config.AutoRefresh.Enabled = true;
         AppServices.Config.AutoRefresh.IntervalMinutes = minutes;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         SyncAutoRefreshPresetFromConfig();
         Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
     }

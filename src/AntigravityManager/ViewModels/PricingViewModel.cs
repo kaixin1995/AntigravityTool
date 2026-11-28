@@ -105,11 +105,11 @@ public sealed class ErrorEventVm(ErrorEventRow row)
 /// </summary>
 public partial class PricingViewModel : ObservableObject
 {
-    public ObservableCollection<PricingRateVm> Rates { get; } = [];
-    public ObservableCollection<SessionUsageVm> Sessions { get; } = [];
-    public ObservableCollection<ModelBreakdownVm> ModelBreakdowns { get; } = [];
-    public ObservableCollection<RequestEventVm> RecentRequests { get; } = [];
-    public ObservableCollection<ErrorEventVm> RecentErrors { get; } = [];
+    [ObservableProperty] private ObservableCollection<PricingRateVm> _rates = [];
+    [ObservableProperty] private ObservableCollection<SessionUsageVm> _sessions = [];
+    [ObservableProperty] private ObservableCollection<ModelBreakdownVm> _modelBreakdowns = [];
+    [ObservableProperty] private ObservableCollection<RequestEventVm> _recentRequests = [];
+    [ObservableProperty] private ObservableCollection<ErrorEventVm> _recentErrors = [];
     public ObservableCollection<OptionVm> SummaryAccounts { get; } = [new("", "全部账号")];
 
     public IReadOnlyList<OptionVm> PricingModes { get; } =
@@ -266,8 +266,7 @@ public partial class PricingViewModel : ObservableObject
             if (node is not JsonObject rate) continue;
             rows.Add(BuildRate(rate, mode, today));
         }
-        Rates.Clear();
-        foreach (var row in rows) Rates.Add(row);
+        Rates = new ObservableCollection<PricingRateVm>(rows);
         StatusText = BuildStatus(pricing, mode != "standard");
     }
 
@@ -369,6 +368,28 @@ public partial class PricingViewModel : ObservableObject
             DashboardAnalyticsResult analytics = await AppServices.EnhancementRpc.GetDashboardAnalyticsAsync(range, account, force);
             var summary = analytics.Summary;
 
+            // 在后台线程组装视图模型集合并读取已保存账号邮箱，避免 UI 线程逐条 Add 触发数百次布局重排
+            var built = await Task.Run(() =>
+            {
+                var models = analytics.Models.Select(m => new ModelBreakdownVm(m)).ToList();
+                var requests = analytics.Requests.Select(r => new RequestEventVm(r)).ToList();
+                var errors = analytics.Errors.Select(e => new ErrorEventVm(e)).ToList();
+
+                var emailSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var email in summary.AccountEmails)
+                    if (!string.IsNullOrWhiteSpace(email)) emailSet.Add(email.Trim());
+                try
+                {
+                    foreach (var acc in AppServices.AccountStore?.ListAll() ?? [])
+                        if (!string.IsNullOrWhiteSpace(acc.Email)) emailSet.Add(acc.Email.Trim());
+                }
+                catch { /* ignore */ }
+                var desiredAccounts = new List<OptionVm> { new("", "全部账号") };
+                foreach (var email in emailSet.OrderBy(e => e, StringComparer.OrdinalIgnoreCase))
+                    desiredAccounts.Add(new(email.ToLowerInvariant(), email));
+                return (models, requests, errors, desiredAccounts);
+            });
+
             SummaryRequestsText = $"{summary.TotalRequests} 次";
             SummaryRequestsSubText = $"{analytics.SuccessCount} 成功 · {summary.ErrorCount} 错误";
             SummaryTokensText = EnhancementFormat.Compact(summary.TotalTokens);
@@ -378,40 +399,25 @@ public partial class PricingViewModel : ObservableObject
             SummaryCostText = summary.PricedRequests > 0 ? $"≈ ${summary.TotalCostUsd:0.0000}" : "—";
             SummaryCostSubText = analytics.AverageCostPerRequestUsd is { } avg ? $"单次均价 ≈ ${avg:0.000}" : "暂无可估价请求";
 
-            ModelBreakdowns.Clear();
-            foreach (var m in analytics.Models) ModelBreakdowns.Add(new ModelBreakdownVm(m));
+            ModelBreakdowns = new ObservableCollection<ModelBreakdownVm>(built.models);
             HasModelBreakdowns = ModelBreakdowns.Count > 0;
 
-            RecentRequests.Clear();
-            foreach (var r in analytics.Requests) RecentRequests.Add(new RequestEventVm(r));
+            RecentRequests = new ObservableCollection<RequestEventVm>(built.requests);
             HasRecentRequests = RecentRequests.Count > 0;
             RequestsTabLabel = $"请求事件 ({summary.TotalRequests})";
 
-            RecentErrors.Clear();
-            foreach (var e in analytics.Errors) RecentErrors.Add(new ErrorEventVm(e));
+            RecentErrors = new ObservableCollection<ErrorEventVm>(built.errors);
             HasRecentErrors = RecentErrors.Count > 0;
             ErrorsTabLabel = $"错误事件 ({summary.ErrorCount})";
 
-            // 同步可用账号筛选列表（合并已保存账号与时间线账号，保持当前选中项）
-            var emailSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var email in summary.AccountEmails)
-                if (!string.IsNullOrWhiteSpace(email)) emailSet.Add(email.Trim());
-            try
-            {
-                foreach (var acc in AppServices.AccountStore?.ListAll() ?? [])
-                    if (!string.IsNullOrWhiteSpace(acc.Email)) emailSet.Add(acc.Email.Trim());
-            }
-            catch { /* ignore */ }
-            var desired = new List<OptionVm> { new("", "全部账号") };
-            foreach (var email in emailSet.OrderBy(e => e, StringComparer.OrdinalIgnoreCase)) desired.Add(new(email.ToLowerInvariant(), email));
-            if (!desired.Select(d => d.Value).SequenceEqual(SummaryAccounts.Select(a => a.Value)))
+            if (!built.desiredAccounts.Select(d => d.Value).SequenceEqual(SummaryAccounts.Select(a => a.Value)))
             {
                 string currentKey = SelectedSummaryAccount?.Value ?? "";
                 _suppressWrites = true;
                 try
                 {
                     SummaryAccounts.Clear();
-                    foreach (var opt in desired) SummaryAccounts.Add(opt);
+                    foreach (var opt in built.desiredAccounts) SummaryAccounts.Add(opt);
                     SelectedSummaryAccount = SummaryAccounts.FirstOrDefault(a => a.Value == currentKey) ?? SummaryAccounts[0];
                 }
                 finally { _suppressWrites = false; }
@@ -442,8 +448,8 @@ public partial class PricingViewModel : ObservableObject
             string? account = SelectedSummaryAccount?.Value;
             List<SessionUsageRow> rows = await AppServices.EnhancementRpc.GetRecentSessionUsageAsync(limit, account);
             if (load != _sessionLoad) return;
-            Sessions.Clear();
-            foreach (var row in rows.OrderByDescending(row => row.UpdatedAt)) Sessions.Add(new SessionUsageVm(row));
+            Sessions = new ObservableCollection<SessionUsageVm>(
+                rows.OrderByDescending(row => row.UpdatedAt).Select(row => new SessionUsageVm(row)));
             var priced = rows.Where(row => row.CostUsd is { } and > 0 && row.RequestCount > 0).ToList();
             TotalCostText = priced.Count > 0
                 ? $"最近 {rows.Count} 个会话合计参考费用 ≈ ${priced.Sum(row => row.CostUsd!.Value):0.0000}（{priced.Count} 个可估价）"

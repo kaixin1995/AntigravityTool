@@ -176,7 +176,23 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         RefreshScriptOverrideInfo();
 
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => Tick(), Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
-        _timer.Start();
+    }
+
+    /// <summary>仅当窗口可见且位于「Antigravity 增强」页时启用 2 秒定时刷新，切走页面或最小化到托盘后零后台唤醒。</summary>
+    public void SetActive(bool active)
+    {
+        if (_disposed) return;
+        if (active)
+        {
+            RefreshStatus();
+            if (AppServices.EnhancementStatus.State == EnhancementConnectionState.MissingDebugPort)
+                _ = RefreshClientRunningAsync();
+            if (!_timer.IsEnabled) _timer.Start();
+        }
+        else
+        {
+            if (_timer.IsEnabled) _timer.Stop();
+        }
     }
 
     private void OnSettingsChanged(EnhancementSettings settings) => _ = Application.Current?.Dispatcher.InvokeAsync(() =>
@@ -194,7 +210,9 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _tick++;
         RefreshStatus();
-        if (_tick % 5 == 0) _ = RefreshClientRunningAsync();
+        // 仅在“缺少调试端口”需要决定是否显示“重启以启用”按钮时才探测本机进程，已连接/已关闭时零 Process.GetProcesses 开销
+        if (_tick % 5 == 0 && AppServices.EnhancementStatus.State == EnhancementConnectionState.MissingDebugPort)
+            _ = RefreshClientRunningAsync();
     }
 
     private async Task RefreshClientRunningAsync()
@@ -266,7 +284,8 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     private void RefreshSession()
     {
         JsonObject? state = AppServices.EnhancementRpc?.LastState;
-        if (state is null || !System.Text.RegularExpressions.Regex.IsMatch(Text(state, "conversationId"), "^[a-zA-Z0-9]"))
+        string conversationId = state is not null ? Text(state, "conversationId") : "";
+        if (state is null || conversationId.Length == 0 || !char.IsAsciiLetterOrDigit(conversationId[0]))
         {
             HasCurrentSession = false;
             return;

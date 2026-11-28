@@ -420,32 +420,8 @@ public partial class AccountsViewModel : ObservableObject
     public event Action? AccountSwitched;
     public event Action<Account?, string>? ActiveAccountDetected;
 
-    public List<AccountRowVm> FilteredAccounts
-    {
-        get
-        {
-            var q = SearchText?.Trim() ?? "";
-            return Accounts.Where(a =>
-            {
-                if (!string.IsNullOrEmpty(q)
-                    && !a.Email.Contains(q, StringComparison.OrdinalIgnoreCase)
-                    && !a.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                return StatusFilter switch
-                {
-                    "ok" => a.StatusKind == "success",
-                    "abnormal" => a.StatusKind != "success",
-                    "nextgen" => a.IsNextGenPlan,
-                    "legacy" => a.IsLegacyPlan,
-                    "ultra" => string.Equals(a.Tier, "ULTRA", StringComparison.OrdinalIgnoreCase),
-                    "pro" => string.Equals(a.Tier, "PRO", StringComparison.OrdinalIgnoreCase)
-                          || string.Equals(a.Tier, "ENTERPRISE", StringComparison.OrdinalIgnoreCase),
-                    "free" => string.Equals(a.Tier, "FREE", StringComparison.OrdinalIgnoreCase),
-                    _ => true,
-                };
-            }).ToList();
-        }
-    }
+    private List<AccountRowVm> _filteredAccounts = new();
+    public List<AccountRowVm> FilteredAccounts => _filteredAccounts;
 
     public int TotalCount => Accounts.Count;
     public int HealthyCount => Accounts.Count(a => a.StatusKind == "success");
@@ -453,7 +429,7 @@ public partial class AccountsViewModel : ObservableObject
     public int LegacyCount => Accounts.Count(a => a.IsLegacyPlan);
     public int AbnormalCount => TotalCount - HealthyCount;
     public bool IsEmpty => TotalCount == 0;
-    public bool HasFilteredResults => FilteredAccounts.Count > 0;
+    public bool HasFilteredResults => _filteredAccounts.Count > 0;
     public bool ShowNoFilterMatch => !IsEmpty && !HasFilteredResults;
 
     partial void OnSearchTextChanged(string value) => NotifyFilterProperties();
@@ -461,6 +437,27 @@ public partial class AccountsViewModel : ObservableObject
 
     private void NotifyFilterProperties()
     {
+        var q = SearchText?.Trim() ?? "";
+        _filteredAccounts = Accounts.Where(a =>
+        {
+            if (!string.IsNullOrEmpty(q)
+                && !a.Email.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !a.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return StatusFilter switch
+            {
+                "ok" => a.StatusKind == "success",
+                "abnormal" => a.StatusKind != "success",
+                "nextgen" => a.IsNextGenPlan,
+                "legacy" => a.IsLegacyPlan,
+                "ultra" => string.Equals(a.Tier, "ULTRA", StringComparison.OrdinalIgnoreCase),
+                "pro" => string.Equals(a.Tier, "PRO", StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(a.Tier, "ENTERPRISE", StringComparison.OrdinalIgnoreCase),
+                "free" => string.Equals(a.Tier, "FREE", StringComparison.OrdinalIgnoreCase),
+                _ => true,
+            };
+        }).ToList();
+
         OnPropertyChanged(nameof(FilteredAccounts));
         OnPropertyChanged(nameof(HasFilteredResults));
         OnPropertyChanged(nameof(ShowNoFilterMatch));
@@ -496,7 +493,7 @@ public partial class AccountsViewModel : ObservableObject
         if (minutes <= 0)
         {
             AppServices.Config.AutoRefresh.Enabled = false;
-            AppServices.SaveConfig();
+            AppServices.SaveConfigInBackground();
             SyncAutoRefreshPresetFromConfig();
             Toast?.Invoke("已关闭后台自动刷新额度");
             return;
@@ -505,7 +502,7 @@ public partial class AccountsViewModel : ObservableObject
         minutes = Math.Clamp(minutes, 1, 1440);
         AppServices.Config.AutoRefresh.Enabled = true;
         AppServices.Config.AutoRefresh.IntervalMinutes = minutes;
-        AppServices.SaveConfig();
+        AppServices.SaveConfigInBackground();
         SyncAutoRefreshPresetFromConfig();
         Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
     }
@@ -552,12 +549,25 @@ public partial class AccountsViewModel : ObservableObject
                 Track(agy, "CLI");
             }
 
-            Accounts = new ObservableCollection<AccountRowVm>(accounts.Select(a =>
+            var rows = await Task.Run(() =>
             {
-                clientsByAccountId.TryGetValue(a.Id, out var clientList);
-                return new AccountRowVm(a, clientList is { Count: > 0 }, clientList);
-            }));
-            ApplyQuotaEstimates();
+                var tracker = AppServices.EnhancementRpc?.Quota;
+                var built = new List<AccountRowVm>(accounts.Count);
+                foreach (var a in accounts)
+                {
+                    clientsByAccountId.TryGetValue(a.Id, out var clientList);
+                    var vm = new AccountRowVm(a, clientList is { Count: > 0 }, clientList);
+                    if (tracker is not null)
+                    {
+                        try { vm.UpdateQuotaEstimates(tracker.LatestEstimates(a.Email)); }
+                        catch { /* ignore */ }
+                    }
+                    built.Add(vm);
+                }
+                return built;
+            });
+
+            Accounts = new ObservableCollection<AccountRowVm>(rows);
 
             var primaryAcc = primaryId is not null ? accounts.FirstOrDefault(a => a.Id == primaryId) : null;
             var primaryClients = primaryId is not null && clientsByAccountId.TryGetValue(primaryId, out var pc)
@@ -680,10 +690,10 @@ public partial class AccountsViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void ExportAccounts()
+    public async Task ExportAccountsAsync()
     {
         if (AppServices.AccountStore is null) return;
-        var all = AppServices.AccountStore.ListAll();
+        var all = await Task.Run(() => AppServices.AccountStore.ListAll());
         if (all.Count == 0)
         {
             Toast?.Invoke("当前暂无可导出的账号");
@@ -703,9 +713,13 @@ public partial class AccountsViewModel : ObservableObject
         if (dlg.ShowDialog() != true) return;
         try
         {
-            var json = AppServices.AccountStore.ExportBackupJson();
-            System.IO.File.WriteAllText(dlg.FileName, json, System.Text.Encoding.UTF8);
-            Toast?.Invoke($"已导出 {all.Count} 个账号到 {System.IO.Path.GetFileName(dlg.FileName)}");
+            string targetFile = dlg.FileName;
+            await Task.Run(() =>
+            {
+                var json = AppServices.AccountStore.ExportBackupJson();
+                System.IO.File.WriteAllText(targetFile, json, System.Text.Encoding.UTF8);
+            });
+            Toast?.Invoke($"已导出 {all.Count} 个账号到 {System.IO.Path.GetFileName(targetFile)}");
         }
         catch (Exception ex)
         {

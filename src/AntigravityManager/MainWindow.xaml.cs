@@ -107,11 +107,11 @@ public partial class MainWindow : Window
 
     private void SyncTrafficStatsPauseState()
     {
-        bool needsLiveTraffic = !_preparedForExit
-            && IsVisible
-            && WindowState != WindowState.Minimized
-            && (_vm.CurrentView is DashboardViewModel or ProxyViewModel);
+        bool windowVisible = !_preparedForExit && IsVisible && WindowState != WindowState.Minimized;
+        bool needsLiveTraffic = windowVisible && (_vm.CurrentView is DashboardViewModel or ProxyViewModel);
         AppServices.TrafficStats?.SetPaused(!needsLiveTraffic);
+        _vm.Enhancement.SetActive(windowVisible && _vm.CurrentView is EnhancementViewModel);
+        _vm.Logs.SetActive(windowVisible && _vm.CurrentView is LogsViewModel);
     }
 
     private static string ComputeClientPathsKey(Core.Common.Config.AppConfig? cfg)
@@ -375,17 +375,26 @@ public partial class MainWindow : Window
     private void RefreshTrayAccounts()
     {
         if (_preparedForExit || _tray is null || AppServices.AccountStore is null) return;
-        try
+        _ = Task.Run(() =>
         {
-            var accounts = AppServices.AccountStore.ListAll()
-                .Where(a => !a.Disabled && !a.HasSystemLock)
-                .Select(a => (a.Id, a.Email, a.DisplayName)).ToList();
-            _tray.RefreshAccounts(accounts);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"刷新托盘账号菜单失败：{ex.Message}");
-        }
+            try
+            {
+                var accounts = AppServices.AccountStore.ListAll()
+                    .Where(a => !a.Disabled && !a.HasSystemLock)
+                    .Select(a => (a.Id, a.Email, a.DisplayName)).ToList();
+                if (_preparedForExit) return;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_preparedForExit) return;
+                    try { _tray?.RefreshAccounts(accounts); }
+                    catch (Exception ex) { AppLog.Debug($"刷新托盘账号菜单失败：{ex.Message}"); }
+                });
+            }
+            catch (Exception ex)
+            {
+                AppLog.Debug($"后台加载托盘账号菜单失败：{ex.Message}");
+            }
+        });
     }
 
     private void OnProxyStateChanged(ProxyState s)
