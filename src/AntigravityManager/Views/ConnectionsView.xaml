@@ -105,11 +105,11 @@
             </StackPanel>
         </Grid>
 
-        <!-- ==================== 2. 三大 AI 平台真实出口线路卡片 ==================== -->
+        <!-- ==================== 2. 已安装 AI 插件真实出口线路卡片（按已安装插件动态增减） ==================== -->
         <ItemsControl Grid.Row="1" ItemsSource="{Binding PlatformRoutes}" Margin="0,0,0,14">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
-                    <UniformGrid Columns="3"/>
+                    <UniformGrid Columns="{Binding PlatformRouteColumns}"/>
                 </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>

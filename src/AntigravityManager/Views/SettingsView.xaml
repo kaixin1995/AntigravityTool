@@ -1,23 +1,57 @@
 <UserControl x:Class="AntigravityManager.App.Views.SettingsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="30,10,30,34" MaxWidth="920">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+    </UserControl.Resources>
 
-            <!-- 页面头部 -->
-            <Grid Margin="0,0,0,22">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部子页切换栏：常规设置 / 运行日志 -->
+        <Grid Grid.Row="0" Margin="30,10,30,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                    BorderThickness="1" CornerRadius="10" Padding="3">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="settingsSubTab" Padding="14,5.5" FontSize="12.5"
+                                 Content="系统设置"
+                                 IsChecked="{Binding IsGeneralTab, Mode=OneWay}"
+                                 Command="{Binding SetSubTabCommand}" CommandParameter="general"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="settingsSubTab" Padding="14,5.5" FontSize="12.5"
+                                 Content="运行日志"
+                                 IsChecked="{Binding IsLogsTab, Mode=OneWay}"
+                                 Command="{Binding SetSubTabCommand}" CommandParameter="logs"/>
+                </StackPanel>
+            </Border>
+            <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="保存设置"
+                    Visibility="{Binding IsGeneralTab, Converter={StaticResource BoolToVis}}"
+                    Command="{Binding SaveCommand}" MinWidth="116" VerticalAlignment="Center"/>
+        </Grid>
+
+        <!-- 子页 2：运行日志（复用既有 LogsView） -->
+        <views:LogsView Grid.Row="1" DataContext="{Binding Logs}"
+                        Visibility="{Binding DataContext.IsLogsTab, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVis}}"/>
+
+        <!-- 子页 1：系统常规设置 -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                      Visibility="{Binding IsGeneralTab, Converter={StaticResource BoolToVis}}">
+            <StackPanel Margin="30,4,30,34" MaxWidth="920">
+
+                <!-- 页面头部 -->
+                <StackPanel Margin="0,0,0,18">
                     <TextBlock Text="系统设置" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="外观主题 · 自动刷新 · 启动行为 · 客户端路径 · 出站指纹"
+                    <TextBlock Text="外观主题 · 自动刷新 · 启动行为 · 客户端路径 · 出站指纹 · 数据留存"
                                Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
                 </StackPanel>
-                <Button Grid.Column="1" Style="{DynamicResource BtnPrimary}" Content="保存设置"
-                        Command="{Binding SaveCommand}" MinWidth="116" VerticalAlignment="Center"/>
-            </Grid>
 
             <!-- 外观主题 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
@@ -291,6 +325,7 @@
                 </StackPanel>
             </Border>
 
-        </StackPanel>
-    </ScrollViewer>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

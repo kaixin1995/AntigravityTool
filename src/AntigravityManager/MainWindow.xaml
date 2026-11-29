@@ -323,7 +323,7 @@
                                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
                                           StrokeThickness="1.7" StrokeLineJoin="Round"
                                           Data="M12,3 L13.6,8.4 L19,10 L13.6,11.6 L12,17 L10.4,11.6 L5,10 L10.4,8.4 Z M18.5,15.5 L19.2,17.8 L21.5,18.5 L19.2,19.2 L18.5,21.5 L17.8,19.2 L15.5,18.5 L17.8,17.8 Z"/>
-                                    <TextBlock Text="Antigravity 增强" VerticalAlignment="Center"/>
+                                    <TextBlock Text="功能增强" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DockPanel>
                         </RadioButton>
@@ -341,14 +341,14 @@
                         </RadioButton>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsLogsPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="logs">
+                                     IsChecked="{Binding IsPluginsPage, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="plugins">
                             <StackPanel Orientation="Horizontal">
                                 <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
                                       StrokeThickness="1.7" StrokeLineJoin="Round"
-                                      Data="M4,5 H20 M4,10 H20 M4,15 H14 M4,20 H10"/>
-                                <TextBlock Text="运行日志" VerticalAlignment="Center"/>
+                                      Data="M12,2 L15,5 H19 V9 L22,12 L19,15 V19 H15 L12,22 L9,19 H5 V15 L2,12 L5,9 V5 H9 Z M9,12 A3,3 0 1,0 15,12 A3,3 0 1,0 9,12"/>
+                                <TextBlock Text="工具插件" VerticalAlignment="Center"/>
                             </StackPanel>
                         </RadioButton>
 

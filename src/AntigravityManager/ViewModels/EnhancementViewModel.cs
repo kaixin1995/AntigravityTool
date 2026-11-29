@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.Switching;
 using Core.Common.Discovery;
 using Core.Common.Logging;
+using Core.Common.Tools;
 using Core.Enhancement;
 using Core.Enhancement.Injection;
 using Core.Enhancement.Settings;
@@ -49,9 +50,24 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _timer;
     private readonly Func<Task> _startProxyAsync;
     private readonly Action<string>? _toast;
+    private readonly Action? _pluginsChangedHandler;
     private bool _suppressWrites;
     private int _tick;
     private bool _disposed;
+
+    public ClaudeCodeViewModel ClaudeCode { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAntigravityTab))]
+    [NotifyPropertyChangedFor(nameof(IsClaudeCodeTab))]
+    private string _activeToolId = ToolPluginRegistry.AntigravityId;
+
+    [ObservableProperty] private bool _isAntigravityInstalled = true;
+    [ObservableProperty] private bool _isClaudeCodeInstalled = true;
+    [ObservableProperty] private bool _hasAnyEnhancementPlugin = true;
+
+    public bool IsAntigravityTab => IsAntigravityInstalled && string.Equals(ActiveToolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase);
+    public bool IsClaudeCodeTab => IsClaudeCodeInstalled && string.Equals(ActiveToolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase);
 
     [ObservableProperty] private bool _isEnabled;
     [ObservableProperty] private string _statusTitle = "增强未启动";
@@ -163,6 +179,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     {
         _startProxyAsync = startProxyAsync;
         _toast = toast;
+        ClaudeCode = new ClaudeCodeViewModel(toast, startProxyAsync);
         Features.Add(new FeatureToggleVm("speedStats", "实时输出速度（tok/s）", "输入框底栏以 400ms 高频实时显示每秒词元输出量，生成结束后回落精确值"));
         Features.Add(new FeatureToggleVm("overviewQuota", "Gemini 限额进度条", "在输入框底栏直接显示 Gemini 5H 与周限额进度条（悬停看重置倒计时，点击立即刷新）"));
         Features.Add(new FeatureToggleVm("composerWorkingBeam", "工作时 360° 流光边框", "模型生成期间在输入框完整外边框呈现 360° 流动光效"));
@@ -171,12 +188,46 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
 
         AppServices.EnhancementSettingsChanged += OnSettingsChanged;
         AppServices.EnhancementStatusChanged += OnHostStatusChanged;
+        _pluginsChangedHandler = () => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed) SyncInstalledEnhancementPlugins();
+        });
+        AppServices.PluginsChanged += _pluginsChangedHandler;
+        SyncInstalledEnhancementPlugins();
+
         ReloadFromSettings();
         RefreshStatus();
         RefreshScriptOverrideInfo();
 
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => Tick(), Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
         _timer.Start();
+    }
+
+    [RelayCommand]
+    public void SelectEnhancementTool(string? toolId)
+    {
+        if (string.IsNullOrWhiteSpace(toolId)) return;
+        ActiveToolId = toolId.Trim().ToLowerInvariant();
+        if (IsClaudeCodeTab)
+        {
+            ClaudeCode.RefreshLiveTelemetry();
+            _ = ClaudeCode.RefreshRecentSessionsAsync();
+        }
+    }
+
+    public void SyncInstalledEnhancementPlugins()
+    {
+        IsAntigravityInstalled = ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.AntigravityId);
+        IsClaudeCodeInstalled = ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.ClaudeCodeId);
+        HasAnyEnhancementPlugin = IsAntigravityInstalled || IsClaudeCodeInstalled;
+
+        if (string.Equals(ActiveToolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase) && !IsAntigravityInstalled && IsClaudeCodeInstalled)
+            ActiveToolId = ToolPluginRegistry.ClaudeCodeId;
+        else if (string.Equals(ActiveToolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase) && !IsClaudeCodeInstalled && IsAntigravityInstalled)
+            ActiveToolId = ToolPluginRegistry.AntigravityId;
+
+        OnPropertyChanged(nameof(IsAntigravityTab));
+        OnPropertyChanged(nameof(IsClaudeCodeTab));
     }
 
     private void OnSettingsChanged(EnhancementSettings settings) => _ = Application.Current?.Dispatcher.InvokeAsync(() =>
@@ -579,7 +630,10 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _timer.Stop();
+        ClaudeCode.Dispose();
         AppServices.EnhancementSettingsChanged -= OnSettingsChanged;
         AppServices.EnhancementStatusChanged -= OnHostStatusChanged;
+        if (_pluginsChangedHandler is not null)
+            AppServices.PluginsChanged -= _pluginsChangedHandler;
     }
 }

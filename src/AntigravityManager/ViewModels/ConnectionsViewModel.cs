@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Core.Common.Tools;
 using Core.Proxy.Controller;
 using Core.Proxy.Monitor;
 using Core.Proxy.Stats;
@@ -150,13 +151,7 @@ public sealed partial class ConnectionRowVm : ObservableObject
         TelemetryTooltip = s.TelemetryDescription ?? "客户端遥测 / 特性开关上报";
         TimeText = s.StartedAt.ToLocalTime().ToString("HH:mm:ss");
 
-        FamilyBrush = s.AiFamily switch
-        {
-            "Antigravity" => BrushAntigravity,
-            "Claude" => BrushClaude,
-            "Codex" => BrushCodex,
-            _ => BrushGenericAi,
-        };
+        FamilyBrush = ResolveFamilyBrush(s.AiFamily);
 
         ProcessNameText = s.ProcessLabel;
         PidSubText = s.ProcessPid > 0 ? $"PID {s.ProcessPid} · {s.AiFamily}" : s.AiFamily;
@@ -273,12 +268,40 @@ public sealed partial class ConnectionRowVm : ObservableObject
 
         SearchCorpus = $"{s.AiFamily} {s.ProcessLabel} {s.ProcessExePath} {s.ProcessPid} {s.TargetDomain} {s.TargetHost}:{s.TargetPort} {s.ViaProxyEndpoint} {s.DownstreamNodeChain} {StateBadgeText} {(s.IsTelemetry ? "遥测 telemetry" : "")}";
     }
+
+    private static Brush ResolveFamilyBrush(string? family)
+    {
+        if (string.IsNullOrWhiteSpace(family)) return BrushGenericAi;
+        return family switch
+        {
+            "Antigravity" => BrushAntigravity,
+            "Claude" => BrushClaude,
+            "Codex" => BrushCodex,
+            _ => LookupPluginBrush(family),
+        };
+    }
+
+    private static Brush LookupPluginBrush(string family)
+    {
+        var tool = ToolPluginRegistry.GetAllAvailableManifests(AppServices.Config)
+            .FirstOrDefault(m => string.Equals(m.FamilyName, family, StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(m.Name, family, StringComparison.OrdinalIgnoreCase));
+        if (tool is not null && !string.IsNullOrWhiteSpace(tool.AccentColor))
+        {
+            try { return ConnectionsViewModel.CreateFrozenBrush(tool.AccentColor); }
+            catch { }
+        }
+        return BrushGenericAi;
+    }
 }
 
 public partial class ConnectionsViewModel : ObservableObject, IDisposable
 {
     private readonly DispatcherTimer? _pollTimer;
     private readonly Action<ProxyState>? _proxyStateHandler;
+    private readonly Action? _pluginsChangedHandler;
+    private List<ToolExitProbeBlueprint> _activeProbes = new();
+    private HashSet<string> _knownFamilies = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _activePageCts;
     private DateTimeOffset _lastAutoRouteProbeAt = DateTimeOffset.MinValue;
     private IReadOnlyList<TrackedConnectionSnapshot> _latestRawSnapshots = Array.Empty<TrackedConnectionSnapshot>();
@@ -295,7 +318,8 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(ProbeButtonText))]
     private bool _isProbingRoutes;
 
-    [ObservableProperty] private string _exitRouteSubtitle = "每秒自动刷新 AI 进程连接与实时流量，自动检测三大 AI 平台真实落地出口 IP 与下游分流节点";
+    [ObservableProperty] private string _exitRouteSubtitle = "每秒自动刷新已安装 AI 插件进程连接与实时流量，自动检测各平台真实落地出口 IP 与下游分流节点";
+    [ObservableProperty] private int _platformRouteColumns = 2;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PauseButtonText))]
@@ -345,10 +369,9 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
     public bool HasAppLocalProxy => AppLocalProxyCount > 0;
     public bool HasBypassConnections => DirectBypassCount > 0;
 
-    public IReadOnlyList<string> FamilyFilterOptions { get; } =
-        new[] { "全部程序", "Antigravity", "Claude", "Codex", "其他进程" };
+    public ObservableCollection<string> FamilyFilterOptions { get; } = new();
 
-    public ObservableCollection<PlatformExitCardVm> PlatformRoutes { get; }
+    public ObservableCollection<PlatformExitCardVm> PlatformRoutes { get; } = new();
     public ObservableCollection<ConnectionRowVm> FilteredConnections { get; } = new();
 
     public event Action<string>? Toast;
@@ -356,14 +379,17 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
 
     public ConnectionsViewModel()
     {
-        PlatformRoutes = new ObservableCollection<PlatformExitCardVm>
-        {
-            new("antigravity", "Antigravity (Google)", "#7C6CFF", new Thickness(0, 0, 6, 0)),
-            new("claude", "Claude (Anthropic)", "#D97757", new Thickness(4, 0, 4, 0)),
-            new("codex", "Codex (OpenAI)", "#10A37F", new Thickness(6, 0, 0, 0)),
-        };
+        RebuildFromInstalledPlugins();
 
         SyncProxyStateBanner();
+
+        _pluginsChangedHandler = () => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            RebuildFromInstalledPlugins();
+            _lastAutoRouteProbeAt = DateTimeOffset.MinValue;
+            ApplyFilterToSnapshot();
+        });
+        AppServices.PluginsChanged += _pluginsChangedHandler;
 
         if (AppServices.Proxy is not null)
         {
@@ -388,6 +414,51 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
                     await RefreshSnapshotAsync().ConfigureAwait(true);
             };
         }
+    }
+
+    public void RebuildFromInstalledPlugins()
+    {
+        var installed = AppServices.GetInstalledTools();
+        _activeProbes = installed
+            .Where(t => t.ExitProbe is not null)
+            .Select(t => t.ExitProbe!)
+            .ToList();
+
+        PlatformRoutes.Clear();
+        int count = _activeProbes.Count;
+        PlatformRouteColumns = count switch
+        {
+            <= 1 => 1,
+            2 => 2,
+            _ => 3,
+        };
+
+        for (int i = 0; i < count; i++)
+        {
+            var probe = _activeProbes[i];
+            int col = i % PlatformRouteColumns;
+            double left = col == 0 ? 0 : 4;
+            double right = col == PlatformRouteColumns - 1 ? 0 : 4;
+            double bottom = count > PlatformRouteColumns ? 8 : 0;
+            PlatformRoutes.Add(new PlatformExitCardVm(
+                probe.PlatformKey,
+                probe.PlatformName,
+                probe.AccentColor,
+                new Thickness(left, 0, right, bottom)));
+        }
+
+        _knownFamilies = new HashSet<string>(
+            installed.Select(t => t.FamilyName).Where(f => !string.IsNullOrWhiteSpace(f)),
+            StringComparer.OrdinalIgnoreCase);
+
+        var prevSelected = SelectedFamilyFilter;
+        FamilyFilterOptions.Clear();
+        FamilyFilterOptions.Add("全部程序");
+        foreach (var fam in installed.Select(t => t.FamilyName).Distinct(StringComparer.OrdinalIgnoreCase))
+            FamilyFilterOptions.Add(fam);
+        FamilyFilterOptions.Add("其他进程");
+
+        SelectedFamilyFilter = FamilyFilterOptions.Contains(prevSelected) ? prevSelected : "全部程序";
     }
 
     internal static Brush CreateFrozenBrush(string hex)
@@ -609,7 +680,7 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
             foreach (var card in PlatformRoutes)
                 card.SetProbing(viaHint);
 
-            var results = await AiExitRouteProber.ProbeAllPlatformsAsync(upstream, relayPort).ConfigureAwait(true);
+            var results = await AiExitRouteProber.ProbePluginsAsync(_activeProbes, upstream, relayPort).ConfigureAwait(true);
             foreach (var res in results)
             {
                 var card = PlatformRoutes.FirstOrDefault(c => string.Equals(c.PlatformKey, res.PlatformKey, StringComparison.OrdinalIgnoreCase));
@@ -617,11 +688,11 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
             }
 
             int okCount = results.Count(r => r.Success);
-            ExitRouteSubtitle = $"出口检测 {DateTime.Now:HH:mm:ss}（每 45s 自动复检） · {okCount}/{results.Count} 个 AI 平台可达（{viaHint}）";
+            ExitRouteSubtitle = $"出口检测 {DateTime.Now:HH:mm:ss}（每 45s 自动复检） · {okCount}/{results.Count} 个已安装平台可达（{viaHint}）";
             if (showToast)
             {
                 Toast?.Invoke(okCount == results.Count
-                    ? "三大 AI 平台出口线路检测完成"
+                    ? $"已安装的 {results.Count} 个 AI 平台出口线路检测完成"
                     : $"出口检测完成：{okCount}/{results.Count} 个平台可达");
             }
 
@@ -701,17 +772,16 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
             _ => seq,
         };
 
-        // 2. 叠加按 AI 程序分类交叉筛选
-        seq = SelectedFamilyFilter switch
+        // 2. 叠加按已安装 AI 插件家族交叉筛选
+        if (string.Equals(SelectedFamilyFilter, "其他进程", StringComparison.Ordinal))
         {
-            "Antigravity" => seq.Where(x => string.Equals(x.AiFamily, "Antigravity", StringComparison.OrdinalIgnoreCase)),
-            "Claude" => seq.Where(x => string.Equals(x.AiFamily, "Claude", StringComparison.OrdinalIgnoreCase)),
-            "Codex" => seq.Where(x => string.Equals(x.AiFamily, "Codex", StringComparison.OrdinalIgnoreCase)),
-            "其他进程" => seq.Where(x => !string.Equals(x.AiFamily, "Antigravity", StringComparison.OrdinalIgnoreCase)
-                                         && !string.Equals(x.AiFamily, "Claude", StringComparison.OrdinalIgnoreCase)
-                                         && !string.Equals(x.AiFamily, "Codex", StringComparison.OrdinalIgnoreCase)),
-            _ => seq,
-        };
+            seq = seq.Where(x => !_knownFamilies.Contains(x.AiFamily));
+        }
+        else if (!string.IsNullOrWhiteSpace(SelectedFamilyFilter)
+                 && !string.Equals(SelectedFamilyFilter, "全部程序", StringComparison.Ordinal))
+        {
+            seq = seq.Where(x => string.Equals(x.AiFamily, SelectedFamilyFilter, StringComparison.OrdinalIgnoreCase));
+        }
 
         var rows = seq.Select(s =>
         {
@@ -763,5 +833,7 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
         try { _pollTimer?.Stop(); } catch { }
         if (_proxyStateHandler is not null && AppServices.Proxy is not null)
             AppServices.Proxy.StateChanged -= _proxyStateHandler;
+        if (_pluginsChangedHandler is not null)
+            AppServices.PluginsChanged -= _pluginsChangedHandler;
     }
 }

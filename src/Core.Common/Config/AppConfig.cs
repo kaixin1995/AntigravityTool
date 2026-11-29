@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Core.Common.Tools;
 
 namespace Core.Common.Config;
 
@@ -13,6 +14,7 @@ public class AppConfig
     public ProxySectionConfig Proxy { get; set; } = new();
     public UserAgentConfig UserAgent { get; set; } = new();
     public QuickLaunchConfig QuickLaunch { get; set; } = new();
+    public ToolPluginsConfig Plugins { get; set; } = new();
 }
 
 public class AutoRefreshConfig
@@ -242,7 +244,7 @@ public class QuickLaunchConfig
 {
     public List<QuickLaunchBrandConfig> Brands { get; set; } = new();
 
-    /// <summary>若配置为空（首次升级或全新安装），自动填充内置的 Antigravity / Claude / Codex 三个默认品牌卡片。</summary>
+    /// <summary>若配置为空（首次升级或全新安装），默认填充 Antigravity 与 Claude Code 两大主力品牌卡片（其他工具通过插件中心按需添加）。</summary>
     public void EnsureInitialized()
     {
         Brands ??= new List<QuickLaunchBrandConfig>();
@@ -254,7 +256,7 @@ public class QuickLaunchConfig
     {
         new QuickLaunchBrandConfig
         {
-            Id = "antigravity",
+            Id = ToolPluginRegistry.AntigravityId,
             Name = "Antigravity",
             AccentColor = "#7C6CFF",
             Visible = true,
@@ -268,8 +270,8 @@ public class QuickLaunchConfig
         },
         new QuickLaunchBrandConfig
         {
-            Id = "claude",
-            Name = "Claude",
+            Id = ToolPluginRegistry.ClaudeCodeId,
+            Name = "Claude Code",
             AccentColor = "#D97757",
             Visible = true,
             IsBuiltin = true,
@@ -277,19 +279,6 @@ public class QuickLaunchConfig
             {
                 new() { Id = "claude-desktop", Label = "桌面版", BuiltinTargetKey = "claude-desktop", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
                 new() { Id = "claude-cli", Label = "CLI", BuiltinTargetKey = "claude-cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
-            },
-        },
-        new QuickLaunchBrandConfig
-        {
-            Id = "codex",
-            Name = "Codex",
-            AccentColor = "#10A37F",
-            Visible = true,
-            IsBuiltin = true,
-            Items = new List<QuickLaunchItemConfig>
-            {
-                new() { Id = "codex-desktop", Label = "桌面版", BuiltinTargetKey = "codex-desktop", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
-                new() { Id = "codex-cli", Label = "CLI", BuiltinTargetKey = "codex-cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
             },
         },
     };

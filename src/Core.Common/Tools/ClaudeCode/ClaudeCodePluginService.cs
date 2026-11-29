@@ -1,0 +1,1235 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Core.Common.Io;
+using Core.Common.Logging;
+
+namespace Core.Common.Tools.ClaudeCode;
+
+/// <summary>
+/// Claude Code 插件核心服务：
+/// 1. 隔离保存插件专属增强配置与 Provider 预设（data/tools/claude-code/claude-enhancement.json）；
+/// 2. 原子托管 ~/.claude/settings.json 的 statusLine 钩子（启用前自动备份原配置，禁用或卸载插件时无痕恢复）；
+/// 3. 自动释放零外部依赖的 statusLine 助手脚本（优先毫秒级 Node.js，无 Node 时无缝回落 Windows 原生 PowerShell），
+///    在终端底部实时绘制「5H/周余量进度条 + 倒计时 + tok/s + 上下文%」，并同步原子回传 live-telemetry.json 给桌面端；
+/// 4. 一键切换官方订阅模式 / 第三方 API Provider 预设（精准更新 ~/.claude/settings.json 的 env 区块）；
+/// 5. 解析 ~/.claude/projects/**/*.jsonl 本地会话历史，计算 Token 汇总、估算参考费用与实时速率。
+/// </summary>
+public sealed class ClaudeCodePluginService
+{
+    public const string ManagedMarker = "agm-claude-statusline";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private readonly string _toolDataDir;
+    private readonly string _claudeUserDir;
+    private readonly object _gate = new();
+
+    public ClaudeCodePluginService(string toolDataDirectory, string? claudeUserDirectoryOverride = null)
+    {
+        _toolDataDir = toolDataDirectory;
+        _claudeUserDir = !string.IsNullOrWhiteSpace(claudeUserDirectoryOverride)
+            ? claudeUserDirectoryOverride
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+    }
+
+    public string ToolDataDirectory => _toolDataDir;
+    public string ClaudeUserDirectory => _claudeUserDir;
+    public string ClaudeSettingsPath => Path.Combine(_claudeUserDir, "settings.json");
+    public string ClaudeCredentialsPath => Path.Combine(_claudeUserDir, ".credentials.json");
+    public string ClaudeGlobalConfigPath => Path.Combine(
+        Directory.GetParent(_claudeUserDir)?.FullName ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".claude.json");
+    public string ClaudeProjectsDirectory => Path.Combine(_claudeUserDir, "projects");
+    public string EnhancementConfigPath => Path.Combine(_toolDataDir, "claude-enhancement.json");
+    public string StatusLineOptionsPath => Path.Combine(_toolDataDir, "statusline-options.json");
+    public string StatusLineBackupPath => Path.Combine(_toolDataDir, "statusline-backup.json");
+    public string LiveTelemetryPath => Path.Combine(_toolDataDir, "live-telemetry.json");
+    public string SpeedStatePath => Path.Combine(_toolDataDir, "speed-state.json");
+    public string NodeScriptPath => Path.Combine(_toolDataDir, $"{ManagedMarker}.mjs");
+    public string PowerShellScriptPath => Path.Combine(_toolDataDir, $"{ManagedMarker}.ps1");
+
+    public event Action<ClaudeCodeEnhancementSettings>? SettingsChanged;
+
+    public ClaudeCodeEnhancementSettings LoadSettings()
+    {
+        lock (_gate)
+        {
+            ClaudeCodeEnhancementSettings? cfg = null;
+            if (File.Exists(EnhancementConfigPath))
+            {
+                try
+                {
+                    cfg = JsonSerializer.Deserialize<ClaudeCodeEnhancementSettings>(
+                        File.ReadAllText(EnhancementConfigPath), JsonOptions);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"[claude-code] 读取增强配置失败，使用默认值：{ex.Message}");
+                }
+            }
+            cfg ??= new ClaudeCodeEnhancementSettings();
+            cfg.EnsureDefaults();
+            return cfg;
+        }
+    }
+
+    public void SaveSettings(ClaudeCodeEnhancementSettings settings, bool syncStatusLine = true)
+    {
+        settings.EnsureDefaults();
+        lock (_gate)
+        {
+            Directory.CreateDirectory(_toolDataDir);
+            AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(settings, JsonOptions));
+            WriteStatusLineOptionsLocked(settings);
+            if (syncStatusLine)
+                ApplyStatusLineStateLocked(settings);
+        }
+
+        try { SettingsChanged?.Invoke(settings); } catch { /* ignore */ }
+    }
+
+    /// <summary>插件卸载或禁用增强时的无痕环境清理：还原 ~/.claude/settings.json 中的原始 statusLine。</summary>
+    public void RestoreStatusLineForUninstall()
+    {
+        lock (_gate)
+        {
+            RestoreOriginalStatusLineLocked();
+        }
+    }
+
+    /// <summary>检查当前 ~/.claude/settings.json 是否已挂载本软件的状态栏增强。</summary>
+    public (bool IsInstalledInClaude, string CommandSummary) InspectClaudeStatusLineState()
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(ClaudeSettingsPath))
+                return (false, "尚未发现 ~/.claude/settings.json（启用后将自动创建）");
+            try
+            {
+                var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+                if (root["statusLine"] is JsonObject sl)
+                {
+                    var cmd = sl["command"]?.GetValue<string>() ?? "";
+                    if (cmd.Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase))
+                        return (true, $"已挂载原生 statusLine（{(cmd.Contains(".mjs", StringComparison.OrdinalIgnoreCase) ? "Node 极速引擎" : "PowerShell 原生引擎")}）");
+                    if (!string.IsNullOrWhiteSpace(cmd))
+                        return (false, $"当前使用用户自定义 statusLine：{cmd}");
+                }
+                return (false, "当前未配置 statusLine");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"读取 ~/.claude/settings.json 失败：{ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>一键切换 Claude Code 的账号/API Provider（原子更新 ~/.claude/settings.json 的全套模型槽位与上下文参数）。</summary>
+    public (bool Success, string Message) ApplyProviderProfile(ClaudeProviderProfile profile)
+    {
+        if (profile is null) return (false, "配置档无效");
+        lock (_gate)
+        {
+            try
+            {
+                Directory.CreateDirectory(_claudeUserDir);
+                var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+                var env = root["env"] as JsonObject ?? new JsonObject();
+
+                static void SetOrRemove(JsonObject target, string key, string? val)
+                {
+                    if (!string.IsNullOrWhiteSpace(val))
+                        target[key] = val.Trim();
+                    else
+                        target.Remove(key);
+                }
+
+                if (profile.IsOfficialSubscription)
+                {
+                    env.Remove("ANTHROPIC_BASE_URL");
+                    env.Remove("ANTHROPIC_AUTH_TOKEN");
+                    env.Remove("ANTHROPIC_API_KEY");
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(profile.BaseUrl) && string.IsNullOrWhiteSpace(profile.AuthToken))
+                        return (false, "自定义 API 配置档至少需要填写 Base URL 或 Auth Token");
+
+                    SetOrRemove(env, "ANTHROPIC_BASE_URL", string.IsNullOrWhiteSpace(profile.BaseUrl)
+                        ? null
+                        : ClaudeCodeNetworkService.NormalizeBaseUrl(profile.BaseUrl));
+                    SetOrRemove(env, "ANTHROPIC_AUTH_TOKEN", profile.AuthToken);
+                    env.Remove("ANTHROPIC_API_KEY");
+                }
+
+                // 分别模型槽位写入
+                var effectivePrimary = profile.ResolveEffectivePrimaryModel();
+                SetOrRemove(env, "ANTHROPIC_MODEL", effectivePrimary);
+                SetOrRemove(env, "ANTHROPIC_DEFAULT_OPUS_MODEL", profile.OpusModel);
+                SetOrRemove(env, "ANTHROPIC_DEFAULT_SONNET_MODEL", profile.SonnetModel);
+                SetOrRemove(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL", profile.FastModel);
+                SetOrRemove(env, "ANTHROPIC_SMALL_FAST_MODEL", profile.FastModel);
+                SetOrRemove(env, "CLAUDE_CODE_SUBAGENT_MODEL", profile.SubagentModel);
+
+                // 上下文压缩、最大输出、思考预算与运行开关
+                SetOrRemove(env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                    profile.AutoCompactPercent is >= 1 and <= 100 ? profile.AutoCompactPercent.Value.ToString() : null);
+                SetOrRemove(env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+                    profile.MaxOutputTokens is > 0 ? profile.MaxOutputTokens.Value.ToString() : null);
+                SetOrRemove(env, "MAX_THINKING_TOKENS",
+                    profile.MaxThinkingTokens is >= 0 ? profile.MaxThinkingTokens.Value.ToString() : null);
+                SetOrRemove(env, "API_TIMEOUT_MS",
+                    profile.ApiTimeoutMs is > 0 ? profile.ApiTimeoutMs.Value.ToString() : null);
+
+                SetOrRemove(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", profile.DisableNonessentialTraffic ? "1" : null);
+                SetOrRemove(env, "DISABLE_PROMPT_CACHING", profile.DisablePromptCaching ? "1" : null);
+
+                if (env.Count > 0)
+                    root["env"] = env;
+                else
+                    root.Remove("env");
+
+                // 同步顶层 model 字段（部分版本 Claude Code 也读 settings.json 根节点的 model）
+                if (!string.IsNullOrWhiteSpace(effectivePrimary))
+                    root["model"] = effectivePrimary;
+                else
+                    root.Remove("model");
+
+                AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
+
+                var settings = LoadSettings();
+                int idx = settings.Providers.FindIndex(p => string.Equals(p.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0) settings.Providers[idx] = profile;
+                else settings.Providers.Add(profile);
+                settings.ActiveProviderId = profile.Id;
+                Directory.CreateDirectory(_toolDataDir);
+                AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(settings, JsonOptions));
+
+                return (true, $"已切换到「{profile.Name}」（已原子写入 ~/.claude/settings.json）");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error($"[claude-code] 切换 Provider 失败：{ex.Message}", ex);
+                return (false, $"切换失败：{ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>从当前 ~/.claude/settings.json 读取正在生效的第三方 API / 模型 / 上下文配置，便于一键导入保存为预设。</summary>
+    public ClaudeProviderProfile? ReadActiveEnvAsProfile(string? customName = null)
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(ClaudeSettingsPath)) return null;
+            var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+            var env = root["env"] as JsonObject;
+            string? baseUrl = env?["ANTHROPIC_BASE_URL"]?.GetValue<string>();
+            string? authToken = env?["ANTHROPIC_AUTH_TOKEN"]?.GetValue<string>()
+                                ?? env?["ANTHROPIC_API_KEY"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(baseUrl) && string.IsNullOrWhiteSpace(authToken))
+                return null;
+
+            string? primary = env?["ANTHROPIC_MODEL"]?.GetValue<string>() ?? root["model"]?.GetValue<string>();
+            string contextMode = "default";
+            if (!string.IsNullOrWhiteSpace(primary) && primary.Contains("[1m]", StringComparison.OrdinalIgnoreCase))
+            {
+                contextMode = "1m";
+                primary = primary.Replace("[1m]", "", StringComparison.OrdinalIgnoreCase)
+                                 .Replace("[1M]", "", StringComparison.OrdinalIgnoreCase)
+                                 .Trim();
+            }
+
+            static int? ParseInt(JsonObject? obj, string key)
+            {
+                var s = obj?[key]?.GetValue<string>();
+                return int.TryParse(s, out var n) ? n : null;
+            }
+
+            string defaultName = "当前导入配置";
+            if (!string.IsNullOrWhiteSpace(baseUrl) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))
+                defaultName = uri.Host;
+
+            return new ClaudeProviderProfile
+            {
+                Id = "prov-" + Guid.NewGuid().ToString("N")[..8],
+                Name = string.IsNullOrWhiteSpace(customName) ? defaultName : customName.Trim(),
+                IsOfficialSubscription = false,
+                BaseUrl = baseUrl,
+                AuthToken = authToken,
+                PrimaryModel = primary,
+                OpusModel = env?["ANTHROPIC_DEFAULT_OPUS_MODEL"]?.GetValue<string>(),
+                SonnetModel = env?["ANTHROPIC_DEFAULT_SONNET_MODEL"]?.GetValue<string>(),
+                FastModel = env?["ANTHROPIC_DEFAULT_HAIKU_MODEL"]?.GetValue<string>()
+                            ?? env?["ANTHROPIC_SMALL_FAST_MODEL"]?.GetValue<string>(),
+                SubagentModel = env?["CLAUDE_CODE_SUBAGENT_MODEL"]?.GetValue<string>(),
+                ContextWindowMode = contextMode,
+                AutoCompactPercent = ParseInt(env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
+                MaxOutputTokens = ParseInt(env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS"),
+                MaxThinkingTokens = ParseInt(env, "MAX_THINKING_TOKENS"),
+                ApiTimeoutMs = ParseInt(env, "API_TIMEOUT_MS"),
+                DisableNonessentialTraffic = env?["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]?.GetValue<string>() == "1",
+                DisablePromptCaching = env?["DISABLE_PROMPT_CACHING"]?.GetValue<string>() == "1",
+            };
+        }
+    }
+
+    /// <summary>将 OAuth PKCE 换取到的官方凭据直接写入 ~/.claude/.credentials.json 并保存为官方账号快照。</summary>
+    public ClaudeOfficialAccountSnapshot ImportOfficialOAuthCredentials(
+        string credentialsFileJson,
+        JsonObject? oauthAccountNode,
+        string? email,
+        string? orgName,
+        string? subscriptionType)
+    {
+        lock (_gate)
+        {
+            Directory.CreateDirectory(_claudeUserDir);
+            AtomicFile.WriteText(ClaudeCredentialsPath, credentialsFileJson);
+
+            if (oauthAccountNode is not null)
+            {
+                var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                globalRoot["oauthAccount"] = oauthAccountNode.DeepClone();
+                AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+            }
+
+            // 切回官方订阅模式（清空自定义 BaseUrl / Token）
+            var cfg = LoadSettings();
+            var official = cfg.Providers.FirstOrDefault(p => p.IsOfficialSubscription) ?? ClaudeProviderProfile.CreateOfficial();
+            ApplyProviderProfile(official);
+
+            var (_, _, snap) = CaptureCurrentOfficialAccount(string.IsNullOrWhiteSpace(email) ? null : email);
+            return snap ?? new ClaudeOfficialAccountSnapshot
+            {
+                Label = email ?? "Claude 官方账号",
+                Email = email ?? "",
+                OrganizationName = orgName ?? "",
+                SubscriptionType = (subscriptionType ?? "PRO").ToUpperInvariant(),
+                CredentialsFileJson = credentialsFileJson,
+                OAuthAccountNodeJson = oauthAccountNode?.ToJsonString(),
+            };
+        }
+    }
+
+    /// <summary>结合本机 ~/.claude/settings.json 真实生效状态判断某配置档是否处于激活中（避免未导入中转站时误标官方订阅为当前生效）。</summary>
+    public bool IsProfileActuallyActive(ClaudeProviderProfile profile, ClaudeCurrentAccountInfo current)
+    {
+        if (profile.IsOfficialSubscription)
+            return !current.IsThirdPartyApiMode;
+
+        if (!current.IsThirdPartyApiMode) return false;
+        var normCurrent = ClaudeCodeNetworkService.NormalizeBaseUrl(current.ActiveBaseUrl);
+        var normProf = ClaudeCodeNetworkService.NormalizeBaseUrl(profile.BaseUrl);
+        return !string.IsNullOrEmpty(normProf)
+               && string.Equals(normCurrent, normProf, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>探测本机 Claude Code 当前真实的账号登录态与 API 端点模式。</summary>
+    public ClaudeCurrentAccountInfo InspectCurrentAccountState()
+    {
+        lock (_gate)
+        {
+            var settingsRoot = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+            var env = settingsRoot["env"] as JsonObject;
+            string? baseUrl = env?["ANTHROPIC_BASE_URL"]?.GetValue<string>();
+            string? authToken = env?["ANTHROPIC_AUTH_TOKEN"]?.GetValue<string>()
+                                ?? env?["ANTHROPIC_API_KEY"]?.GetValue<string>();
+            string? model = env?["ANTHROPIC_MODEL"]?.GetValue<string>();
+            bool isThirdParty = !string.IsNullOrWhiteSpace(baseUrl) || !string.IsNullOrWhiteSpace(authToken);
+
+            // 读取官方 OAuth 登录信息（~/.claude.json 与 ~/.claude/.credentials.json）
+            string? email = null;
+            string? org = null;
+            string? subType = null;
+            bool hasCredFile = false;
+
+            if (File.Exists(ClaudeGlobalConfigPath))
+            {
+                try
+                {
+                    var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                    if (globalRoot["oauthAccount"] is JsonObject oa)
+                    {
+                        email = oa["emailAddress"]?.GetValue<string>();
+                        org = oa["organizationName"]?.GetValue<string>();
+                    }
+                }
+                catch { }
+            }
+
+            if (File.Exists(ClaudeCredentialsPath))
+            {
+                try
+                {
+                    var credRoot = ReadJsonObjectOrEmpty(ClaudeCredentialsPath);
+                    if (credRoot["claudeAiOauth"] is JsonObject oauth)
+                    {
+                        var accessToken = oauth["accessToken"]?.GetValue<string>();
+                        var refreshToken = oauth["refreshToken"]?.GetValue<string>();
+                        hasCredFile = !string.IsNullOrWhiteSpace(accessToken) || !string.IsNullOrWhiteSpace(refreshToken);
+                        subType = oauth["subscriptionType"]?.GetValue<string>();
+                    }
+                }
+                catch { }
+            }
+
+            bool hasOfficial = hasCredFile || !string.IsNullOrWhiteSpace(email);
+
+            if (isThirdParty)
+            {
+                string maskedToken = MaskSecret(authToken);
+                string endpoint = string.IsNullOrWhiteSpace(baseUrl) ? "Anthropic 官方端点（API Key）" : baseUrl;
+                var detail = $"端点：{endpoint} · Token：{maskedToken}"
+                             + (string.IsNullOrWhiteSpace(model) ? "" : $" · 模型：{model}");
+                return new ClaudeCurrentAccountInfo(
+                    IsThirdPartyApiMode: true,
+                    ModeDisplay: "API / 中转站模式",
+                    PrimaryIdentity: string.IsNullOrWhiteSpace(baseUrl) ? "自定义 API Key" : baseUrl,
+                    DetailSummary: detail,
+                    StatusKind: "info",
+                    HasOfficialCredentials: hasOfficial,
+                    OfficialEmail: email,
+                    OfficialOrg: org,
+                    SubscriptionType: subType,
+                    ActiveBaseUrl: baseUrl,
+                    ActiveModel: model);
+            }
+
+            if (hasOfficial)
+            {
+                string tier = string.IsNullOrWhiteSpace(subType) ? "官方订阅" : subType.ToUpperInvariant();
+                string identity = !string.IsNullOrWhiteSpace(email) ? email : "已登录 Anthropic 官方账号";
+                string detail = $"套餐：{tier}"
+                                + (string.IsNullOrWhiteSpace(org) ? "" : $" · 组织：{org}")
+                                + (hasCredFile ? " · 本机 OAuth 凭据已就绪" : " · 已识别账号记录");
+                return new ClaudeCurrentAccountInfo(
+                    IsThirdPartyApiMode: false,
+                    ModeDisplay: $"官方订阅 ({tier})",
+                    PrimaryIdentity: identity,
+                    DetailSummary: detail,
+                    StatusKind: "success",
+                    HasOfficialCredentials: true,
+                    OfficialEmail: email,
+                    OfficialOrg: org,
+                    SubscriptionType: subType,
+                    ActiveBaseUrl: null,
+                    ActiveModel: model);
+            }
+
+            return new ClaudeCurrentAccountInfo(
+                IsThirdPartyApiMode: false,
+                ModeDisplay: "未登录 / 未配置",
+                PrimaryIdentity: "尚未检测到 Claude Code 账号或 API Key",
+                DetailSummary: "请点击右侧「官方登录（CLI）」完成 OAuth 授权，或在下方添加并启用自定义 API / 中转站配置档。",
+                StatusKind: "warning",
+                HasOfficialCredentials: false,
+                OfficialEmail: null,
+                OfficialOrg: null,
+                SubscriptionType: null,
+                ActiveBaseUrl: null,
+                ActiveModel: model);
+        }
+    }
+
+    /// <summary>捕获当前本机 Claude Code 官方 OAuth 登录态并保存为可一键切换的账号快照。</summary>
+    public (bool Success, string Message, ClaudeOfficialAccountSnapshot? Snapshot) CaptureCurrentOfficialAccount(string? customLabel = null)
+    {
+        lock (_gate)
+        {
+            var current = InspectCurrentAccountState();
+            string? credJson = File.Exists(ClaudeCredentialsPath) ? File.ReadAllText(ClaudeCredentialsPath) : null;
+            string? oauthNodeJson = null;
+            if (File.Exists(ClaudeGlobalConfigPath))
+            {
+                try
+                {
+                    var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                    oauthNodeJson = globalRoot["oauthAccount"]?.ToJsonString();
+                }
+                catch { }
+            }
+
+            if (string.IsNullOrWhiteSpace(credJson) && string.IsNullOrWhiteSpace(oauthNodeJson))
+                return (false, "未检测到本机 Claude Code 官方登录凭据（~/.claude/.credentials.json 或 ~/.claude.json），请先登录官方账号", null);
+
+            var cfg = LoadSettings();
+            var email = current.OfficialEmail ?? "";
+            var label = !string.IsNullOrWhiteSpace(customLabel)
+                ? customLabel.Trim()
+                : (!string.IsNullOrWhiteSpace(email) ? email : $"官方账号 {cfg.OfficialAccounts.Count + 1}");
+
+            var existing = !string.IsNullOrWhiteSpace(email)
+                ? cfg.OfficialAccounts.FirstOrDefault(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase))
+                : null;
+
+            ClaudeOfficialAccountSnapshot snap;
+            if (existing is not null)
+            {
+                existing.Label = label;
+                existing.OrganizationName = current.OfficialOrg ?? existing.OrganizationName;
+                existing.SubscriptionType = string.IsNullOrWhiteSpace(current.SubscriptionType) ? existing.SubscriptionType : current.SubscriptionType.ToUpperInvariant();
+                existing.CredentialsFileJson = credJson;
+                existing.OAuthAccountNodeJson = oauthNodeJson;
+                existing.SavedAt = DateTimeOffset.UtcNow;
+                snap = existing;
+            }
+            else
+            {
+                snap = new ClaudeOfficialAccountSnapshot
+                {
+                    Id = "cc-acc-" + Guid.NewGuid().ToString("N")[..8],
+                    Label = label,
+                    Email = email,
+                    OrganizationName = current.OfficialOrg ?? "",
+                    SubscriptionType = string.IsNullOrWhiteSpace(current.SubscriptionType) ? "PRO/MAX" : current.SubscriptionType.ToUpperInvariant(),
+                    CredentialsFileJson = credJson,
+                    OAuthAccountNodeJson = oauthNodeJson,
+                    SavedAt = DateTimeOffset.UtcNow,
+                };
+                cfg.OfficialAccounts.Add(snap);
+            }
+
+            cfg.ActiveOfficialAccountId = snap.Id;
+            Directory.CreateDirectory(_toolDataDir);
+            AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
+            return (true, $"已保存 Claude 官方账号快照「{snap.Label}」", snap);
+        }
+    }
+
+    /// <summary>一键切换到已保存的 Claude 官方账号快照，并自动切回官方订阅模式。</summary>
+    public (bool Success, string Message) SwitchOfficialAccount(string snapshotId)
+    {
+        lock (_gate)
+        {
+            var cfg = LoadSettings();
+            var snap = cfg.OfficialAccounts.FirstOrDefault(a => string.Equals(a.Id, snapshotId, StringComparison.OrdinalIgnoreCase));
+            if (snap is null) return (false, "未找到该官方账号快照");
+
+            try
+            {
+                Directory.CreateDirectory(_claudeUserDir);
+                if (!string.IsNullOrWhiteSpace(snap.CredentialsFileJson))
+                    AtomicFile.WriteText(ClaudeCredentialsPath, snap.CredentialsFileJson);
+
+                if (!string.IsNullOrWhiteSpace(snap.OAuthAccountNodeJson))
+                {
+                    var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                    var parsedNode = JsonNode.Parse(snap.OAuthAccountNodeJson);
+                    if (parsedNode is not null)
+                    {
+                        globalRoot["oauthAccount"] = parsedNode;
+                        AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+                    }
+                }
+
+                // 清除第三方 API Key/BaseUrl 环境变量，切回官方模式
+                var official = cfg.Providers.FirstOrDefault(p => p.IsOfficialSubscription) ?? ClaudeProviderProfile.CreateOfficial();
+                ApplyProviderProfile(official);
+
+                cfg = LoadSettings();
+                cfg.ActiveOfficialAccountId = snap.Id;
+                AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
+                return (true, $"已切换 Claude Code 官方账号为「{snap.Label}」（重开 Claude CLI 会话即生效）");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"切换官方账号失败：{ex.Message}");
+            }
+        }
+    }
+
+    public (bool Success, string Message) DeleteOfficialAccount(string snapshotId)
+    {
+        lock (_gate)
+        {
+            var cfg = LoadSettings();
+            int removed = cfg.OfficialAccounts.RemoveAll(a => string.Equals(a.Id, snapshotId, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0) return (false, "未找到该账号快照");
+            if (string.Equals(cfg.ActiveOfficialAccountId, snapshotId, StringComparison.OrdinalIgnoreCase))
+                cfg.ActiveOfficialAccountId = null;
+            AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
+            return (true, "已删除该 Claude 官方账号快照");
+        }
+    }
+
+    private static string MaskSecret(string? secret)
+    {
+        if (string.IsNullOrWhiteSpace(secret)) return "未设置";
+        var s = secret.Trim();
+        if (s.Length <= 8) return "****";
+        return $"{s[..4]}…{s[^4..]}";
+    }
+
+    /// <summary>读取 statusLine 助手原子回传的最新实时配额与速率快照。</summary>
+    public ClaudeLiveTelemetrySnapshot? ReadLiveTelemetry()
+    {
+        try
+        {
+            if (!File.Exists(LiveTelemetryPath)) return null;
+            var text = File.ReadAllText(LiveTelemetryPath);
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            return JsonSerializer.Deserialize<ClaudeLiveTelemetrySnapshot>(text, JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 供 C# 直接处理单次 statusLine JSON 载荷（也供单元测试精确验证余量、tok/s 与状态栏渲染格式）。
+    /// </summary>
+    public string RenderStatusLineText(string stdinJson, ClaudeCodeEnhancementSettings options, double? computedTokPerSec = null)
+    {
+        if (string.IsNullOrWhiteSpace(stdinJson)) return "";
+        using var doc = JsonDocument.Parse(stdinJson);
+        var root = doc.RootElement;
+
+        string model = "Claude";
+        if (root.TryGetProperty("model", out var mObj) && mObj.ValueKind == JsonValueKind.Object)
+        {
+            model = TryGetString(mObj, "display_name") ?? TryGetString(mObj, "id") ?? "Claude";
+        }
+
+        double? ctxPct = null;
+        if (root.TryGetProperty("context_window", out var ctxObj) && ctxObj.ValueKind == JsonValueKind.Object)
+            ctxPct = TryGetDouble(ctxObj, "used_percentage");
+
+        double? fiveHUsed = null;
+        long? fiveHReset = null;
+        double? sevenDUsed = null;
+        long? sevenDReset = null;
+        if (root.TryGetProperty("rate_limits", out var rlObj) && rlObj.ValueKind == JsonValueKind.Object)
+        {
+            if (rlObj.TryGetProperty("five_hour", out var fh) && fh.ValueKind == JsonValueKind.Object)
+            {
+                fiveHUsed = TryGetDouble(fh, "used_percentage");
+                fiveHReset = TryGetInt64(fh, "resets_at");
+            }
+            if (rlObj.TryGetProperty("seven_day", out var sd) && sd.ValueKind == JsonValueKind.Object)
+            {
+                sevenDUsed = TryGetDouble(sd, "used_percentage");
+                sevenDReset = TryGetInt64(sd, "resets_at");
+            }
+        }
+
+        double? costUsd = null;
+        if (root.TryGetProperty("cost", out var costObj) && costObj.ValueKind == JsonValueKind.Object)
+            costUsd = TryGetDouble(costObj, "total_cost_usd");
+
+        var parts = new List<string> { $"[{model}]" };
+        if (options.ShowContextUsage && ctxPct.HasValue)
+            parts.Add($"Ctx {ctxPct.Value:0.#}%");
+
+        if (options.ShowTokensPerSec && computedTokPerSec is > 0.1)
+            parts.Add($"{computedTokPerSec.Value:0.0} tok/s");
+
+        bool hasQuota = false;
+        if (options.ShowQuotaBars && fiveHUsed.HasValue)
+        {
+            hasQuota = true;
+            double rem = Math.Clamp(100.0 - fiveHUsed.Value, 0.0, 100.0);
+            var cd = FormatResetCountdown(fiveHReset);
+            parts.Add(string.IsNullOrEmpty(cd) ? $"5H余量 {rem:0}%" : $"5H余量 {rem:0}%({cd})");
+        }
+        if (options.ShowQuotaBars && sevenDUsed.HasValue)
+        {
+            hasQuota = true;
+            double rem = Math.Clamp(100.0 - sevenDUsed.Value, 0.0, 100.0);
+            var cd = FormatResetCountdown(sevenDReset);
+            parts.Add(string.IsNullOrEmpty(cd) ? $"周余量 {rem:0}%" : $"周余量 {rem:0}%({cd})");
+        }
+
+        if (options.ShowSessionCost && costUsd.HasValue && (!hasQuota || costUsd.Value > 0))
+            parts.Add($"${costUsd.Value:0.000}");
+
+        return string.Join(" | ", parts);
+    }
+
+    /// <summary>扫描 ~/.claude/projects/**/*.jsonl 解析本地 Claude Code 会话用量与参考费用。</summary>
+    public IReadOnlyList<ClaudeSessionUsageRecord> ReadRecentSessions(int retentionDays = 30, int limit = 60)
+    {
+        var results = new List<ClaudeSessionUsageRecord>();
+        if (!Directory.Exists(ClaudeProjectsDirectory)) return results;
+
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-Math.Clamp(retentionDays, 1, 365));
+        IEnumerable<FileInfo> files;
+        try
+        {
+            files = new DirectoryInfo(ClaudeProjectsDirectory)
+                .EnumerateFiles("*.jsonl", SearchOption.AllDirectories)
+                .Where(f => f.LastWriteTimeUtc >= cutoff.UtcDateTime)
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Take(Math.Clamp(limit * 2, 20, 200))
+                .ToList();
+        }
+        catch
+        {
+            return results;
+        }
+
+        foreach (var file in files)
+        {
+            var parsed = ParseSessionJsonlFile(file);
+            if (parsed is not null)
+                results.Add(parsed);
+            if (results.Count >= limit) break;
+        }
+
+        return results.OrderByDescending(r => r.LastActiveAt).ToList();
+    }
+
+    public static ClaudeSessionUsageRecord? ParseSessionJsonlFile(FileInfo file)
+    {
+        try
+        {
+            string sessionId = Path.GetFileNameWithoutExtension(file.Name);
+            string projectName = file.Directory?.Name ?? "default";
+            string? title = null;
+            string primaryModel = "claude";
+            int turns = 0;
+            long totalIn = 0, totalCacheRead = 0, totalCacheWrite = 0, totalOut = 0;
+            double totalCost = 0;
+            DateTimeOffset? lastTs = null;
+            DateTimeOffset? prevUserOrAssistantTs = null;
+            double speedSum = 0;
+            int speedCount = 0;
+
+            using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            string? line;
+            while ((line = reader.ReadLine()) is not null)
+            {
+                if (string.IsNullOrWhiteSpace(line) || line[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    var type = TryGetString(root, "type");
+                    DateTimeOffset? ts = ParseTimestamp(TryGetString(root, "timestamp"));
+                    if (ts.HasValue && (lastTs is null || ts.Value > lastTs.Value))
+                        lastTs = ts.Value;
+
+                    if (string.Equals(type, "user", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (title is null && root.TryGetProperty("message", out var userMsg))
+                            title = ExtractUserTitle(userMsg);
+                        if (ts.HasValue) prevUserOrAssistantTs = ts.Value;
+                        continue;
+                    }
+
+                    if (!string.Equals(type, "assistant", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (!root.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    var model = TryGetString(msg, "model");
+                    if (!string.IsNullOrWhiteSpace(model)) primaryModel = model;
+
+                    if (!msg.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    long inTok = TryGetInt64(usage, "input_tokens") ?? 0;
+                    long outTok = TryGetInt64(usage, "output_tokens") ?? 0;
+                    long crTok = TryGetInt64(usage, "cache_read_input_tokens") ?? 0;
+                    long cwTok = TryGetInt64(usage, "cache_creation_input_tokens") ?? 0;
+                    if (inTok == 0 && outTok == 0 && crTok == 0 && cwTok == 0) continue;
+
+                    turns++;
+                    totalIn += inTok;
+                    totalOut += outTok;
+                    totalCacheRead += crTok;
+                    totalCacheWrite += cwTok;
+                    totalCost += EstimateAnthropicCostUsd(primaryModel, inTok, crTok, cwTok, outTok);
+
+                    if (ts.HasValue && prevUserOrAssistantTs.HasValue && outTok > 0)
+                    {
+                        double sec = (ts.Value - prevUserOrAssistantTs.Value).TotalSeconds;
+                        if (sec is >= 0.3 and <= 180)
+                        {
+                            double tps = outTok / sec;
+                            if (tps is >= 1 and <= 500)
+                            {
+                                speedSum += tps;
+                                speedCount++;
+                            }
+                        }
+                    }
+                    if (ts.HasValue) prevUserOrAssistantTs = ts.Value;
+                }
+                catch { /* skip malformed line */ }
+            }
+
+            if (turns == 0) return null;
+
+            return new ClaudeSessionUsageRecord(
+                SessionId: sessionId,
+                ProjectName: projectName,
+                Title: string.IsNullOrWhiteSpace(title) ? $"会话 {sessionId[..Math.Min(8, sessionId.Length)]}" : title,
+                PrimaryModel: primaryModel,
+                AssistantTurns: turns,
+                InputTokens: totalIn,
+                CacheReadTokens: totalCacheRead,
+                CacheWriteTokens: totalCacheWrite,
+                OutputTokens: totalOut,
+                AverageTokensPerSec: speedCount > 0 ? Math.Round(speedSum / speedCount, 1) : null,
+                EstimatedCostUsd: Math.Round(totalCost, 4),
+                LastActiveAt: lastTs ?? new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static double EstimateAnthropicCostUsd(string model, long input, long cacheRead, long cacheWrite, long output)
+    {
+        var m = (model ?? "").ToLowerInvariant();
+        // 每百万 Token 参考单价（USD）
+        double inRate, outRate, crRate, cwRate;
+        if (m.Contains("opus"))
+        {
+            inRate = 15.0; outRate = 75.0; crRate = 1.5; cwRate = 18.75;
+        }
+        else if (m.Contains("haiku"))
+        {
+            inRate = 0.8; outRate = 4.0; crRate = 0.08; cwRate = 1.0;
+        }
+        else
+        {
+            // Sonnet 系列默认口径
+            inRate = 3.0; outRate = 15.0; crRate = 0.3; cwRate = 3.75;
+        }
+        return (input * inRate + output * outRate + cacheRead * crRate + cacheWrite * cwRate) / 1_000_000.0;
+    }
+
+    private void WriteStatusLineOptionsLocked(ClaudeCodeEnhancementSettings settings)
+    {
+        var payload = new
+        {
+            showQuotaBars = settings.ShowQuotaBars,
+            showTokensPerSec = settings.ShowTokensPerSec,
+            showContextUsage = settings.ShowContextUsage,
+            showSessionCost = settings.ShowSessionCost,
+            theme = settings.Theme,
+            telemetryPath = LiveTelemetryPath,
+            speedStatePath = SpeedStatePath,
+        };
+        AtomicFile.WriteText(StatusLineOptionsPath, JsonSerializer.Serialize(payload, JsonOptions));
+    }
+
+    private void ApplyStatusLineStateLocked(ClaudeCodeEnhancementSettings settings)
+    {
+        if (!settings.StatusLineEnabled)
+        {
+            RestoreOriginalStatusLineLocked();
+            return;
+        }
+
+        EnsureHelperScriptsWrittenLocked();
+        Directory.CreateDirectory(_claudeUserDir);
+        var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+
+        // 首次启用前，备份用户原有的非托管 statusLine
+        if (!File.Exists(StatusLineBackupPath))
+        {
+            var existing = root["statusLine"];
+            bool isAlreadyManaged = existing is JsonObject slObj
+                && (slObj["command"]?.GetValue<string>() ?? "").Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase);
+
+            if (!isAlreadyManaged)
+            {
+                var backupObj = new JsonObject
+                {
+                    ["hadOriginal"] = existing is not null,
+                    ["original"] = existing?.DeepClone(),
+                };
+                AtomicFile.WriteText(StatusLineBackupPath, backupObj.ToJsonString(JsonOptions));
+            }
+        }
+
+        string command = BuildBestStatusLineCommand();
+        root["statusLine"] = new JsonObject
+        {
+            ["type"] = "command",
+            ["command"] = command,
+            ["padding"] = 1,
+        };
+        AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
+    }
+
+    private void RestoreOriginalStatusLineLocked()
+    {
+        if (!File.Exists(ClaudeSettingsPath)) return;
+        try
+        {
+            var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+            var existingCmd = (root["statusLine"] as JsonObject)?["command"]?.GetValue<string>() ?? "";
+            if (!existingCmd.Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            bool restored = false;
+            if (File.Exists(StatusLineBackupPath))
+            {
+                try
+                {
+                    var backup = JsonNode.Parse(File.ReadAllText(StatusLineBackupPath)) as JsonObject;
+                    if (backup is not null && backup["hadOriginal"]?.GetValue<bool>() == true && backup["original"] is not null)
+                    {
+                        root["statusLine"] = backup["original"]!.DeepClone();
+                        restored = true;
+                    }
+                }
+                catch { /* ignore corrupted backup */ }
+            }
+
+            if (!restored)
+                root.Remove("statusLine");
+
+            AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
+            try { if (File.Exists(StatusLineBackupPath)) File.Delete(StatusLineBackupPath); } catch { }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 还原 ~/.claude/settings.json statusLine 失败：{ex.Message}");
+        }
+    }
+
+    private string BuildBestStatusLineCommand()
+    {
+        var nodeExe = FindOnPath("node.exe");
+        if (!string.IsNullOrEmpty(nodeExe))
+            return $"node \"{NodeScriptPath}\"";
+        return $"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{PowerShellScriptPath}\"";
+    }
+
+    private static string? FindOnPath(string exeName)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                var full = Path.Combine(dir, exeName);
+                if (File.Exists(full)) return full;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private void EnsureHelperScriptsWrittenLocked()
+    {
+        Directory.CreateDirectory(_toolDataDir);
+        AtomicFile.WriteText(NodeScriptPath, NodeStatusLineScript);
+        AtomicFile.WriteText(PowerShellScriptPath, PowerShellStatusLineScript);
+    }
+
+    private static JsonObject ReadJsonObjectOrEmpty(string path)
+    {
+        if (!File.Exists(path)) return new JsonObject();
+        var text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text)) return new JsonObject();
+        return JsonNode.Parse(text) as JsonObject ?? new JsonObject();
+    }
+
+    private static string? TryGetString(JsonElement el, string prop)
+        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static double? TryGetDouble(JsonElement el, string prop)
+    {
+        if (!el.TryGetProperty(prop, out var v)) return null;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)) return d;
+        return null;
+    }
+
+    private static long? TryGetInt64(JsonElement el, string prop)
+    {
+        if (!el.TryGetProperty(prop, out var v)) return null;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n)) return n;
+        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d)) return (long)d;
+        return null;
+    }
+
+    private static DateTimeOffset? ParseTimestamp(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto))
+            return dto;
+        return null;
+    }
+
+    private static string? ExtractUserTitle(JsonElement msg)
+    {
+        if (msg.ValueKind == JsonValueKind.String)
+            return TrimTitle(msg.GetString());
+        if (msg.ValueKind == JsonValueKind.Object && msg.TryGetProperty("content", out var content))
+        {
+            if (content.ValueKind == JsonValueKind.String)
+                return TrimTitle(content.GetString());
+            if (content.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in content.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object
+                        && TryGetString(item, "type") == "text")
+                    {
+                        var t = TrimTitle(TryGetString(item, "text"));
+                        if (!string.IsNullOrWhiteSpace(t)) return t;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string? TrimTitle(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var clean = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (clean.StartsWith("<command", StringComparison.OrdinalIgnoreCase)) return null;
+        return clean.Length > 60 ? clean[..60] + "…" : clean;
+    }
+
+    public static string FormatResetCountdown(long? resetUnixSec)
+    {
+        if (!resetUnixSec.HasValue || resetUnixSec.Value <= 0) return "";
+        var diff = DateTimeOffset.FromUnixTimeSeconds(resetUnixSec.Value) - DateTimeOffset.UtcNow;
+        if (diff <= TimeSpan.Zero) return "即将重置";
+        if (diff.TotalDays >= 1) return $"{(int)diff.TotalDays}d{diff.Hours}h";
+        if (diff.TotalHours >= 1) return $"{(int)diff.TotalHours}h{diff.Minutes}m";
+        return $"{Math.Max(1, diff.Minutes)}m";
+    }
+
+    // ==================== 内置极速 statusLine 脚本（Node.js 优先 + PowerShell 原生兜底） ====================
+
+    private const string NodeStatusLineScript = """
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dir = path.dirname(fileURLToPath(import.meta.url));
+const optPath = path.join(__dir, 'statusline-options.json');
+let opts = { showQuotaBars: true, showTokensPerSec: true, showContextUsage: true, showSessionCost: true, theme: 'vivid' };
+try { opts = { ...opts, ...JSON.parse(fs.readFileSync(optPath, 'utf8')) }; } catch {}
+
+let raw = '';
+try { raw = fs.readFileSync(0, 'utf8'); } catch {}
+if (!raw.trim()) process.exit(0);
+
+let data = {};
+try { data = JSON.parse(raw); } catch { process.exit(0); }
+
+const nowMs = Date.now();
+const sessionId = data.session_id || data.sessionId || 'default';
+const modelName = data.model?.display_name || data.model?.id || 'Claude';
+const ctx = data.context_window || {};
+const totalOut = Number(ctx.total_output_tokens || 0);
+const totalIn = Number(ctx.total_input_tokens || 0);
+const ctxPct = typeof ctx.used_percentage === 'number' ? ctx.used_percentage : null;
+
+const rl = data.rate_limits || {};
+const fhUsed = typeof rl.five_hour?.used_percentage === 'number' ? rl.five_hour.used_percentage : null;
+const fhReset = rl.five_hour?.resets_at ? Number(rl.five_hour.resets_at) : null;
+const sdUsed = typeof rl.seven_day?.used_percentage === 'number' ? rl.seven_day.used_percentage : null;
+const sdReset = rl.seven_day?.resets_at ? Number(rl.seven_day.resets_at) : null;
+const costUsd = typeof data.cost?.total_cost_usd === 'number' ? data.cost.total_cost_usd : null;
+
+const statePath = opts.speedStatePath || path.join(__dir, 'speed-state.json');
+let prev = null;
+try { prev = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch {}
+
+let tokPerSec = prev && prev.sessionId === sessionId ? Number(prev.lastTps || 0) : 0;
+let peakTps = prev && prev.sessionId === sessionId ? Number(prev.peakTps || 0) : 0;
+if (prev && prev.sessionId === sessionId && totalOut > Number(prev.totalOut || 0)) {
+  const dt = (nowMs - Number(prev.tsMs || 0)) / 1000;
+  if (dt >= 0.15 && dt <= 120) {
+    const cur = (totalOut - Number(prev.totalOut || 0)) / dt;
+    if (cur >= 0.5 && cur <= 600) {
+      tokPerSec = Math.round(cur * 10) / 10;
+      if (tokPerSec > peakTps) peakTps = tokPerSec;
+    }
+  }
+}
+try {
+  const tmp = statePath + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ sessionId, totalOut, tsMs: nowMs, lastTps: tokPerSec, peakTps }));
+  fs.renameSync(tmp, statePath);
+} catch {}
+
+const telPath = opts.telemetryPath || path.join(__dir, 'live-telemetry.json');
+try {
+  const snap = {
+    observedAt: new Date(nowMs).toISOString(),
+    sessionId,
+    modelId: data.model?.id || null,
+    modelDisplayName: modelName,
+    contextUsedPercentage: ctxPct,
+    contextWindowSize: ctx.context_window_size || null,
+    totalInputTokens: totalIn,
+    totalOutputTokens: totalOut,
+    fiveHourUsedPercentage: fhUsed,
+    fiveHourResetsAtUnix: fhReset,
+    sevenDayUsedPercentage: sdUsed,
+    sevenDayResetsAtUnix: sdReset,
+    tokensPerSecond: tokPerSec > 0 ? tokPerSec : null,
+    peakTokensPerSecond: peakTps > 0 ? peakTps : null,
+    sessionCostUsd: costUsd,
+    transcriptPath: data.transcript_path || null
+  };
+  const tmp = telPath + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(snap));
+  fs.renameSync(tmp, telPath);
+} catch {}
+
+const useAnsi = opts.theme !== 'minimal';
+const c = (code, s) => useAnsi ? `\x1b[${code}m${s}\x1b[0m` : s;
+const fmtCountdown = (unix) => {
+  if (!unix) return '';
+  const diff = Math.floor(unix - nowMs / 1000);
+  if (diff <= 0) return '即将重置';
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  const m = Math.max(1, Math.floor((diff % 3600) / 60));
+  if (d >= 1) return `${d}d${h}h`;
+  if (h >= 1) return `${h}h${m}m`;
+  return `${m}m`;
+};
+const bar = (rem) => {
+  const filled = Math.round(Math.max(0, Math.min(100, rem)) / 20);
+  return '█'.repeat(filled) + '░'.repeat(5 - filled);
+};
+const qColor = (rem) => rem >= 50 ? '32' : rem >= 20 ? '33' : '31';
+
+const parts = [c('38;5;209;1', `✦ ${modelName}`)];
+if (opts.showContextUsage && ctxPct !== null) {
+  parts.push(c('36', `Ctx ${Math.round(ctxPct)}%`));
+}
+if (opts.showTokensPerSec && tokPerSec > 0) {
+  parts.push(c('35;1', `⚡ ${tokPerSec.toFixed(1)} tok/s`));
+}
+let hasQuota = false;
+if (opts.showQuotaBars && fhUsed !== null) {
+  hasQuota = true;
+  const rem = Math.max(0, Math.min(100, 100 - fhUsed));
+  const cd = fmtCountdown(fhReset);
+  const seg = opts.theme === 'vivid'
+    ? `5H ${bar(rem)} ${Math.round(rem)}%${cd ? `(${cd})` : ''}`
+    : `5H ${Math.round(rem)}%${cd ? `(${cd})` : ''}`;
+  parts.push(c(qColor(rem), seg));
+}
+if (opts.showQuotaBars && sdUsed !== null) {
+  hasQuota = true;
+  const rem = Math.max(0, Math.min(100, 100 - sdUsed));
+  const cd = fmtCountdown(sdReset);
+  parts.push(c(qColor(rem), `周 ${Math.round(rem)}%${cd ? `(${cd})` : ''}`));
+}
+if (opts.showSessionCost && costUsd !== null && (!hasQuota || costUsd > 0)) {
+  parts.push(c('33', `$${costUsd.toFixed(3)}`));
+}
+process.stdout.write(parts.join(c('90', ' · ')));
+""";
+
+    private const string PowerShellStatusLineScript = """
+$ErrorActionPreference = 'SilentlyContinue'
+$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$optPath = Join-Path $dir 'statusline-options.json'
+$opts = @{ showQuotaBars = $true; showTokensPerSec = $true; showContextUsage = $true; showSessionCost = $true; theme = 'vivid' }
+if (Test-Path $optPath) {
+    $loaded = Get-Content -Raw -Encoding UTF8 $optPath | ConvertFrom-Json
+    if ($loaded) {
+        if ($null -ne $loaded.showQuotaBars) { $opts.showQuotaBars = [bool]$loaded.showQuotaBars }
+        if ($null -ne $loaded.showTokensPerSec) { $opts.showTokensPerSec = [bool]$loaded.showTokensPerSec }
+        if ($null -ne $loaded.showContextUsage) { $opts.showContextUsage = [bool]$loaded.showContextUsage }
+        if ($null -ne $loaded.showSessionCost) { $opts.showSessionCost = [bool]$loaded.showSessionCost }
+        if ($loaded.theme) { $opts.theme = [string]$loaded.theme }
+    }
+}
+$raw = [Console]::In.ReadToEnd()
+if ([string]::IsNullOrWhiteSpace($raw)) { exit 0 }
+$data = $raw | ConvertFrom-Json
+if (-not $data) { exit 0 }
+
+$nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$sessionId = if ($data.session_id) { [string]$data.session_id } else { 'default' }
+$modelName = if ($data.model.display_name) { [string]$data.model.display_name } elseif ($data.model.id) { [string]$data.model.id } else { 'Claude' }
+$totalOut = if ($data.context_window.total_output_tokens) { [long]$data.context_window.total_output_tokens } else { 0 }
+$totalIn = if ($data.context_window.total_input_tokens) { [long]$data.context_window.total_input_tokens } else { 0 }
+$ctxPct = $data.context_window.used_percentage
+$fhUsed = $data.rate_limits.five_hour.used_percentage
+$fhReset = $data.rate_limits.five_hour.resets_at
+$sdUsed = $data.rate_limits.seven_day.used_percentage
+$sdReset = $data.rate_limits.seven_day.resets_at
+$costUsd = $data.cost.total_cost_usd
+
+$statePath = Join-Path $dir 'speed-state.json'
+$tokPerSec = 0.0
+$peakTps = 0.0
+if (Test-Path $statePath) {
+    $prev = Get-Content -Raw -Encoding UTF8 $statePath | ConvertFrom-Json
+    if ($prev -and $prev.sessionId -eq $sessionId) {
+        $tokPerSec = [double]$prev.lastTps
+        $peakTps = [double]$prev.peakTps
+        if ($totalOut -gt [long]$prev.totalOut) {
+            $dt = ($nowMs - [long]$prev.tsMs) / 1000.0
+            if ($dt -ge 0.15 -and $dt -le 120) {
+                $cur = ($totalOut - [long]$prev.totalOut) / $dt
+                if ($cur -ge 0.5 -and $cur -le 600) {
+                    $tokPerSec = [Math]::Round($cur, 1)
+                    if ($tokPerSec -gt $peakTps) { $peakTps = $tokPerSec }
+                }
+            }
+        }
+    }
+}
+@{ sessionId = $sessionId; totalOut = $totalOut; tsMs = $nowMs; lastTps = $tokPerSec; peakTps = $peakTps } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $statePath
+
+$telPath = Join-Path $dir 'live-telemetry.json'
+@{
+    observedAt = [DateTimeOffset]::UtcNow.ToString('o')
+    sessionId = $sessionId
+    modelId = $data.model.id
+    modelDisplayName = $modelName
+    contextUsedPercentage = $ctxPct
+    contextWindowSize = $data.context_window.context_window_size
+    totalInputTokens = $totalIn
+    totalOutputTokens = $totalOut
+    fiveHourUsedPercentage = $fhUsed
+    fiveHourResetsAtUnix = $fhReset
+    sevenDayUsedPercentage = $sdUsed
+    sevenDayResetsAtUnix = $sdReset
+    tokensPerSecond = if ($tokPerSec -gt 0) { $tokPerSec } else { $null }
+    peakTokensPerSecond = if ($peakTps -gt 0) { $peakTps } else { $null }
+    sessionCostUsd = $costUsd
+    transcriptPath = $data.transcript_path
+} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 $telPath
+
+$parts = [System.Collections.Generic.List[string]]::new()
+$parts.Add("✦ $modelName")
+if ($opts.showContextUsage -and $null -ne $ctxPct) { $parts.Add("Ctx $([Math]::Round([double]$ctxPct))%") }
+if ($opts.showTokensPerSec -and $tokPerSec -gt 0) { $parts.Add("⚡ $($tokPerSec.ToString('0.0')) tok/s") }
+$hasQuota = $false
+if ($opts.showQuotaBars -and $null -ne $fhUsed) {
+    $hasQuota = $true
+    $rem = [Math]::Max(0, [Math]::Min(100, [Math]::Round(100.0 - [double]$fhUsed)))
+    $parts.Add("5H余量 $rem%")
+}
+if ($opts.showQuotaBars -and $null -ne $sdUsed) {
+    $hasQuota = $true
+    $rem = [Math]::Max(0, [Math]::Min(100, [Math]::Round(100.0 - [double]$sdUsed)))
+    $parts.Add("周余量 $rem%")
+}
+if ($opts.showSessionCost -and $null -ne $costUsd -and (-not $hasQuota -or [double]$costUsd -gt 0)) {
+    $parts.Add("`$$(([double]$costUsd).ToString('0.000'))")
+}
+[Console]::Write(($parts -join ' · '))
+""";
+}

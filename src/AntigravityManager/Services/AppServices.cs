@@ -10,6 +10,8 @@ using Core.Accounts.Storage;
 using Core.Accounts.Switching;
 using Core.Common.Config;
 using Core.Common.Logging;
+using Core.Common.Tools;
+using Core.Common.Tools.ClaudeCode;
 using Core.Common.Utils;
 using Core.Enhancement;
 using Core.Enhancement.Injection;
@@ -28,6 +30,8 @@ public static class AppServices
 {
     public static AppConfig Config { get; private set; } = new();
     public static ConfigStore ConfigStore { get; private set; } = null!;
+    public static ToolPluginSettingsStore ToolPlugins { get; private set; } = null!;
+    public static ClaudeCodePluginService ClaudeCodePlugin { get; private set; } = null!;
     public static AccountStore AccountStore { get; private set; } = null!;
     public static QuotaRefresher QuotaRefresher { get; private set; } = null!;
     public static SwitchService SwitchService { get; private set; } = null!;
@@ -64,6 +68,7 @@ public static class AppServices
 
     public static bool NativeBinariesPresent { get; private set; }
     public static event Action? ConfigSaved;
+    public static event Action? PluginsChanged;
 
     public static void Initialize()
     {
@@ -73,6 +78,9 @@ public static class AppServices
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
+        ToolPlugins = new ToolPluginSettingsStore(AppPaths.DataDirectory);
+        ToolPlugins.EnsureInitializedAndMigrate(Config);
+        ClaudeCodePlugin = new ClaudeCodePluginService(ToolPlugins.GetToolDirectory(ToolPluginRegistry.ClaudeCodeId));
         Config.QuickLaunch ??= new QuickLaunchConfig();
         Config.QuickLaunch.EnsureInitialized();
         int retentionDays = Config.General.EffectiveDataRetentionDays;
@@ -92,7 +100,7 @@ public static class AppServices
         Aio = new AioInterop();
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
         ConnectionTracker = new ProxyConnectionTracker();
-        ConnectionTracker.UpdateCustomBrands(Config.QuickLaunch);
+        SyncInstalledToolsToMonitors();
         Proxy = new ProxyController(Aio, DriverService, connectionTracker: ConnectionTracker);
         TrafficStats = new TrafficStatsService(Aio);
         TrafficHistory = new TrafficHistoryStore(AppPaths.DataDirectory);
@@ -104,6 +112,72 @@ public static class AppServices
 
         // 切号会关闭并重新拉起客户端：拉起时沿用快速启动的参数规则，增强开启的话调试端口不会丢
         Core.Accounts.Switching.ProcessKiller.LaunchArgumentsProvider = ClientLauncherService.DebugPortArgumentsFor;
+    }
+
+    public static IReadOnlyList<ToolManifest> GetInstalledTools()
+        => ToolPluginRegistry.GetInstalledManifests(Config);
+
+    public static Dictionary<string, ToolPluginLocalSettings> LoadInstalledToolSettingsMap()
+    {
+        var map = new Dictionary<string, ToolPluginLocalSettings>(StringComparer.OrdinalIgnoreCase);
+        if (ToolPlugins is null) return map;
+        foreach (var tool in GetInstalledTools())
+            map[tool.Id] = ToolPlugins.LoadToolSettings(tool.Id, Config);
+        return map;
+    }
+
+    public static bool InstallToolPlugin(string toolId)
+    {
+        if (ToolPlugins is null || Config is null) return false;
+        if (!ToolPlugins.InstallTool(Config, toolId)) return false;
+        SaveConfig();
+        SyncInstalledToolsToMonitors();
+        if (string.Equals(toolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase))
+            _ = RestartEnhancementAsync();
+        NotifyPluginsChanged();
+        return true;
+    }
+
+    public static bool UninstallToolPlugin(string toolId, bool deleteLocalData)
+    {
+        if (ToolPlugins is null || Config is null) return false;
+
+        // 卸载前执行各插件环境无痕还原钩子
+        if (string.Equals(toolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase))
+            ClaudeCodePlugin?.RestoreStatusLineForUninstall();
+        if (string.Equals(toolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase))
+            _ = SetEnhancementSettingsAsync([("enabled", JsonValue.Create(false))]);
+
+        if (!ToolPlugins.UninstallTool(Config, toolId, deleteLocalData)) return false;
+        SaveConfig();
+        SyncInstalledToolsToMonitors();
+        NotifyPluginsChanged();
+        return true;
+    }
+
+    public static CustomToolPluginConfig AddCustomToolPlugin(CustomToolPluginConfig custom)
+    {
+        var added = ToolPlugins.AddCustomTool(Config, custom);
+        SaveConfig();
+        SyncInstalledToolsToMonitors();
+        NotifyPluginsChanged();
+        return added;
+    }
+
+    private static void SyncInstalledToolsToMonitors()
+    {
+        var installed = GetInstalledTools();
+        var localMap = LoadInstalledToolSettingsMap();
+        ConnectionTracker?.UpdateInstalledTools(installed, localMap);
+        ConnectionTracker?.UpdateCustomBrands(Config?.QuickLaunch);
+        AiTelemetryClassifier.UpdatePluginRules(installed);
+    }
+
+    private static void NotifyPluginsChanged()
+    {
+        Core.Common.Discovery.ClientDiscoveryService.InvalidateCache();
+        try { PluginsChanged?.Invoke(); }
+        catch (Exception ex) { AppLog.Warn($"[tools] 通知插件变更失败：{ex.Message}"); }
     }
 
     private static void InitializeEnhancement()
@@ -318,7 +392,7 @@ public static class AppServices
     {
         Config.QuickLaunch ??= new QuickLaunchConfig();
         Config.QuickLaunch.EnsureInitialized();
-        ConnectionTracker?.UpdateCustomBrands(Config.QuickLaunch);
+        SyncInstalledToolsToMonitors();
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
         ApplyDataRetentionPolicy(logSummary: false);
         QuotaRefresher = BuildRefresher();

@@ -279,16 +279,64 @@ public class ConnectionMonitorTests
     }
 
     [Fact]
-    public void QuickLaunchConfig_EnsureInitialized_SeedsThreeBuiltinBrands()
+    public void QuickLaunchConfig_EnsureInitialized_SeedsDefaultTwoCoreBrands()
     {
         var cfg = new Core.Common.Config.QuickLaunchConfig();
         cfg.EnsureInitialized();
 
-        Assert.Equal(3, cfg.Brands.Count);
-        Assert.Equal(new[] { "Antigravity", "Claude", "Codex" }, cfg.Brands.Select(b => b.Name).ToArray());
+        Assert.Equal(2, cfg.Brands.Count);
+        Assert.Equal(new[] { "Antigravity", "Claude Code" }, cfg.Brands.Select(b => b.Name).ToArray());
         Assert.Equal(3, cfg.Brands[0].Items.Count);
         Assert.Equal(2, cfg.Brands[1].Items.Count);
-        Assert.Equal(2, cfg.Brands[2].Items.Count);
+    }
+
+    [Fact]
+    public void ProxyRuleComposer_ComposeForPlugins_OnlyIncludesInstalledAndEnabledTools()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "agm-plugin-proxy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var cfg = new Core.Common.Config.AppConfig();
+            Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+            var store = new Core.Common.Tools.ToolPluginSettingsStore(tmp);
+            store.EnsureInitializedAndMigrate(cfg);
+
+            // 默认仅安装 Antigravity 与 Claude Code，未安装 Codex
+            var installed = Core.Common.Tools.ToolPluginRegistry.GetInstalledManifests(cfg);
+            Assert.DoesNotContain(installed, t => t.Id == Core.Common.Tools.ToolPluginRegistry.CodexId);
+
+            var localMap = installed.ToDictionary(
+                t => t.Id,
+                t => store.LoadToolSettings(t.Id, cfg),
+                StringComparer.OrdinalIgnoreCase);
+
+            var emptyDiscoveries = new Dictionary<string, Core.Common.Discovery.ClientTargetDiscovery>(StringComparer.OrdinalIgnoreCase);
+            var composedDefault = Core.Proxy.Rules.ProxyRuleComposer.ComposeForPlugins(
+                cfg.Proxy, installed, localMap, emptyDiscoveries, @"D:\Apps\AntigravityManager.exe");
+
+            Assert.Contains(composedDefault.Handle, r => r.Source.Contains("Antigravity"));
+            Assert.DoesNotContain(composedDefault.Handle, r => r.Source.Contains("Codex"));
+
+            // 安装 Codex 后立即生成 Codex 代理规则；卸载后立即移除
+            Assert.True(store.InstallTool(cfg, Core.Common.Tools.ToolPluginRegistry.CodexId));
+            var installedWithCodex = Core.Common.Tools.ToolPluginRegistry.GetInstalledManifests(cfg);
+            var localMapWithCodex = installedWithCodex.ToDictionary(
+                t => t.Id,
+                t => store.LoadToolSettings(t.Id, cfg),
+                StringComparer.OrdinalIgnoreCase);
+            var composedWithCodex = Core.Proxy.Rules.ProxyRuleComposer.ComposeForPlugins(
+                cfg.Proxy, installedWithCodex, localMapWithCodex, emptyDiscoveries, @"D:\Apps\AntigravityManager.exe");
+            Assert.Contains(composedWithCodex.Handle, r => r.Source.Contains("Codex"));
+
+            Assert.True(store.UninstallTool(cfg, Core.Common.Tools.ToolPluginRegistry.CodexId, deleteLocalData: true));
+            var afterUninstall = Core.Common.Tools.ToolPluginRegistry.GetInstalledManifests(cfg);
+            Assert.DoesNotContain(afterUninstall, t => t.Id == Core.Common.Tools.ToolPluginRegistry.CodexId);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
     }
 
     [Fact]

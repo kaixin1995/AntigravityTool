@@ -7,6 +7,22 @@ namespace AntigravityManager.App.ViewModels;
 
 public partial class SettingsViewModel : ObservableObject
 {
+    public LogsViewModel? Logs { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsGeneralTab))]
+    [NotifyPropertyChangedFor(nameof(IsLogsTab))]
+    private string _activeSubTab = "general";
+
+    public bool IsGeneralTab => !string.Equals(ActiveSubTab, "logs", StringComparison.OrdinalIgnoreCase);
+    public bool IsLogsTab => string.Equals(ActiveSubTab, "logs", StringComparison.OrdinalIgnoreCase);
+
+    [RelayCommand]
+    public void SetSubTab(string? tab)
+    {
+        ActiveSubTab = string.Equals(tab, "logs", StringComparison.OrdinalIgnoreCase) ? "logs" : "general";
+    }
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsDark))]
     [NotifyPropertyChangedFor(nameof(IsLight))]

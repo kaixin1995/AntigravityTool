@@ -43,6 +43,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly Action<ProxyState>? _proxyStateHandler;
     private readonly Action<string>? _proxyHealthHandler;
     private readonly Action<EnhancementStatus>? _enhancementStatusHandler;
+    private readonly Action? _pluginsChangedHandler;
     private int _disposed;
 
     public DashboardViewModel Dashboard { get; }
@@ -51,6 +52,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public ConnectionsViewModel Connections { get; }
     public EnhancementViewModel Enhancement { get; }
     public PricingViewModel Pricing { get; }
+    public PluginsViewModel Plugins { get; }
     public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
 
@@ -64,6 +66,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsConnectionsPage))]
     [NotifyPropertyChangedFor(nameof(IsEnhancementPage))]
     [NotifyPropertyChangedFor(nameof(IsPricingPage))]
+    [NotifyPropertyChangedFor(nameof(IsPluginsPage))]
     [NotifyPropertyChangedFor(nameof(IsLogsPage))]
     [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
     private string _currentPageKey = "dashboard";
@@ -145,6 +148,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public bool IsConnectionsPage => CurrentPageKey == "connections";
     public bool IsEnhancementPage => CurrentPageKey == "enhancement";
     public bool IsPricingPage => CurrentPageKey == "pricing";
+    public bool IsPluginsPage => CurrentPageKey == "plugins";
     public bool IsLogsPage => CurrentPageKey == "logs";
     public bool IsSettingsPage => CurrentPageKey == "settings";
 
@@ -158,6 +162,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ConnectionsViewModel connections,
         EnhancementViewModel enhancement,
         PricingViewModel pricing,
+        PluginsViewModel plugins,
         LogsViewModel logs,
         SettingsViewModel settings)
     {
@@ -167,8 +172,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Connections = connections;
         Enhancement = enhancement;
         Pricing = pricing;
+        Plugins = plugins;
         Logs = logs;
         Settings = settings;
+        Settings.Logs = logs;
         _currentView = dashboard;
 
         Dashboard.NavigateRequested += Navigate;
@@ -206,6 +213,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (ev.PropertyName == nameof(AccountsViewModel.TotalCount))
                 AccountCount = Accounts.TotalCount;
         };
+
+        _pluginsChangedHandler = () => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            RebuildQuickLaunchBrands();
+            _ = RefreshInstalledClientsAsync(forceRefresh: true);
+        });
+        AppServices.PluginsChanged += _pluginsChangedHandler;
 
         RebuildQuickLaunchBrands();
     }
@@ -402,8 +417,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
             "claude-cli" => (ClaudeCliExePath, IsClaudeCliInstalled, ClaudeCliLaunchTooltip),
             "codex-desktop" => (CodexDesktopExePath, IsCodexDesktopInstalled, CodexDesktopLaunchTooltip),
             "codex-cli" => (CodexCliExePath, IsCodexCliInstalled, CodexCliLaunchTooltip),
-            _ => (null, false, $"尚未配置「{item.Label}」可执行文件路径，请点击右上角「管理」指定"),
+            _ => ResolvePluginTargetQuickPath(item),
         };
+    }
+
+    private (string? Path, bool IsInstalled, string UnavailableTip) ResolvePluginTargetQuickPath(QuickLaunchItemConfig item)
+    {
+        var target = Core.Common.Tools.ToolPluginRegistry.GetAllAvailableManifests(AppServices.Config)
+            .SelectMany(m => m.Targets)
+            .FirstOrDefault(t => string.Equals(t.TargetKey, item.Id, StringComparison.OrdinalIgnoreCase));
+        if (target is not null)
+        {
+            var local = AppServices.ToolPlugins?.LoadToolSettings(target.ToolId, AppServices.Config);
+            string? manual = local?.Targets.TryGetValue(target.TargetKey, out var tCfg) == true ? tCfg.ManualPath : null;
+            var disc = ClientDiscoveryService.DiscoverGenericTarget(target, manual);
+            if (disc.IsFound && !string.IsNullOrWhiteSpace(disc.PrimaryPath))
+                return (disc.PrimaryPath, true, "");
+            return (null, false, $"本机未检测到 {target.DisplayName}（可在「进程代理」页手动指定路径）");
+        }
+        return (null, false, $"尚未配置「{item.Label}」可执行文件路径，请点击右上角「管理」指定");
     }
 
     private static Brush ParseFrozenBrushSafe(string? hex)
@@ -529,6 +561,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Connections.Dispose();
         Enhancement.Dispose();
+        Plugins.Dispose();
+        if (_pluginsChangedHandler is not null)
+            AppServices.PluginsChanged -= _pluginsChangedHandler;
         if (_enhancementStatusHandler is not null)
             AppServices.EnhancementStatusChanged -= _enhancementStatusHandler;
         if (AppServices.Proxy is not null)
@@ -541,14 +576,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void Navigate(string page)
     {
-        var key = page?.ToLowerInvariant() switch
+        var raw = page?.ToLowerInvariant();
+        if (raw == "logs")
+        {
+            Settings.SetSubTab("logs");
+            CurrentPageKey = "settings";
+            CurrentView = Settings;
+            Connections.SetActive(false);
+            return;
+        }
+
+        var key = raw switch
         {
             "accounts" => "accounts",
             "proxy" => "proxy",
             "connections" => "connections",
             "enhancement" => "enhancement",
             "pricing" => "pricing",
-            "logs" => "logs",
+            "plugins" => "plugins",
             "settings" => "settings",
             _ => "dashboard",
         };
@@ -560,7 +605,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             "connections" => Connections,
             "enhancement" => Enhancement,
             "pricing" => Pricing,
-            "logs" => Logs,
+            "plugins" => Plugins,
             "settings" => Settings,
             _ => Dashboard,
         };
@@ -570,7 +615,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (CurrentView is AccountsViewModel) _ = Accounts.RefreshAsync();
         if (CurrentView is ProxyViewModel) ProxyVm.Refresh();
         if (CurrentView is PricingViewModel) Pricing.Refresh();
-        if (CurrentView is SettingsViewModel) Settings.ReloadFromConfig();
+        if (CurrentView is PluginsViewModel) Plugins.Refresh();
+        if (CurrentView is SettingsViewModel)
+        {
+            Settings.SetSubTab("general");
+            Settings.ReloadFromConfig();
+        }
     }
 
     [RelayCommand]

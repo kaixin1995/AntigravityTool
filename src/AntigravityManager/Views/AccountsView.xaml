@@ -15,10 +15,41 @@
     <Grid Margin="30,10,30,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
+
+        <!-- 顶部已安装工具账号切换胶囊 -->
+        <Grid Grid.Row="0" Margin="0,0,0,12"
+              Visibility="{Binding ShowToolSwitcher, Converter={StaticResource BoolToVisibility}}">
+            <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                    BorderThickness="1" CornerRadius="10" Padding="3" HorizontalAlignment="Left">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctToolTab" Padding="14,5.5" FontSize="12.5"
+                                 Content="Antigravity 账号"
+                                 Visibility="{Binding IsAntigravityInstalled, Converter={StaticResource BoolToVisibility}}"
+                                 IsChecked="{Binding IsAntigravityTab, Mode=OneWay}"
+                                 Command="{Binding SelectAccountToolCommand}" CommandParameter="antigravity"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctToolTab" Padding="14,5.5" FontSize="12.5"
+                                 Content="Claude Code 账号与配置"
+                                 Visibility="{Binding IsClaudeCodeInstalled, Converter={StaticResource BoolToVisibility}}"
+                                 IsChecked="{Binding IsClaudeCodeTab, Mode=OneWay}"
+                                 Command="{Binding SelectAccountToolCommand}" CommandParameter="claude-code"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Claude Code 账号与 API Provider 管理面板 -->
+        <conv:ClaudeCodeAccountsPanel Grid.Row="1" DataContext="{Binding ClaudeCode}"
+                                      Visibility="{Binding DataContext.IsClaudeCodeTab, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVisibility}}"/>
+
+        <!-- Antigravity 账号管理原完整工作台 -->
+        <Grid Grid.Row="1" Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
 
         <!-- 标题 + 操作栏 -->
         <Grid Grid.Row="0" Margin="0,0,0,12">
@@ -565,6 +596,7 @@
                                HorizontalAlignment="Center" Margin="0,6,0,0"/>
                 </StackPanel>
             </Border>
-        </Border>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

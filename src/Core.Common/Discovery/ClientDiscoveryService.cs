@@ -904,12 +904,13 @@ public static partial class ClientDiscoveryService
             }
         }
 
-        // 3. Microsoft Store MSIX 包（OpenAI.Codex_*）
+        // 3. Microsoft Store MSIX 包（严格匹配 OpenAI.Codex，排除 OpenAI.CodexPrimaryRuntime 依赖包）
         if (OperatingSystem.IsWindows())
         {
             ScanAppxPackages(
-                pkgName => pkgName.StartsWith("OpenAI.Codex", StringComparison.OrdinalIgnoreCase),
-                new[] { @"app\Codex.exe", "Codex.exe", @"app\codex.exe", "codex.exe" },
+                pkgName => pkgName.Equals("OpenAI.Codex", StringComparison.OrdinalIgnoreCase)
+                           || pkgName.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase),
+                new[] { @"app\ChatGPT.exe", @"app\Codex.exe", "Codex.exe", @"app\codex.exe", "codex.exe" },
                 TryAddFileOrDir);
 
             ScanUninstallRegistryByKeyword(
@@ -1177,6 +1178,19 @@ public static partial class ClientDiscoveryService
                             codexCli++;
                             if (codexCliPid == 0) codexCliPid = p.Id;
                         }
+                        continue;
+                    }
+
+                    // OpenAI.Codex MSIX 桌面端主进程实际文件名为 app\ChatGPT.exe
+                    if (string.Equals(name, "ChatGPT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? exe = null;
+                        try { exe = p.MainModule?.FileName; } catch { }
+                        if (IsCodexDesktopPath(exe))
+                        {
+                            codexDesktop++;
+                            if (codexDesktopPid == 0) codexDesktopPid = p.Id;
+                        }
                     }
                 }
             }
@@ -1254,6 +1268,14 @@ public static partial class ClientDiscoveryService
         foreach (var rootFolder in packageDirs)
         {
             bool foundExe = false;
+            // 优先从 AppxManifest.xml 读取真实的 <Application Executable="..."/>（例如 OpenAI.Codex 主程序为 app\ChatGPT.exe）
+            var manifestExe = TryResolveAppxManifestPrimaryExecutable(rootFolder);
+            if (!string.IsNullOrEmpty(manifestExe) && File.Exists(manifestExe))
+            {
+                onFound(manifestExe);
+                foundExe = true;
+            }
+
             foreach (var rel in candidateRelativeExes)
             {
                 var full = Path.Combine(rootFolder, rel);
@@ -1265,6 +1287,76 @@ public static partial class ClientDiscoveryService
             }
             if (!foundExe && Directory.Exists(rootFolder))
                 onFound(rootFolder);
+        }
+    }
+
+    /// <summary>从 MSIX 包根目录的 AppxManifest.xml 解析主应用 Executable 绝对路径（优先 Id="App"）。</summary>
+    public static string? TryResolveAppxManifestPrimaryExecutable(string? packageRootFolder)
+    {
+        if (string.IsNullOrWhiteSpace(packageRootFolder)) return null;
+        try
+        {
+            var manifestPath = Path.Combine(packageRootFolder, "AppxManifest.xml");
+            if (!File.Exists(manifestPath)) return null;
+            var doc = System.Xml.Linq.XDocument.Load(manifestPath);
+            var apps = doc.Descendants().Where(e => e.Name.LocalName == "Application").ToList();
+            var primary = apps.FirstOrDefault(a => string.Equals((string?)a.Attribute("Id"), "App", StringComparison.OrdinalIgnoreCase))
+                          ?? apps.FirstOrDefault(a => !string.IsNullOrWhiteSpace((string?)a.Attribute("Executable")));
+            var rel = (string?)primary?.Attribute("Executable");
+            if (string.IsNullOrWhiteSpace(rel)) return null;
+            var full = Path.Combine(packageRootFolder, rel.Replace('/', Path.DirectorySeparatorChar));
+            return File.Exists(full) ? full : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// 解析位于 WindowsApps 下的 MSIX 应用的 AppUserModelId（格式：PackageFamilyName!ApplicationId），
+    /// 供通过 explorer.exe shell:AppsFolder\{AUMID} 稳定拉起 Store / MSIX 桌面应用（如 OpenAI.Codex）。
+    /// </summary>
+    public static string? TryResolveMsixAppUserModelId(string? exeOrDirPath)
+    {
+        if (string.IsNullOrWhiteSpace(exeOrDirPath)) return null;
+        var trimmed = exeOrDirPath.Trim().Trim('"');
+        if (!trimmed.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        try
+        {
+            // 向上回溯找到包含 AppxManifest.xml 的包根目录
+            var cur = Directory.Exists(trimmed) ? trimmed : Path.GetDirectoryName(trimmed);
+            string? pkgRoot = null;
+            for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                if (File.Exists(Path.Combine(cur, "AppxManifest.xml")))
+                {
+                    pkgRoot = cur;
+                    break;
+                }
+                cur = Path.GetDirectoryName(cur);
+            }
+            if (string.IsNullOrEmpty(pkgRoot)) return null;
+
+            // 包目录名通常为 <PackageName>_<Version>_<Arch>_<ResourceId>_<PublisherId>，PackageFamilyName = <PackageName>_<PublisherId>
+            var folderName = Path.GetFileName(pkgRoot.TrimEnd('\\', '/'));
+            int firstUnderscore = folderName.IndexOf('_');
+            int lastUnderscore = folderName.LastIndexOf('_');
+            if (firstUnderscore <= 0 || lastUnderscore <= firstUnderscore || lastUnderscore >= folderName.Length - 1)
+                return null;
+            string packageFamilyName = $"{folderName[..firstUnderscore]}_{folderName[(lastUnderscore + 1)..]}";
+
+            var doc = System.Xml.Linq.XDocument.Load(Path.Combine(pkgRoot, "AppxManifest.xml"));
+            var apps = doc.Descendants().Where(e => e.Name.LocalName == "Application").ToList();
+            var primary = apps.FirstOrDefault(a => string.Equals((string?)a.Attribute("Id"), "App", StringComparison.OrdinalIgnoreCase))
+                          ?? apps.FirstOrDefault(a => !string.IsNullOrWhiteSpace((string?)a.Attribute("Id")));
+            var appId = (string?)primary?.Attribute("Id");
+            if (string.IsNullOrWhiteSpace(appId)) return null;
+
+            return $"{packageFamilyName}!{appId}";
+        }
+        catch
+        {
+            return null;
         }
     }
 

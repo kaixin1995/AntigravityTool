@@ -435,10 +435,23 @@ public class EnhancementAppTests
 
                         var main = (MainViewModel)window.DataContext;
                         FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
-                        foreach (string page in new[] { "proxy", "connections", "enhancement", "pricing" })
+                        foreach (string page in new[] { "accounts", "proxy", "connections", "enhancement", "pricing", "plugins" })
                         {
                             main.Navigate(page);
-                            if (page == "pricing")
+                            if (page == "accounts")
+                            {
+                                main.Accounts.SelectAccountTool("claude-code");
+                                main.Accounts.ClaudeCode!.ShowOAuthLoginPanel = true;
+                                main.Accounts.ClaudeCode!.ShowAddProviderForm = true;
+                                window.UpdateLayout();
+                                var acctView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                Assert.Equal(typeof(AccountsView), acctView.GetType());
+                                CheckPage(acctView, size, "accounts/claude-code", problems);
+                                main.Accounts.ClaudeCode!.ShowOAuthLoginPanel = false;
+                                main.Accounts.ClaudeCode!.ShowAddProviderForm = false;
+                                main.Accounts.SelectAccountTool("antigravity");
+                            }
+                            else if (page == "pricing")
                             {
                                 AddSampleSessions(main.Pricing);
                                 foreach (string tab in new[] { "overview", "sessions", "requests", "errors", "rates" })
@@ -467,12 +480,25 @@ public class EnhancementAppTests
                                 Assert.Equal(typeof(ProxyView), proxyView.GetType());
                                 CheckPage(proxyView, size, page, problems);
                             }
+                            else if (page == "plugins")
+                            {
+                                window.UpdateLayout();
+                                var pluginsView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                Assert.Equal(typeof(PluginsView), pluginsView.GetType());
+                                CheckPage(pluginsView, size, page, problems);
+                            }
                             else
                             {
+                                main.Enhancement.SelectEnhancementTool("antigravity");
                                 window.UpdateLayout();
                                 var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
                                 Assert.Equal(typeof(EnhancementView), view.GetType());
                                 CheckPage(view, size, page, problems);
+
+                                main.Enhancement.SelectEnhancementTool("claude-code");
+                                window.UpdateLayout();
+                                CheckPage(view, size, "enhancement/claude-code", problems);
+                                main.Enhancement.SelectEnhancementTool("antigravity");
                             }
                             // 被选中的导航项是半粗体、字更宽：换一页就把侧栏再量一遍，让最长的那一项也在选中态下被检查到
                             CheckSidebar(window, size + "/" + page, problems);
@@ -575,18 +601,27 @@ public class EnhancementAppTests
     {
         connections.IsProxyActive = true;
         connections.ProxyModeBadgeText = "透明代理运行中";
-        connections.PlatformRoutes[0].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
-            "antigravity", "Antigravity (Google)", "daily-cloudcode-pa.googleapis.com", true,
-            "透明代理桥 → SOCKS5 127.0.0.1:10808", "142.250.188.106", "US", "澳大利亚 (AU)", "SYD",
-            "AI 专线组 → 美国西雅图原生住宅节点 01 [DOMAIN-SUFFIX:googleapis.com]", 128, "Google API 隧道畅通（HTTP 404）"));
-        connections.PlatformRoutes[1].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
-            "claude", "Claude (Anthropic)", "claude.ai", true,
-            "透明代理桥 → SOCKS5 127.0.0.1:10808", "104.28.192.15", "US", "美国 (US)", "SJC",
-            "Claude 专属组 → 硅谷解锁节点 03", 94, "claude.ai 连通正常（边缘节点 SJC）"));
-        connections.PlatformRoutes[2].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
-            "codex", "Codex (OpenAI)", "chatgpt.com", false,
-            "透明代理桥 → SOCKS5 127.0.0.1:10808", null, null, null, null,
-            null, 6500, "连接 chatgpt.com 超时（请检查代理节点是否可用）"));
+        if (connections.PlatformRoutes.Count > 0)
+        {
+            connections.PlatformRoutes[0].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
+                "antigravity", "Antigravity (Google)", "daily-cloudcode-pa.googleapis.com", true,
+                "透明代理桥 → SOCKS5 127.0.0.1:10808", "142.250.188.106", "US", "澳大利亚 (AU)", "SYD",
+                "AI 专线组 → 美国西雅图原生住宅节点 01 [DOMAIN-SUFFIX:googleapis.com]", 128, "Google API 隧道畅通（HTTP 404）"));
+        }
+        if (connections.PlatformRoutes.Count > 1)
+        {
+            connections.PlatformRoutes[1].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
+                "claude", "Claude (Anthropic)", "claude.ai", true,
+                "透明代理桥 → SOCKS5 127.0.0.1:10808", "104.28.192.15", "US", "美国 (US)", "SJC",
+                "Claude 专属组 → 硅谷解锁节点 03", 94, "claude.ai 连通正常（边缘节点 SJC）"));
+        }
+        if (connections.PlatformRoutes.Count > 2)
+        {
+            connections.PlatformRoutes[2].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
+                "codex", "Codex (OpenAI)", "chatgpt.com", false,
+                "透明代理桥 → SOCKS5 127.0.0.1:10808", null, null, null, null,
+                null, 6500, "连接 chatgpt.com 超时（请检查代理节点是否可用）"));
+        }
 
         connections.LoadSnapshotsForView(new[]
         {
@@ -624,7 +659,7 @@ public class EnhancementAppTests
         var buttons = navigation.Children.OfType<RadioButton>().ToList();
 
         Assert.Equal(
-            ["仪表盘", "账号管理", "进程代理", "连接监控", "Antigravity 增强", "用量与费用", "运行日志", "系统设置"],
+            ["仪表盘", "账号管理", "进程代理", "连接监控", "功能增强", "用量与费用", "工具插件", "系统设置"],
             buttons.Select(NavigationText));
 
         // 导航列表没有滚动条：放不下的话最后几项会被裁掉。

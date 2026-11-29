@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private ConnectionsView? _connectionsView;
     private EnhancementView? _enhancementView;
     private PricingView? _pricingView;
+    private PluginsView? _pluginsView;
     private LogsView? _logsView;
     private SettingsView? _settingsView;
     private readonly DispatcherTimer _toastTimer;
@@ -48,10 +49,12 @@ public partial class MainWindow : Window
         var proxy = new ProxyViewModel();
         var connections = new ConnectionsViewModel();
         var enhancement = new EnhancementViewModel(() => proxy.StartAsync(), ShowToast);
+        accounts.ClaudeCode = enhancement.ClaudeCode;
         var pricing = new PricingViewModel();
+        var plugins = new PluginsViewModel();
         var logs = new LogsViewModel();
         var settings = new SettingsViewModel();
-        _vm = new MainViewModel(dashboard, accounts, proxy, connections, enhancement, pricing, logs, settings);
+        _vm = new MainViewModel(dashboard, accounts, proxy, connections, enhancement, pricing, plugins, logs, settings);
         DataContext = _vm;
 
         // 按需懒加载各页面 XAML 视觉树，降低冷启动耗时与静默托盘启动初始内存占用
@@ -64,6 +67,7 @@ public partial class MainWindow : Window
         dashboard.AccountQuotaUpdated += () => _ = accounts.RefreshAsync();
         proxy.Toast += ShowToast;
         connections.Toast += ShowToast;
+        plugins.Toast += ShowToast;
         logs.Toast += ShowToast;
         settings.Toast += ShowToast;
         settings.ThemeChanged += theme => _vm.ApplyTheme(theme);
@@ -104,6 +108,7 @@ public partial class MainWindow : Window
         ConnectionsViewModel => _connectionsView ??= new ConnectionsView { DataContext = _vm.Connections },
         EnhancementViewModel => _enhancementView ??= new EnhancementView { DataContext = _vm.Enhancement },
         PricingViewModel => _pricingView ??= new PricingView { DataContext = _vm.Pricing },
+        PluginsViewModel => _pluginsView ??= new PluginsView { DataContext = _vm.Plugins },
         LogsViewModel => _logsView ??= new LogsView { DataContext = _vm.Logs },
         SettingsViewModel => _settingsView ??= new SettingsView { DataContext = _vm.Settings },
         _ => _dashboardView ??= new DashboardView { DataContext = _vm.Dashboard },

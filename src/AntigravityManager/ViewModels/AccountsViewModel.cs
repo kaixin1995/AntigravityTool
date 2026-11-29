@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
 using Core.Common.Logging;
+using Core.Common.Tools;
 
 namespace AntigravityManager.App.ViewModels;
 
@@ -391,6 +392,52 @@ public partial class AccountRowVm : ObservableObject
 public partial class AccountsViewModel : ObservableObject
 {
     private int _refreshingAll;
+    private readonly Action? _pluginsChangedHandler;
+
+    public ClaudeCodeViewModel? ClaudeCode { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAntigravityTab))]
+    [NotifyPropertyChangedFor(nameof(IsClaudeCodeTab))]
+    private string _activeAccountToolId = ToolPluginRegistry.AntigravityId;
+
+    [ObservableProperty] private bool _isAntigravityInstalled = true;
+    [ObservableProperty] private bool _isClaudeCodeInstalled = true;
+    [ObservableProperty] private bool _showToolSwitcher = true;
+
+    public bool IsAntigravityTab => IsAntigravityInstalled && string.Equals(ActiveAccountToolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase);
+    public bool IsClaudeCodeTab => IsClaudeCodeInstalled && string.Equals(ActiveAccountToolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase);
+
+    public AccountsViewModel()
+    {
+        SyncInstalledAccountPlugins();
+        _pluginsChangedHandler = () => Application.Current?.Dispatcher.BeginInvoke(SyncInstalledAccountPlugins);
+        AppServices.PluginsChanged += _pluginsChangedHandler;
+    }
+
+    [RelayCommand]
+    public void SelectAccountTool(string? toolId)
+    {
+        if (string.IsNullOrWhiteSpace(toolId)) return;
+        ActiveAccountToolId = toolId.Trim().ToLowerInvariant();
+        if (IsClaudeCodeTab)
+            ClaudeCode?.RefreshCurrentAccountState();
+    }
+
+    public void SyncInstalledAccountPlugins()
+    {
+        IsAntigravityInstalled = ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.AntigravityId);
+        IsClaudeCodeInstalled = ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.ClaudeCodeId);
+        ShowToolSwitcher = IsAntigravityInstalled || IsClaudeCodeInstalled;
+
+        if (string.Equals(ActiveAccountToolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase) && !IsAntigravityInstalled && IsClaudeCodeInstalled)
+            ActiveAccountToolId = ToolPluginRegistry.ClaudeCodeId;
+        else if (string.Equals(ActiveAccountToolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase) && !IsClaudeCodeInstalled && IsAntigravityInstalled)
+            ActiveAccountToolId = ToolPluginRegistry.AntigravityId;
+
+        OnPropertyChanged(nameof(IsAntigravityTab));
+        OnPropertyChanged(nameof(IsClaudeCodeTab));
+    }
 
     [ObservableProperty]
     private ObservableCollection<AccountRowVm> _accounts = new();

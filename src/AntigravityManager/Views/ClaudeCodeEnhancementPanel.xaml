@@ -1,0 +1,255 @@
+<UserControl x:Class="AntigravityManager.App.Views.ClaudeCodeEnhancementPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+    </UserControl.Resources>
+
+    <StackPanel>
+        <!-- 总开关 + statusLine 挂载状态 -->
+        <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+            <StackPanel>
+                <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Grid.Column="0" Style="{DynamicResource ToggleSwitch}"
+                              Content="启用 Claude Code 终端状态栏增强（5H/周余量 + 实时 tok/s）"
+                              IsChecked="{Binding StatusLineEnabled}"
+                              VerticalAlignment="Center"
+                              ToolTip="利用 Claude Code 官方原生 statusLine 机制在终端底部展示余量与速率，自动备份并可无痕恢复 ~/.claude/settings.json"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <Button Style="{DynamicResource BtnGhost}" Content="打开 ~/.claude" Padding="8,4" FontSize="11.5" Margin="0,0,6,0"
+                                Command="{Binding OpenClaudeSettingsFolderCommand}"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="刷新实时数据" Padding="10,4" FontSize="11.5"
+                                Command="{Binding RefreshLiveTelemetryCommand}"/>
+                    </StackPanel>
+                </Grid>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Ellipse Grid.Column="0" Width="10" Height="10" VerticalAlignment="Center" Margin="2,0,14,2">
+                        <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                                <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding StatusKind}" Value="success">
+                                        <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding StatusKind}" Value="warning">
+                                        <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Ellipse.Style>
+                    </Ellipse>
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding StatusTitle}" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Content}"/>
+                        <TextBlock Text="{Binding StatusDetail}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                   TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 实时配额余量 & 运行 tok/s 监控卡 -->
+        <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+            <StackPanel>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="实时余量与运行速率（零 429 风控同步）" Style="{DynamicResource TextSection}"/>
+                    <TextBlock Grid.Column="1" Text="{Binding LiveObservedAtText}" Style="{DynamicResource TextMuted}" FontSize="11.5" VerticalAlignment="Center"/>
+                </Grid>
+
+                <TextBlock Text="启用上方开关并在终端运行 Claude Code 发起一次对话后，这里将自动实时同步 5H / 7 天周配额余量、上下文占比与每秒 Token（tok/s）。"
+                           Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"
+                           Visibility="{Binding HasLiveTelemetry, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+
+                <StackPanel Visibility="{Binding HasLiveTelemetry, Converter={StaticResource BoolToVis}}">
+                    <!-- 5H 与 7 天周配额双列进度条 -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="14"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{DynamicResource CardInset}" Padding="12,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="5H 滑动窗口余量" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                    <TextBlock Text="{Binding LiveFiveHourText}" FontSize="11.5" HorizontalAlignment="Right"
+                                               Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis"/>
+                                </Grid>
+                                <ProgressBar Minimum="0" Maximum="100" Height="6" Value="{Binding LiveFiveHourRemaining, Mode=OneWay}"
+                                             Foreground="{DynamicResource Brush.Success}" Background="{DynamicResource Brush.Base3}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{DynamicResource CardInset}" Padding="12,10">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="7 天周配额余量" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                    <TextBlock Text="{Binding LiveSevenDayText}" FontSize="11.5" HorizontalAlignment="Right"
+                                               Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis"/>
+                                </Grid>
+                                <ProgressBar Minimum="0" Maximum="100" Height="6" Value="{Binding LiveSevenDayRemaining, Mode=OneWay}"
+                                             Foreground="{DynamicResource Brush.Primary}" Background="{DynamicResource Brush.Base3}"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- 四格实时指标 -->
+                    <UniformGrid Columns="4">
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="当前模型" FontSize="11" Style="{DynamicResource TextMuted}"/>
+                            <TextBlock Text="{Binding LiveModelText}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="运行速率" FontSize="11" Style="{DynamicResource TextMuted}"/>
+                            <TextBlock Text="{Binding LiveSpeedText}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Primary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="上下文窗口" FontSize="11" Style="{DynamicResource TextMuted}"/>
+                            <TextBlock Text="{Binding LiveContextText}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="会话估算费用" FontSize="11" Style="{DynamicResource TextMuted}"/>
+                            <TextBlock Text="{Binding LiveCostText}" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </UniformGrid>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 状态栏配置开关 + 模拟预览 -->
+        <Grid Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="5*"/>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="4*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{DynamicResource Card}">
+                <StackPanel>
+                    <TextBlock Text="终端状态栏增强配置项" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                    <TextBlock Text="所有改动立即生效，下次状态栏刷新即按新配置渲染，存于 data/tools/claude-code/。"
+                               Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,10" IsChecked="{Binding ShowQuotaBars}">
+                        <TextBlock Text="显示 5H &amp; 7 天周配额余量进度条与重置倒计时" TextWrapping="Wrap"/>
+                    </CheckBox>
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,10" IsChecked="{Binding ShowTokensPerSec}">
+                        <TextBlock Text="显示运行每秒 Token（tok/s）实时速率" TextWrapping="Wrap"/>
+                    </CheckBox>
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,10" IsChecked="{Binding ShowContextUsage}">
+                        <TextBlock Text="显示当前上下文窗口占用百分比" TextWrapping="Wrap"/>
+                    </CheckBox>
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding ShowSessionCost}">
+                        <TextBlock Text="显示会话参考费用（API 模式自动替代订阅余量）" TextWrapping="Wrap"/>
+                    </CheckBox>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{DynamicResource Card}">
+                <StackPanel>
+                    <TextBlock Text="终端样式与效果预览" Style="{DynamicResource TextSection}" Margin="0,0,0,10"/>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="74"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="显示风格" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                        <ComboBox Grid.Column="1" Style="{DynamicResource Select}"
+                                  ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding SelectedTheme}" DisplayMemberPath="Label"/>
+                    </Grid>
+                    <TextBlock Text="终端底部状态栏预览：" FontSize="11.5" Style="{DynamicResource TextMuted}" Margin="0,0,0,6"/>
+                    <Border Background="#0B0F19" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                        <TextBlock Text="{Binding PreviewStatusLine}" FontFamily="{StaticResource Font.Mono}"
+                                   FontSize="11.5" Foreground="#E2E8F0" TextWrapping="Wrap"/>
+                    </Border>
+                    <Button Style="{DynamicResource BtnGhost}" Content="打开插件隔离目录" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            Command="{Binding OpenPluginDataFolderCommand}"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- 账号与 Provider 快捷提示（已统一归口至「账号管理 → Claude Code」） -->
+        <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                    <TextBlock Text="官方 OAuth 账号与 API 中转站配置" Style="{DynamicResource TextSection}"/>
+                    <TextBlock Text="官方 OAuth 浏览器登录、多官方账号快照切换、中转站模型列表拉取、Opus/Sonnet/Haiku 分槽配置、上下文参数与访问连通性测试已统一收归至左侧「账号管理 → Claude Code 账号与配置」。"
+                               Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                </StackPanel>
+                <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Content="打开 ~/.claude" VerticalAlignment="Center"
+                        Command="{Binding OpenClaudeSettingsFolderCommand}"/>
+            </Grid>
+        </Border>
+
+        <!-- 近期 Claude Code 本地会话统计 -->
+        <Border Style="{DynamicResource Card}">
+            <StackPanel>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Claude Code 本地会话用量与速率" Style="{DynamicResource TextSection}"/>
+                        <TextBlock Text="{Binding SessionSummaryText}" Style="{DynamicResource TextMuted}" FontSize="11.5"
+                                   TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Style="{DynamicResource BtnSecondary}" Content="重新扫描会话" VerticalAlignment="Center"
+                            Command="{Binding RefreshRecentSessionsCommand}"/>
+                </Grid>
+
+                <ItemsControl ItemsSource="{Binding RecentSessions}" Visibility="{Binding HasRecentSessions, Converter={StaticResource BoolToVis}}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="0,7">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="136"/>
+                                        <ColumnDefinition Width="140"/>
+                                        <ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="66"/>
+                                        <ColumnDefinition Width="82"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Title}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Model}" FontSize="11" FontFamily="{StaticResource Font.Mono}"
+                                               Style="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding TokensText}" FontSize="11" FontFamily="{StaticResource Font.Mono}"
+                                               Style="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding SpeedText}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Primary}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="4" Text="{Binding CostText}" FontSize="11.5" FontFamily="{StaticResource Font.Mono}"
+                                               Foreground="{DynamicResource Brush.ContentSub}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="5" Text="{Binding TimeText}" FontSize="11"
+                                               Style="{DynamicResource TextMuted}" TextAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

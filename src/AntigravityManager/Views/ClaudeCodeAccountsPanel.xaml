@@ -1,0 +1,430 @@
+<UserControl x:Class="AntigravityManager.App.Views.ClaudeCodeAccountsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:InverseBoolConverter x:Key="InverseBool"/>
+        <conv:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+        <conv:StatusToVisibilityConverter x:Key="KindSuccess" MatchKind="success"/>
+        <conv:StatusToVisibilityConverter x:Key="KindWarning" MatchKind="warning"/>
+        <conv:StatusToVisibilityConverter x:Key="KindInfo" MatchKind="info"/>
+        <conv:StatusToVisibilityConverter x:Key="KindMuted" MatchKind="muted"/>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,0,28" MaxWidth="1040">
+
+            <!-- ==================== 1. 当前 Claude Code 本机登录态 ==================== -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                        <WrapPanel VerticalAlignment="Center">
+                            <TextBlock Text="Claude Code 当前登录态" Style="{DynamicResource TextSection}" Margin="0,0,10,0"/>
+                            <Border Style="{DynamicResource BadgeSuccess}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindSuccess}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}"/>
+                            </Border>
+                            <Border Style="{DynamicResource BadgeInfo}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindInfo}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                            </Border>
+                            <Border Style="{DynamicResource BadgeWarning}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindWarning}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}"/>
+                            </Border>
+                            <Border Style="{DynamicResource BadgeMuted}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindMuted}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                            </Border>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding CurrentAccountIdentity}" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,8,0,3"/>
+                        <TextBlock Text="{Binding CurrentAccountDetail}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{DynamicResource BtnPrimary}" Content="OAuth 浏览器登录" Margin="0,0,8,0"
+                                ToolTip="使用 Anthropic 官方 OAuth 2.0 PKCE 流程在浏览器完成官方订阅账号登录并自动保存"
+                                Command="{Binding BeginOfficialOAuthLoginCommand}"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="CLI 登录" Margin="0,0,6,0"
+                                ToolTip="经代理监控桥打开 Claude Code CLI 终端执行 /login"
+                                Command="{Binding LaunchClaudeCliLoginCommand}"/>
+                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" Margin="0,0,4,0"
+                                Command="{Binding RefreshAccountStateCommand}"/>
+                        <Button Style="{DynamicResource BtnGhost}" Content="~/.claude"
+                                Command="{Binding OpenClaudeSettingsFolderCommand}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 2. 官方 OAuth 2.0 PKCE 认证区 & 多账号快照切号 ==================== -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="Anthropic 官方 OAuth 账号认证与多账号切换" Style="{DynamicResource TextSection}"/>
+                            <TextBlock Text="支持软件内直接进行 Anthropic 官方 OAuth PKCE 登录，也可保存当前 ~/.claude/.credentials.json 登录态用于多官方账号一键切号。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBox Style="{DynamicResource Input}" Width="160" Margin="0,0,8,0"
+                                     Text="{Binding CaptureAccountLabel, UpdateSourceTrigger=PropertyChanged}"
+                                     Tag="可选备注（默认用邮箱）"/>
+                            <Button Style="{DynamicResource BtnSecondary}" Content="保存当前登录态"
+                                    Command="{Binding CaptureOfficialAccountCommand}"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 内联 OAuth 2.0 PKCE 浏览器认证工作流 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="14,12" Margin="0,0,0,12"
+                            Visibility="{Binding ShowOAuthLoginPanel, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Anthropic 官方 OAuth 2.0 PKCE 授权登录" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="收起" Padding="8,2" FontSize="11"
+                                        Command="{Binding CloseOAuthLoginPanelCommand}"/>
+                            </Grid>
+
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Style="{DynamicResource BtnPrimary}" Content="1. 打开浏览器授权" Margin="0,0,8,4"
+                                        Command="{Binding OpenOAuthBrowserCommand}"/>
+                                <Button Style="{DynamicResource BtnSecondary}" Content="复制授权链接" Margin="0,0,8,4"
+                                        Command="{Binding CopyOAuthUrlCommand}"/>
+                            </WrapPanel>
+
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
+                                         Text="{Binding OauthCodeInput, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="2. 粘贴 Anthropic 页面返回的授权码（code#state 或完整回调网址）"/>
+                                <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="3. 完成认证并保存"
+                                        IsEnabled="{Binding IsExchangingOAuth, Converter={StaticResource InverseBool}}"
+                                        Command="{Binding CompleteOfficialOAuthCommand}"/>
+                            </Grid>
+
+                            <TextBlock Text="{Binding OauthStatusText}" FontSize="11.5" TextWrapping="Wrap"
+                                       Visibility="{Binding OauthStatusText, Converter={StaticResource StrToVis}}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.ContentSub}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding OauthStatusOk}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="暂无已保存的 Claude 官方账号快照。点击上方「OAuth 浏览器登录」完成认证后将自动入库，也可点击「保存当前登录态」抓取本机已有官方账号。"
+                               Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"
+                               Visibility="{Binding HasOfficialAccounts, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+
+                    <ItemsControl ItemsSource="{Binding OfficialAccounts}"
+                                  Visibility="{Binding HasOfficialAccounts, Converter={StaticResource BoolToVis}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{DynamicResource CardInset}" Padding="13,10" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                            <WrapPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Label}" FontSize="13.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.Content}" Margin="0,0,8,0"/>
+                                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1" Margin="0,0,6,0">
+                                                    <TextBlock Text="{Binding SubBadge}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Brush.Primary}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeSuccess}" Padding="6,1"
+                                                        Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="当前使用" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Success}"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="{Binding EmailText}" FontSize="11.5" FontFamily="{StaticResource Font.Mono}"
+                                                       Foreground="{DynamicResource Brush.ContentSub}" Margin="0,3,0,0"/>
+                                            <TextBlock Text="{Binding MetaSummary}" FontSize="11" Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切换账号" Padding="11,5" Margin="0,0,6,0"
+                                                    Command="{Binding DataContext.SwitchOfficialAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" Padding="8,5" FontSize="11.5"
+                                                    Foreground="{DynamicResource Brush.Error}"
+                                                    Command="{Binding DataContext.DeleteOfficialAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- ==================== 3. API Key / 第三方中转站配置档（模型拉取 + 分别配置 + 上下文参数 + 连通测试） ==================== -->
+            <Border Style="{DynamicResource Card}">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="API Key 与第三方中转站配置档" Style="{DynamicResource TextSection}"/>
+                            <TextBlock Text="支持拉取中转站可用模型列表、分别配置 Opus / Sonnet / Haiku / Subagent 槽位、设置 1M 上下文与自动压缩/输出/思考预算，并一键实测访问连通性。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{DynamicResource BtnSecondary}" Content="导入当前配置" Margin="0,0,8,0"
+                                    Visibility="{Binding IsCurrentlyThirdPartyMode, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="把当前 ~/.claude/settings.json 中正在使用的中转站与模型参数一键导入保存为预设"
+                                    Command="{Binding ImportCurrentEnvProviderCommand}"/>
+                            <Button Style="{DynamicResource BtnPrimary}" Content="＋ 新增 API 配置档"
+                                    Command="{Binding OpenNewProviderFormCommand}"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 新增 / 编辑配置档完整表单 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="15,13" Margin="0,0,0,14"
+                            Visibility="{Binding ShowAddProviderForm, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding ProviderFormTitle}" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.Content}" Margin="0,0,0,10"/>
+
+                            <!-- A. 基础连接凭据 -->
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="86"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition Width="86"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="38"/>
+                                    <RowDefinition Height="38"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="配置名称" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource Input}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderName, UpdateSourceTrigger=PropertyChanged}" Tag="如：aitool / 公司中转"/>
+
+                                <TextBlock Grid.Row="0" Grid.Column="3" Text="Base URL" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="0" Grid.Column="4" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderBaseUrl, UpdateSourceTrigger=PropertyChanged}" Tag="https://api.example.com"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Auth Token" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderAuthToken, UpdateSourceTrigger=PropertyChanged}" Tag="sk-...（写入 ANTHROPIC_AUTH_TOKEN）"/>
+                            </Grid>
+
+                            <!-- 拉取模型列表 + 测试访问连通按钮条 -->
+                            <WrapPanel Margin="86,0,0,10" VerticalAlignment="Center">
+                                <Button Style="{DynamicResource BtnSecondary}" Content="获取模型列表" Padding="11,5" FontSize="11.5" Margin="0,0,8,4"
+                                        IsEnabled="{Binding IsFetchingModels, Converter={StaticResource InverseBool}}"
+                                        ToolTip="请求中转站 /v1/models 拉取可用模型并自动填充下方各模型下拉框"
+                                        Command="{Binding FetchModelsForFormCommand}"/>
+                                <Button Style="{DynamicResource BtnSecondary}" Content="测试访问连通" Padding="11,5" FontSize="11.5" Margin="0,0,10,4"
+                                        IsEnabled="{Binding IsTestingFormProvider, Converter={StaticResource InverseBool}}"
+                                        ToolTip="实测中转站 /v1/models 与 1-token /v1/messages 鉴权及路由连通性"
+                                        Command="{Binding TestFormProviderCommand}"/>
+                                <TextBlock Text="{Binding ProviderFormProbeText}" FontSize="11.5" VerticalAlignment="Center"
+                                           TextWrapping="Wrap" Margin="0,2,0,4"
+                                           Visibility="{Binding ProviderFormProbeText, Converter={StaticResource StrToVis}}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProviderFormProbeOk}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </WrapPanel>
+
+                            <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,2,0,10"/>
+
+                            <!-- B. 分别模型槽位配置（支持下拉点选已拉取模型或手动输入） -->
+                            <TextBlock Text="模型分别配置（点击上方「获取模型列表」后可直接下拉选择，也支持手动输入）"
+                                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.ContentSub}" Margin="0,0,0,8"/>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="86"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition Width="86"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="38"/>
+                                    <RowDefinition Height="38"/>
+                                    <RowDefinition Height="38"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="默认主模型" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource Select}" IsEditable="True" VerticalAlignment="Center"
+                                          ItemsSource="{Binding FetchedModels}" Text="{Binding NewProviderPrimaryModel, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <TextBlock Grid.Row="0" Grid.Column="3" Text="Opus 槽位" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="0" Grid.Column="4" Style="{DynamicResource Select}" IsEditable="True" VerticalAlignment="Center"
+                                          ItemsSource="{Binding FetchedModels}" Text="{Binding NewProviderOpusModel, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Sonnet 槽位" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource Select}" IsEditable="True" VerticalAlignment="Center"
+                                          ItemsSource="{Binding FetchedModels}" Text="{Binding NewProviderSonnetModel, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="3" Text="Haiku / 快速" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="1" Grid.Column="4" Style="{DynamicResource Select}" IsEditable="True" VerticalAlignment="Center"
+                                          ItemsSource="{Binding FetchedModels}" Text="{Binding NewProviderFastModel, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="子智能体" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="2" Grid.Column="1" Style="{DynamicResource Select}" IsEditable="True" VerticalAlignment="Center"
+                                          ItemsSource="{Binding FetchedModels}" Text="{Binding NewProviderSubagentModel, UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <TextBlock Grid.Row="2" Grid.Column="3" Text="上下文窗口" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Row="2" Grid.Column="4" Style="{DynamicResource Select}" VerticalAlignment="Center"
+                                          ItemsSource="{Binding ContextModeOptions}" SelectedItem="{Binding SelectedContextMode}" DisplayMemberPath="Label"/>
+                            </Grid>
+
+                            <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,2,0,10"/>
+
+                            <!-- C. 上下文压缩、最大输出、思考预算与兼容开关 -->
+                            <TextBlock Text="上下文与高级运行参数（留空则沿用 Claude Code 默认值）"
+                                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.ContentSub}" Margin="0,0,0,8"/>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="96"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition Width="96"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="38"/>
+                                    <RowDefinition Height="38"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="自动压缩 (%)" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="0" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderAutoCompactPct, UpdateSourceTrigger=PropertyChanged}" Tag="1~100，如 60（默认 ~83）"/>
+
+                                <TextBlock Grid.Row="0" Grid.Column="3" Text="最大输出" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="0" Grid.Column="4" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderMaxOutputTokens, UpdateSourceTrigger=PropertyChanged}" Tag="如 32000 / 64000"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="思考预算" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderMaxThinkingTokens, UpdateSourceTrigger=PropertyChanged}" Tag="如 31999（0=关闭思考）"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="3" Text="超时 (ms)" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Row="1" Grid.Column="4" Style="{DynamicResource InputMono}" VerticalAlignment="Center"
+                                         Text="{Binding NewProviderApiTimeoutMs, UpdateSourceTrigger=PropertyChanged}" Tag="如 600000"/>
+                            </Grid>
+
+                            <WrapPanel Margin="0,0,0,10">
+                                <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,18,6" IsChecked="{Binding NewProviderDisableTraffic}">
+                                    <TextBlock Text="关闭非必要后台遥测（DISABLE_NONESSENTIAL_TRAFFIC）" TextWrapping="Wrap"/>
+                                </CheckBox>
+                                <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,6" IsChecked="{Binding NewProviderDisablePromptCaching}">
+                                    <TextBlock Text="禁用 Prompt Caching（兼容部分中转站）" TextWrapping="Wrap"/>
+                                </CheckBox>
+                            </WrapPanel>
+
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Style="{DynamicResource BtnGhost}" Content="取消" Margin="0,0,8,0" Command="{Binding CancelProviderFormCommand}"/>
+                                <Button Style="{DynamicResource BtnPrimary}" Content="保存配置档" Command="{Binding SaveNewProviderCommand}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 已保存配置档列表 -->
+                    <ItemsControl ItemsSource="{Binding Providers}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{DynamicResource CardInset}" Padding="13,10" Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                                <WrapPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.Content}" Margin="0,0,8,0"/>
+                                                    <Border Style="{DynamicResource BadgeSuccess}" Padding="6,1"
+                                                            Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Text="当前生效" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Success}"/>
+                                                    </Border>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding EndpointSummary}" FontSize="11.5" FontFamily="{StaticResource Font.Mono}"
+                                                           Foreground="{DynamicResource Brush.ContentSub}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                                                <TextBlock Text="{Binding ConfigDetailSummary}" FontSize="11" Style="{DynamicResource TextMuted}"
+                                                           TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Style="{DynamicResource BtnGhost}" Content="测试" Padding="8,5" FontSize="11.5" Margin="0,0,4,0"
+                                                        IsEnabled="{Binding IsTesting, Converter={StaticResource InverseBool}}"
+                                                        Visibility="{Binding CanDelete, Converter={StaticResource BoolToVis}}"
+                                                        Command="{Binding DataContext.TestProviderRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"/>
+                                                <Button Style="{DynamicResource BtnGhost}" Content="编辑" Padding="8,5" FontSize="11.5" Margin="0,0,4,0"
+                                                        Command="{Binding DataContext.EditProviderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"/>
+                                                <Button Style="{DynamicResource BtnSecondary}" Content="应用切换" Padding="10,5" FontSize="11.5" Margin="0,0,4,0"
+                                                        Command="{Binding DataContext.ActivateProviderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"/>
+                                                <Button Style="{DynamicResource BtnGhost}" Content="删除" Padding="8,5" FontSize="11.5"
+                                                        Foreground="{DynamicResource Brush.Error}"
+                                                        Visibility="{Binding CanDelete, Converter={StaticResource BoolToVis}}"
+                                                        Command="{Binding DataContext.DeleteProviderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <!-- 单卡实时连通测试结果 -->
+                                        <TextBlock Text="{Binding TestStatusText}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                   Visibility="{Binding TestStatusText, Converter={StaticResource StrToVis}}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding TestSucceeded}" Value="True">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -10,18 +10,19 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="30,10,30,34" MaxWidth="980">
 
-            <!-- 页面头部 -->
-            <Grid Margin="0,0,0,22">
+            <!-- 页面头部：多工具增强中心 + 已安装插件子页切换 -->
+            <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
-                    <TextBlock Text="Antigravity 增强" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="界面全量汉化 · 实时 tok/s · Gemini 限额进度条 · 360° 工作流光 · 运行中任务醒目着色"
-                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                    <TextBlock Text="功能增强" Style="{DynamicResource TextTitle}"/>
+                    <TextBlock Text="按已安装插件隔离配置增强能力：Antigravity 界面注入 · Claude Code 终端余量与 tok/s 状态栏 &amp; Provider 切换"
+                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                            Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVis}}">
                     <Button Style="{DynamicResource BtnSecondary}" Content="重新注入" MinWidth="88" Margin="0,0,10,0"
                             Command="{Binding ReinjectCommand}"
                             IsEnabled="{Binding IsEnabled}"/>
@@ -30,6 +31,41 @@
                             Visibility="{Binding ShowRestartButton, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
             </Grid>
+
+            <!-- 顶部插件切换胶囊（仅展示当前已安装且支持增强的插件） -->
+            <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                    BorderThickness="1" CornerRadius="10" Padding="3" HorizontalAlignment="Left" Margin="0,0,0,16"
+                    Visibility="{Binding HasAnyEnhancementPlugin, Converter={StaticResource BoolToVis}}">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="enhToolTab" Padding="14,6" FontSize="12.5"
+                                 Content="Antigravity 界面增强"
+                                 Visibility="{Binding IsAntigravityInstalled, Converter={StaticResource BoolToVis}}"
+                                 IsChecked="{Binding IsAntigravityTab, Mode=OneWay}"
+                                 Command="{Binding SelectEnhancementToolCommand}" CommandParameter="antigravity"/>
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="enhToolTab" Padding="14,6" FontSize="12.5"
+                                 Content="Claude Code 终端增强 &amp; 配置"
+                                 Visibility="{Binding IsClaudeCodeInstalled, Converter={StaticResource BoolToVis}}"
+                                 IsChecked="{Binding IsClaudeCodeTab, Mode=OneWay}"
+                                 Command="{Binding SelectEnhancementToolCommand}" CommandParameter="claude-code"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 无可用增强插件空态提示 -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14"
+                    Visibility="{Binding HasAnyEnhancementPlugin, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+                <StackPanel>
+                    <TextBlock Text="当前未安装支持功能增强的插件" Style="{DynamicResource TextSection}"/>
+                    <TextBlock Text="请前往左侧「工具插件」中心安装 Antigravity 或 Claude Code 插件以启用对应增强配置。"
+                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Claude Code 专属增强面板 -->
+            <views:ClaudeCodeEnhancementPanel DataContext="{Binding ClaudeCode}"
+                                                Visibility="{Binding DataContext.IsClaudeCodeTab, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVis}}"/>
+
+            <!-- Antigravity 专属增强面板 -->
+            <StackPanel Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVis}}">
 
             <!-- 总开关 + 连接状态 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
@@ -231,6 +267,7 @@
                     </Border>
                 </StackPanel>
             </Grid>
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

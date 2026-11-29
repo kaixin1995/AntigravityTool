@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Core.Common.Discovery;
+using Core.Common.Tools;
 
 namespace Core.Proxy.Monitor;
 
@@ -98,11 +99,40 @@ public sealed class ProxyConnectionTracker
     private readonly ConcurrentQueue<long> _sessionOrder = new();
     private long _nextId;
 
-    // 缓存最近一次 AI 进程快照、旁路连接与自定义品牌可执行路径，供高频会话归属复用
+    // 缓存最近一次 AI 进程快照、旁路连接、已安装插件清单与自定义品牌可执行路径，供高频会话归属复用
     private volatile IReadOnlyList<SystemAiTcpEntry> _latestSystemTcp = Array.Empty<SystemAiTcpEntry>();
     private volatile AiProcessMonitorSnapshot? _latestAiProcs;
+    private volatile IReadOnlyList<ToolManifest>? _installedTools;
     private volatile IReadOnlyList<(string BrandName, string ExeStem, string? DirPrefix)> _customBrandMatchers =
         Array.Empty<(string, string, string?)>();
+
+    /// <summary>同步当前已安装的工具插件清单与手动路径，使连接监控严格按已安装插件归属进程与域名。</summary>
+    public void UpdateInstalledTools(
+        IReadOnlyList<ToolManifest>? installedTools,
+        IReadOnlyDictionary<string, ToolPluginLocalSettings>? localSettingsByTool = null)
+    {
+        _installedTools = installedTools;
+        if (installedTools is null || localSettingsByTool is null) return;
+
+        var list = new List<(string BrandName, string ExeStem, string? DirPrefix)>();
+        foreach (var tool in installedTools)
+        {
+            if (!localSettingsByTool.TryGetValue(tool.Id, out var local)) continue;
+            foreach (var (_, tCfg) in local.Targets)
+            {
+                if (string.IsNullOrWhiteSpace(tCfg.ManualPath)) continue;
+                var trimmed = tCfg.ManualPath.Trim().Trim('"');
+                var stem = Path.GetFileNameWithoutExtension(trimmed);
+                if (string.IsNullOrWhiteSpace(stem)) continue;
+                if (stem.Equals("node", StringComparison.OrdinalIgnoreCase) || stem.Equals("cmd", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var dir = Path.GetDirectoryName(trimmed);
+                list.Add((tool.FamilyName, stem, string.IsNullOrWhiteSpace(dir) ? null : dir));
+            }
+        }
+        if (list.Count > 0)
+            _customBrandMatchers = list;
+    }
 
     /// <summary>同步用户在「快速启动管理」中配置的自定义品牌路径，使连接监控能自动识别新品牌进程。</summary>
     public void UpdateCustomBrands(Core.Common.Config.QuickLaunchConfig? quickLaunch)
@@ -250,7 +280,7 @@ public sealed class ProxyConnectionTracker
         var procSnap = await procSnapTask.ConfigureAwait(false);
         _latestAiProcs = procSnap;
 
-        var (sysTcp, selfListenPorts) = await Task.Run(() => ScanSystemAiTcpConnections(_customBrandMatchers), ct).ConfigureAwait(false);
+        var (sysTcp, selfListenPorts) = await Task.Run(() => ScanSystemAiTcpConnections(_installedTools, _customBrandMatchers), ct).ConfigureAwait(false);
         _latestSystemTcp = sysTcp;
 
         var clashRoutes = await clashTask.ConfigureAwait(false);
@@ -498,6 +528,48 @@ public sealed class ProxyConnectionTracker
 
         var d = (domain ?? "").ToLowerInvariant();
         var procs = _latestAiProcs;
+        var tools = _installedTools;
+
+        // 若已绑定插件列表，优先按已安装插件的 ApiDomainSuffixes 归属（彻底脱离硬编码）
+        if (tools is not null && !string.IsNullOrEmpty(d))
+        {
+            foreach (var tool in tools)
+            {
+                if (tool.ApiDomainSuffixes is null || tool.ApiDomainSuffixes.Length == 0) continue;
+                if (tool.ApiDomainSuffixes.Any(sfx => !string.IsNullOrWhiteSpace(sfx) && d.Contains(sfx, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (string.Equals(tool.Id, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (procs?.ClaudeCli.IsRunning == true && procs.ClaudeDesktop.IsRunning == false)
+                            return (tool.FamilyName, "Claude Code CLI", procs.ClaudeCli.PrimaryPid);
+                        if (procs?.ClaudeDesktop.IsRunning == true && procs.ClaudeCli.IsRunning == false)
+                            return (tool.FamilyName, "Claude Desktop", procs.ClaudeDesktop.PrimaryPid);
+                        if (procs?.ClaudeCli.IsRunning == true)
+                            return (tool.FamilyName, "Claude (CLI/Desktop)", procs.ClaudeCli.PrimaryPid);
+                        return (tool.FamilyName, "Claude 客户端", 0);
+                    }
+                    if (string.Equals(tool.Id, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (procs?.AntigravityDesktop.IsRunning == true)
+                            return (tool.FamilyName, "Antigravity Desktop", procs.AntigravityDesktop.PrimaryPid);
+                        if (procs?.AntigravityIde.IsRunning == true)
+                            return (tool.FamilyName, "Antigravity IDE", procs.AntigravityIde.PrimaryPid);
+                        if (procs?.AntigravityCli.IsRunning == true)
+                            return (tool.FamilyName, "agy CLI", procs.AntigravityCli.PrimaryPid);
+                        return (tool.FamilyName, "Antigravity", 0);
+                    }
+                    if (string.Equals(tool.Id, ToolPluginRegistry.CodexId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (procs?.CodexCli.IsRunning == true && procs.CodexDesktop.IsRunning == false)
+                            return (tool.FamilyName, "Codex CLI", procs.CodexCli.PrimaryPid);
+                        if (procs?.CodexDesktop.IsRunning == true && procs.CodexCli.IsRunning == false)
+                            return (tool.FamilyName, "Codex Desktop", procs.CodexDesktop.PrimaryPid);
+                        return (tool.FamilyName, "Codex 客户端", procs?.CodexCli.PrimaryPid ?? 0);
+                    }
+                    return (tool.FamilyName, tool.Name, 0);
+                }
+            }
+        }
 
         if (d.Contains("anthropic.com") || d.Contains("claude.ai") || d.Contains("claude.com") || d.Contains("claudeusercontent.com"))
         {
@@ -583,6 +655,7 @@ public sealed class ProxyConnectionTracker
     private sealed record SystemAiTcpEntry(int Pid, string AiFamily, string ProcessLabel, string? ExePath, int LocalPort, IPAddress RemoteIp, int RemotePort);
 
     private static (IReadOnlyList<SystemAiTcpEntry> Connections, HashSet<int> SelfListenPorts) ScanSystemAiTcpConnections(
+        IReadOnlyList<ToolManifest>? installedTools,
         IReadOnlyList<(string BrandName, string ExeStem, string? DirPrefix)> customMatchers)
     {
         var results = new List<SystemAiTcpEntry>();
@@ -590,7 +663,7 @@ public sealed class ProxyConnectionTracker
         if (!OperatingSystem.IsWindows()) return (results, selfListenPorts);
 
         int selfPid = Environment.ProcessId;
-        var aiPids = CollectRunningAiPidMap(selfPid, customMatchers);
+        var aiPids = CollectRunningAiPidMap(selfPid, installedTools, customMatchers);
         if (aiPids.Count == 0) return (results, selfListenPorts);
 
         var seenTriples = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -722,6 +795,7 @@ public sealed class ProxyConnectionTracker
 
     private static Dictionary<int, (string Family, string Label, string? ExePath)> CollectRunningAiPidMap(
         int selfPid,
+        IReadOnlyList<ToolManifest>? installedTools,
         IReadOnlyList<(string BrandName, string ExeStem, string? DirPrefix)> customMatchers)
     {
         var map = new Dictionary<int, (string Family, string Label, string? ExePath)>();
@@ -737,6 +811,67 @@ public sealed class ProxyConnectionTracker
 
                     if (name.Equals("AntigravityManager", StringComparison.OrdinalIgnoreCase))
                         continue;
+
+                    // 插件化模式：严格按已安装插件的 ProcessMatchers 识别，未安装插件进程不纳入监控
+                    if (installedTools is not null)
+                    {
+                        string? exe = null;
+                        bool exeResolved = false;
+                        string? GetExe()
+                        {
+                            if (!exeResolved)
+                            {
+                                exeResolved = true;
+                                try { exe = p.MainModule?.FileName; } catch { }
+                            }
+                            return exe;
+                        }
+
+                        bool matchedPlugin = false;
+                        foreach (var tool in installedTools)
+                        {
+                            if (!tool.HasCapability(ToolCapabilities.ConnectionMonitor)) continue;
+                            foreach (var m in tool.ProcessMatchers)
+                            {
+                                bool nameHit = m.ExactProcessNames.Any(en => name.Equals(en, StringComparison.OrdinalIgnoreCase))
+                                    || m.ProcessNamePrefixes.Any(pr => name.StartsWith(pr, StringComparison.OrdinalIgnoreCase));
+                                if (!nameHit) continue;
+
+                                string? procExe = (m.PathContainsAny.Length > 0 || m.ExcludePathContainsAny.Length > 0)
+                                    ? GetExe()
+                                    : null;
+
+                                if (m.PathContainsAny.Length > 0
+                                    && (string.IsNullOrEmpty(procExe) || !m.PathContainsAny.Any(k => procExe.Contains(k, StringComparison.OrdinalIgnoreCase))))
+                                    continue;
+
+                                if (m.ExcludePathContainsAny.Length > 0
+                                    && !string.IsNullOrEmpty(procExe)
+                                    && m.ExcludePathContainsAny.Any(k => procExe.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                                    continue;
+
+                                map[p.Id] = (tool.FamilyName, m.ProcessLabel, GetExe());
+                                matchedPlugin = true;
+                                break;
+                            }
+                            if (matchedPlugin) break;
+                        }
+
+                        if (!matchedPlugin && customMatchers.Count > 0)
+                        {
+                            foreach (var (brandName, exeStem, dirPrefix) in customMatchers)
+                            {
+                                if (!name.Equals(exeStem, StringComparison.OrdinalIgnoreCase)) continue;
+                                var procExe = GetExe();
+                                if (dirPrefix is null || procExe is null || procExe.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    map[p.Id] = (brandName, $"{brandName} ({name})", procExe);
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
 
                     if (name.StartsWith("language_server", StringComparison.OrdinalIgnoreCase))
                     {

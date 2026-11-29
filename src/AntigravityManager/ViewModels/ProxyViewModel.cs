@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.GoogleApi;
 using Core.Common.Config;
 using Core.Common.Discovery;
+using Core.Common.Tools;
 using Core.Common.Utils;
 using Core.Proxy.Controller;
 using Core.Proxy.Rules;
@@ -22,10 +23,11 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private int _disposed;
     private int _discoverySeq;
     private int _processPollTick;
-    private ClientDiscoveryResult? _lastDiscovery;
-    private AiProcessMonitorSnapshot? _lastProcessSnapshot;
+    private Dictionary<string, ClientTargetDiscovery> _lastPluginDiscoveries = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, AiProcessTelemetry> _lastPluginProcesses = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _hotReloadCts;
     private readonly DispatcherTimer? _statusTimer;
+    private readonly Action? _pluginsChangedHandler;
 
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private bool _isReconnecting;
@@ -44,15 +46,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _enabledTargetCount = 2;
     [ObservableProperty] private int _runningTargetCount;
 
-    // ----- 6 大 AI 客户端监控与代理目标配置（按 Antigravity / Claude / Codex 排列） -----
+    // ----- 当前已安装 AI 插件对应的动态代理目标卡片 -----
     public ObservableCollection<ProxyTargetCardVm> AiTargets { get; } = new();
-
-    private readonly ProxyTargetCardVm _agDesktopTarget;
-    private readonly ProxyTargetCardVm _agCliTarget;
-    private readonly ProxyTargetCardVm _claudeDesktopTarget;
-    private readonly ProxyTargetCardVm _claudeCliTarget;
-    private readonly ProxyTargetCardVm _codexDesktopTarget;
-    private readonly ProxyTargetCardVm _codexCliTarget;
 
     // ----- 本程序自身出站网络（OAuth 登录 / Token 刷新 / 配额拉取，完全可选，独立于内核进程代理） -----
     [ObservableProperty]
@@ -132,97 +127,17 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
     public ProxyViewModel()
     {
-        var agDesktopGeo = ParseFrozenGeometry("M12,2 L14.8,9.2 L22,12 L14.8,14.8 L12,22 L9.2,14.8 L2,12 L9.2,9.2 Z");
-        var agCliGeo = ParseFrozenGeometry("M4,17 L10,11 L4,5 M12,19 H20");
-        var claudeStarGeo = ParseFrozenGeometry("M12,2 V22 M3.34,7 L20.66,17 M20.66,7 L3.34,17 M7,3.34 L17,20.66 M17,3.34 L7,20.66");
-        var claudeCliGeo = ParseFrozenGeometry("M4,16 L9,11 L4,6 M14,6 V18 M10.5,9.5 L17.5,14.5 M17.5,9.5 L10.5,14.5");
-        var codexHexGeo = ParseFrozenGeometry("M12,2.5 L20,7 V17 L12,21.5 L4,17 V7 Z M9,9.5 L15,9.5 M9,14.5 L15,14.5 M12,9.5 V14.5");
-        var codexCliGeo = ParseFrozenGeometry("M4,7 L9,12 L4,17 M12,17 H20 M14,7 L18,11 L14,15");
+        RebuildAiTargetsFromInstalledPlugins();
 
-        _agDesktopTarget = CreateTargetCard(
-            key: "antigravity-desktop",
-            name: "Antigravity Desktop",
-            shortName: "Antigravity",
-            kindLabel: "桌面端",
-            subtitle: "桌面版 / IDE 与 language_server 子进程",
-            isCli: false,
-            brandColor: "#6355E8",
-            brandSoftBg: "#206355E8",
-            iconGeometry: agDesktopGeo,
-            pathPlaceholder: "留空自动扫描；可手动浏览 Antigravity.exe 或安装目录",
-            fileFilter: "Antigravity 主程序 (*.exe)|*.exe|所有文件 (*.*)|*.*");
-
-        _agCliTarget = CreateTargetCard(
-            key: "antigravity-cli",
-            name: "Antigravity CLI",
-            shortName: "agy CLI",
-            kindLabel: "CLI",
-            subtitle: "命令行工具（agy.exe / antigravity-cli）",
-            isCli: true,
-            brandColor: "#0EA5E9",
-            brandSoftBg: "#200EA5E9",
-            iconGeometry: agCliGeo,
-            pathPlaceholder: "留空自动扫描 agy.exe；可手动指定路径",
-            fileFilter: "Google Antigravity CLI (agy.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
-
-        _claudeDesktopTarget = CreateTargetCard(
-            key: "claude-desktop",
-            name: "Claude Desktop",
-            shortName: "Claude",
-            kindLabel: "桌面端",
-            subtitle: "Anthropic 桌面客户端（Squirrel / MSIX 及其子进程）",
-            isCli: false,
-            brandColor: "#D97757",
-            brandSoftBg: "#22D97757",
-            iconGeometry: claudeStarGeo,
-            pathPlaceholder: "留空自动扫描 AnthropicClaude / WindowsApps；可手动指定",
-            fileFilter: "Claude Desktop (claude.exe;*.exe)|*.exe|所有文件 (*.*)|*.*");
-
-        _claudeCliTarget = CreateTargetCard(
-            key: "claude-cli",
-            name: "Claude Code CLI",
-            shortName: "Claude CLI",
-            kindLabel: "CLI",
-            subtitle: "原生 claude.exe 二进制（智能规避误拦全局 node.exe）",
-            isCli: true,
-            brandColor: "#E06D44",
-            brandSoftBg: "#22E06D44",
-            iconGeometry: claudeCliGeo,
-            pathPlaceholder: "留空自动扫描 ~/.local/bin/claude.exe；支持手动指定",
-            fileFilter: "Claude Code CLI (claude.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
-
-        _codexDesktopTarget = CreateTargetCard(
-            key: "codex-desktop",
-            name: "Codex Desktop",
-            shortName: "Codex",
-            kindLabel: "桌面端",
-            subtitle: "OpenAI Codex 桌面应用（Microsoft Store / 独立安装）",
-            isCli: false,
-            brandColor: "#10A37F",
-            brandSoftBg: "#2210A37F",
-            iconGeometry: codexHexGeo,
-            pathPlaceholder: "留空自动扫描 OpenAI.Codex；可手动指定 Codex.exe",
-            fileFilter: "Codex Desktop (Codex.exe;*.exe)|*.exe|所有文件 (*.*)|*.*");
-
-        _codexCliTarget = CreateTargetCard(
-            key: "codex-cli",
-            name: "Codex CLI",
-            shortName: "Codex CLI",
-            kindLabel: "CLI",
-            subtitle: "Rust 原生 codex.exe（自动深挖 npm @openai/codex 原生二进制）",
-            isCli: true,
-            brandColor: "#14B8A6",
-            brandSoftBg: "#2214B8A6",
-            iconGeometry: codexCliGeo,
-            pathPlaceholder: "留空自动扫描 codex.exe；支持手动指定路径",
-            fileFilter: "Codex CLI (codex.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
-
-        AiTargets.Add(_agDesktopTarget);
-        AiTargets.Add(_agCliTarget);
-        AiTargets.Add(_claudeDesktopTarget);
-        AiTargets.Add(_claudeCliTarget);
-        AiTargets.Add(_codexDesktopTarget);
-        AiTargets.Add(_codexCliTarget);
+        _pluginsChangedHandler = () => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            RebuildAiTargetsFromInstalledPlugins();
+            _ = RunDiscoveryAsync(forceRefresh: true);
+            _ = RefreshRunningProcessesAsync();
+            RebuildComposedRulesPreview();
+        });
+        AppServices.PluginsChanged += _pluginsChangedHandler;
 
         if (AppServices.Proxy is not null)
         {
@@ -242,7 +157,64 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void RebuildAiTargetsFromInstalledPlugins()
+    {
+        _loading = true;
+        try
+        {
+            foreach (var old in AiTargets)
+            {
+                old.EnabledToggled -= OnTargetEnabledToggled;
+                old.ManualPathEdited -= OnTargetManualPathEdited;
+            }
+            AiTargets.Clear();
+
+            var installed = AppServices.GetInstalledTools();
+            var localMap = AppServices.LoadInstalledToolSettingsMap();
+
+            foreach (var tool in installed)
+            {
+                if (!tool.HasCapability(ToolCapabilities.TransparentProxy)) continue;
+                localMap.TryGetValue(tool.Id, out var localSettings);
+
+                foreach (var target in tool.Targets)
+                {
+                    var card = CreateTargetCard(
+                        toolId: tool.Id,
+                        key: target.TargetKey,
+                        name: target.DisplayName,
+                        shortName: target.ShortName,
+                        kindLabel: target.KindLabel,
+                        subtitle: target.Subtitle,
+                        isCli: target.IsCli,
+                        brandColor: target.BrandColor,
+                        brandSoftBg: target.BrandSoftBg,
+                        iconGeometry: ParseFrozenGeometry(target.IconGeometryData),
+                        pathPlaceholder: target.PathPlaceholder,
+                        fileFilter: target.FileFilter);
+
+                    bool enabled = localSettings?.Targets.TryGetValue(target.TargetKey, out var tCfg) == true
+                        ? tCfg.ProxyEnabled
+                        : target.DefaultProxyEnabled;
+                    string manualPath = localSettings?.Targets.TryGetValue(target.TargetKey, out var pCfg) == true
+                        ? (pCfg.ManualPath ?? "")
+                        : "";
+
+                    card.SetConfigSilently(enabled, manualPath);
+                    AiTargets.Add(card);
+                }
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        RefreshTargetComputedStates();
+    }
+
     private ProxyTargetCardVm CreateTargetCard(
+        string toolId,
         string key,
         string name,
         string shortName,
@@ -256,7 +228,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         string fileFilter)
     {
         var card = new ProxyTargetCardVm(
-            key, name, shortName, kindLabel, subtitle, isCli,
+            toolId, key, name, shortName, kindLabel, subtitle, isCli,
             brandColor, brandSoftBg, iconGeometry, pathPlaceholder, fileFilter);
 
         card.EnabledToggled += OnTargetEnabledToggled;
@@ -361,10 +333,16 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                     try
                     {
                         var c = AppServices.Config.Proxy;
-                        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
+                        var discovery = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledPluginTargets(AppServices.Config, AppServices.ToolPlugins, forceRefresh: true));
                         ApplyDiscoveryResult(discovery);
                         var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-                        var composed = ProxyRuleComposer.Compose(c, discovery, selfPath, AppServices.Config.QuickLaunch);
+                        var composed = ProxyRuleComposer.ComposeForPlugins(
+                            c,
+                            AppServices.GetInstalledTools(),
+                            AppServices.LoadInstalledToolSettingsMap(),
+                            discovery,
+                            selfPath,
+                            AppServices.Config.QuickLaunch);
                         var handle = composed.Handle.Select(r => r.Pattern).ToList();
                         var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
 
@@ -424,6 +402,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         }
         if (AppServices.TrafficStats is not null)
             AppServices.TrafficStats.Sampled -= OnTraffic;
+        if (_pluginsChangedHandler is not null)
+            AppServices.PluginsChanged -= _pluginsChangedHandler;
     }
 
     partial void OnAutoReconnectChanged(bool value)
@@ -692,12 +672,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             var c = AppServices.Config.Proxy;
             c.Targets ??= new ProxyTargetsConfig();
 
-            _agDesktopTarget.SetConfigSilently(c.Targets.ProxyDesktop, c.Targets.DesktopPath ?? "");
-            _agCliTarget.SetConfigSilently(c.Targets.ProxyCli, c.Targets.CliPath ?? "");
-            _claudeDesktopTarget.SetConfigSilently(c.Targets.ProxyClaudeDesktop, c.Targets.ClaudeDesktopPath ?? "");
-            _claudeCliTarget.SetConfigSilently(c.Targets.ProxyClaudeCli, c.Targets.ClaudeCliPath ?? "");
-            _codexDesktopTarget.SetConfigSilently(c.Targets.ProxyCodexDesktop, c.Targets.CodexDesktopPath ?? "");
-            _codexCliTarget.SetConfigSilently(c.Targets.ProxyCodexCli, c.Targets.CodexCliPath ?? "");
+            RebuildAiTargetsFromInstalledPlugins();
+            _loading = true;
 
             SelfProxyMode = c.EffectiveSelfProxyMode;
 
@@ -773,9 +749,10 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     {
         if (AppServices.Config is null) return;
         ClientDiscoveryService.InvalidateCache();
-        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
-        var procSnap = await Task.Run(ClientDiscoveryService.ProbeAllRunningAiProcesses);
-        _lastProcessSnapshot = procSnap;
+        var installed = AppServices.GetInstalledTools();
+        var discovery = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledPluginTargets(AppServices.Config, AppServices.ToolPlugins, forceRefresh: true));
+        var procSnap = await Task.Run(() => ClientDiscoveryService.ProbeRunningPluginTargets(installed));
+        _lastPluginProcesses = procSnap;
         ApplyDiscoveryResult(discovery);
 
         var foundParts = AiTargets.Where(t => t.IsInstalled).Select(t => t.ShortName).ToList();
@@ -836,9 +813,10 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         if (Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            var snap = await Task.Run(ClientDiscoveryService.ProbeAllRunningAiProcesses);
+            var installed = AppServices.GetInstalledTools();
+            var snap = await Task.Run(() => ClientDiscoveryService.ProbeRunningPluginTargets(installed));
             if (Volatile.Read(ref _disposed) != 0) return;
-            _lastProcessSnapshot = snap;
+            _lastPluginProcesses = snap;
             RefreshTargetComputedStates();
         }
         catch { /* ignore */ }
@@ -851,7 +829,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         try
         {
             var cfg = AppServices.Config;
-            var discovery = await Task.Run(() => ClientDiscoveryService.Discover(cfg, forceRefresh));
+            var discovery = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledPluginTargets(cfg, AppServices.ToolPlugins, forceRefresh));
             if (Volatile.Read(ref _disposed) != 0 || seq != Volatile.Read(ref _discoverySeq))
                 return;
             ApplyDiscoveryResult(discovery);
@@ -859,16 +837,17 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         catch { /* ignore */ }
     }
 
-    private void ApplyDiscoveryResult(ClientDiscoveryResult discovery)
+    private void ApplyDiscoveryResult(Dictionary<string, ClientTargetDiscovery> discovery)
     {
-        _lastDiscovery = discovery;
+        _lastPluginDiscoveries = discovery;
 
-        _agDesktopTarget.ApplyDiscovery(discovery.Desktop);
-        _agCliTarget.ApplyDiscovery(discovery.Cli);
-        _claudeDesktopTarget.ApplyDiscovery(discovery.EffectiveClaudeDesktop);
-        _claudeCliTarget.ApplyDiscovery(discovery.EffectiveClaudeCli);
-        _codexDesktopTarget.ApplyDiscovery(discovery.EffectiveCodexDesktop);
-        _codexCliTarget.ApplyDiscovery(discovery.EffectiveCodexCli);
+        foreach (var card in AiTargets)
+        {
+            if (discovery.TryGetValue(card.Key, out var d))
+                card.ApplyDiscovery(d);
+            else
+                card.ApplyDiscovery(ClientTargetDiscovery.Empty($"未检测到 {card.Name}"));
+        }
 
         RefreshTargetComputedStates();
         RebuildComposedRulesPreview();
@@ -876,28 +855,20 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
     private void RefreshTargetComputedStates()
     {
-        var snap = _lastProcessSnapshot;
-
-        var agDeskProc = snap is null
-            ? new AiProcessTelemetry(0, 0)
-            : new AiProcessTelemetry(
-                snap.AntigravityDesktop.ProcessCount + snap.AntigravityIde.ProcessCount,
-                snap.AntigravityDesktop.PrimaryPid != 0 ? snap.AntigravityDesktop.PrimaryPid : snap.AntigravityIde.PrimaryPid,
-                snap.AntigravityDesktop.HelperCount);
-
-        _agDesktopTarget.ApplyRuntimeState(agDeskProc, IsRunning);
-        _agCliTarget.ApplyRuntimeState(snap?.AntigravityCli ?? new AiProcessTelemetry(0, 0), IsRunning);
-        _claudeDesktopTarget.ApplyRuntimeState(snap?.ClaudeDesktop ?? new AiProcessTelemetry(0, 0), IsRunning);
-        _claudeCliTarget.ApplyRuntimeState(snap?.ClaudeCli ?? new AiProcessTelemetry(0, 0), IsRunning);
-        _codexDesktopTarget.ApplyRuntimeState(snap?.CodexDesktop ?? new AiProcessTelemetry(0, 0), IsRunning);
-        _codexCliTarget.ApplyRuntimeState(snap?.CodexCli ?? new AiProcessTelemetry(0, 0), IsRunning);
+        foreach (var card in AiTargets)
+        {
+            var proc = _lastPluginProcesses.TryGetValue(card.Key, out var p)
+                ? p
+                : new AiProcessTelemetry(0, 0);
+            card.ApplyRuntimeState(proc, IsRunning);
+        }
 
         EnabledTargetCount = AiTargets.Count(t => t.IsEnabled);
         RunningTargetCount = AiTargets.Count(t => t.IsProcessRunning);
 
         StatusStripSummaryText = IsRunning
-            ? $"已接管 {EnabledTargetCount}/{AiTargets.Count} 款 AI 工具 · {RunningTargetCount} 款运行中"
-            : $"配置已勾选 {EnabledTargetCount}/{AiTargets.Count} 款 AI 工具 · {RunningTargetCount} 款运行中";
+            ? $"已接管 {EnabledTargetCount}/{AiTargets.Count} 款已安装目标 · {RunningTargetCount} 款运行中"
+            : $"配置已勾选 {EnabledTargetCount}/{AiTargets.Count} 款已安装目标 · {RunningTargetCount} 款运行中";
 
         UpdateUptimeLabel();
     }
@@ -948,7 +919,10 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private async Task LaunchTargetAsync(ProxyTargetCardVm? card)
     {
         if (card is null) return;
-        if (string.IsNullOrWhiteSpace(card.PrimaryExePath) || !File.Exists(card.PrimaryExePath))
+        bool canLaunchPath = !string.IsNullOrWhiteSpace(card.PrimaryExePath)
+            && (File.Exists(card.PrimaryExePath)
+                || (Directory.Exists(card.PrimaryExePath) && !string.IsNullOrEmpty(ClientDiscoveryService.TryResolveMsixAppUserModelId(card.PrimaryExePath))));
+        if (!canLaunchPath)
         {
             Toast?.Invoke($"{card.Name} 未定位到可执行文件，请先点击「浏览」指定路径");
             return;
@@ -1001,26 +975,20 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
     private void SyncTargetsToConfig()
     {
-        if (AppServices.Config is null) return;
-        var t = AppServices.Config.Proxy.Targets ??= new ProxyTargetsConfig();
-
-        t.ProxyDesktop = _agDesktopTarget.IsEnabled;
-        t.DesktopPath = NormalizeManualPath(_agDesktopTarget.ManualPathInput);
-
-        t.ProxyCli = _agCliTarget.IsEnabled;
-        t.CliPath = NormalizeManualPath(_agCliTarget.ManualPathInput);
-
-        t.ProxyClaudeDesktop = _claudeDesktopTarget.IsEnabled;
-        t.ClaudeDesktopPath = NormalizeManualPath(_claudeDesktopTarget.ManualPathInput);
-
-        t.ProxyClaudeCli = _claudeCliTarget.IsEnabled;
-        t.ClaudeCliPath = NormalizeManualPath(_claudeCliTarget.ManualPathInput);
-
-        t.ProxyCodexDesktop = _codexDesktopTarget.IsEnabled;
-        t.CodexDesktopPath = NormalizeManualPath(_codexDesktopTarget.ManualPathInput);
-
-        t.ProxyCodexCli = _codexCliTarget.IsEnabled;
-        t.CodexCliPath = NormalizeManualPath(_codexCliTarget.ManualPathInput);
+        if (AppServices.Config is null || AppServices.ToolPlugins is null) return;
+        foreach (var group in AiTargets.GroupBy(c => c.ToolId, StringComparer.OrdinalIgnoreCase))
+        {
+            var local = AppServices.ToolPlugins.LoadToolSettings(group.Key, AppServices.Config);
+            foreach (var card in group)
+            {
+                local.Targets[card.Key] = new ToolTargetUserConfig
+                {
+                    ProxyEnabled = card.IsEnabled,
+                    ManualPath = NormalizeManualPath(card.ManualPathInput),
+                };
+            }
+            AppServices.ToolPlugins.SaveToolSettings(local, AppServices.Config);
+        }
     }
 
     private static List<string> GetMissingNativeBinaries()
@@ -1038,9 +1006,17 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private void RebuildComposedRulesPreview()
     {
         if (AppServices.Config is null) return;
-        var discovery = _lastDiscovery ?? ClientDiscoveryService.Discover(AppServices.Config);
+        var discovery = _lastPluginDiscoveries.Count > 0
+            ? _lastPluginDiscoveries
+            : ClientDiscoveryService.DiscoverInstalledPluginTargets(AppServices.Config, AppServices.ToolPlugins);
         var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, discovery, selfPath, AppServices.Config.QuickLaunch);
+        var composed = ProxyRuleComposer.ComposeForPlugins(
+            AppServices.Config.Proxy,
+            AppServices.GetInstalledTools(),
+            AppServices.LoadInstalledToolSettingsMap(),
+            discovery,
+            selfPath,
+            AppServices.Config.QuickLaunch);
 
         var rows = composed.Handle
             .Select(r => new RuleRowVm(r.Pattern, r.Kind, r.Source, r.IsAutoGenerated))
@@ -1225,7 +1201,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         try
         {
             var c = AppServices.Config.Proxy;
-            var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config));
+            var discovery = await Task.Run(() => ClientDiscoveryService.DiscoverInstalledPluginTargets(AppServices.Config, AppServices.ToolPlugins));
             ApplyDiscoveryResult(discovery);
 
             foreach (var card in AiTargets)
@@ -1238,7 +1214,13 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             }
 
             var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-            var composed = ProxyRuleComposer.Compose(c, discovery, selfPath, AppServices.Config.QuickLaunch);
+            var composed = ProxyRuleComposer.ComposeForPlugins(
+                c,
+                AppServices.GetInstalledTools(),
+                AppServices.LoadInstalledToolSettingsMap(),
+                discovery,
+                selfPath,
+                AppServices.Config.QuickLaunch);
             var handle = composed.Handle.Select(r => r.Pattern).ToList();
             var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
 
@@ -1271,7 +1253,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             await Task.Run(() => AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect));
             AppServices.TrafficStats.Start();
 
-            var enabledNames = c.Targets.GetEnabledDisplayNames();
+            var enabledNames = AiTargets.Where(t => t.IsEnabled).Select(t => t.Name).ToList();
             var label = enabledNames.Count > 0 ? $"（已接管 {enabledNames.Count} 款：{string.Join(" / ", enabledNames)}）" : "";
             var bridgeNotes = new List<string>();
             if (AppServices.Proxy.IsHttpRelayActive) bridgeNotes.Add("HTTP中转");
@@ -1393,6 +1375,7 @@ public partial class ProxyTargetCardVm : ObservableObject
 {
     private bool _suppressEvents;
 
+    public string ToolId { get; }
     public string Key { get; }
     public string Name { get; }
     public string ShortName { get; }
@@ -1438,6 +1421,7 @@ public partial class ProxyTargetCardVm : ObservableObject
     public event Action<ProxyTargetCardVm>? ManualPathEdited;
 
     public ProxyTargetCardVm(
+        string toolId,
         string key,
         string name,
         string shortName,
@@ -1450,6 +1434,7 @@ public partial class ProxyTargetCardVm : ObservableObject
         string pathPlaceholder,
         string fileFilter)
     {
+        ToolId = toolId;
         Key = key;
         Name = name;
         ShortName = shortName;
@@ -1496,7 +1481,9 @@ public partial class ProxyTargetCardVm : ObservableObject
         DetectionStatus = d.Status;
         IsInstalled = d.IsFound;
         PrimaryExePath = d.PrimaryPath;
-        CanLaunch = d.IsFound && !string.IsNullOrWhiteSpace(d.PrimaryPath) && File.Exists(d.PrimaryPath);
+        CanLaunch = d.IsFound && !string.IsNullOrWhiteSpace(d.PrimaryPath)
+            && (File.Exists(d.PrimaryPath)
+                || (Directory.Exists(d.PrimaryPath) && !string.IsNullOrEmpty(ClientDiscoveryService.TryResolveMsixAppUserModelId(d.PrimaryPath))));
         IsNpmWrapperWarning = d.IsNpmWrapperOnly;
 
         (DetectionBadgeText, DetectionBadgeKind) = d.Status switch

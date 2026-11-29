@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
+using Core.Common.Tools;
 using Core.Proxy.Controller;
 using Core.Proxy.Relay;
 
@@ -28,6 +29,105 @@ public sealed record PlatformExitRouteResult(
 /// </summary>
 public static class AiExitRouteProber
 {
+    /// <summary>
+    /// 按已安装插件声明的出口探测清单动态并发探测真实公网出口 IP、国家/地区与下游 Clash 节点链。
+    /// </summary>
+    public static async Task<IReadOnlyList<PlatformExitRouteResult>> ProbePluginsAsync(
+        IReadOnlyList<ToolExitProbeBlueprint> probes,
+        UpstreamSettings upstream,
+        int? activeLocalRelayPort,
+        CancellationToken ct = default)
+    {
+        if (probes is null || probes.Count == 0)
+            return Array.Empty<PlatformExitRouteResult>();
+
+        var dialEndpoint = activeLocalRelayPort is > 0
+            ? new UpstreamSettings("127.0.0.1", activeLocalRelayPort.Value, "", "", "socks5")
+            : upstream;
+
+        string viaText = activeLocalRelayPort is > 0
+            ? $"透明代理桥 → {upstream.NormalizedScheme.ToUpperInvariant()} {upstream.Host}:{upstream.Port}"
+            : $"上游配置 → {upstream.NormalizedScheme.ToUpperInvariant()} {upstream.Host}:{upstream.Port}";
+
+        var clashInspectorTask = LocalClashInspector.TrySnapshotActiveRoutesAsync(ct);
+
+        var probeTasks = probes.Select(p => ProbeBlueprintAsync(p, dialEndpoint, viaText, ct)).ToList();
+        await Task.WhenAll(probeTasks.Cast<Task>().Append(clashInspectorTask)).ConfigureAwait(false);
+
+        var clashRoutes = await clashInspectorTask.ConfigureAwait(false);
+        var results = new List<PlatformExitRouteResult>(probes.Count);
+        for (int i = 0; i < probes.Count; i++)
+        {
+            var raw = await probeTasks[i].ConfigureAwait(false);
+            results.Add(AttachClashHint(raw, clashRoutes, probes[i].ClashDomainKeywords));
+        }
+        return results;
+    }
+
+    private static Task<PlatformExitRouteResult> ProbeBlueprintAsync(
+        ToolExitProbeBlueprint probe,
+        UpstreamSettings dialEndpoint,
+        string viaText,
+        CancellationToken ct)
+    {
+        if (!probe.UseCloudflareTraceFallback && string.Equals(probe.ProbePath, "/cdn-cgi/trace", StringComparison.OrdinalIgnoreCase))
+        {
+            return ProbeCloudflareTraceExitAsync(
+                platformKey: probe.PlatformKey,
+                platformName: probe.PlatformName,
+                host: probe.ProbeHost,
+                dialEndpoint: dialEndpoint,
+                viaText: viaText,
+                ct: ct);
+        }
+
+        return ProbeApiWithTraceFallbackAsync(probe, dialEndpoint, viaText, ct);
+    }
+
+    private static async Task<PlatformExitRouteResult> ProbeApiWithTraceFallbackAsync(
+        ToolExitProbeBlueprint probe,
+        UpstreamSettings dialEndpoint,
+        string viaText,
+        CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var apiCheck = await SendHttpsGetOverProxyAsync(dialEndpoint, probe.ProbeHost, probe.ProbePath, timeoutMs: 6500, ct).ConfigureAwait(false);
+            int latencyMs = (int)Math.Max(1, sw.ElapsedMilliseconds);
+            if (!apiCheck.TunnelAndTlsOk)
+            {
+                return new PlatformExitRouteResult(
+                    probe.PlatformKey, probe.PlatformName, probe.ProbeHost, false, viaText,
+                    null, null, null, null, null, latencyMs,
+                    apiCheck.ErrorMessage ?? $"无法连通 {probe.ProbeHost}");
+            }
+
+            var trace = await SendHttpsGetOverProxyAsync(dialEndpoint, "www.cloudflare.com", "/cdn-cgi/trace", timeoutMs: 4500, ct).ConfigureAwait(false);
+            var parsed = ParseCloudflareTrace(trace.Body);
+
+            return new PlatformExitRouteResult(
+                PlatformKey: probe.PlatformKey,
+                PlatformName: probe.PlatformName,
+                TargetDomain: probe.ProbeHost,
+                Success: true,
+                ViaProxySummary: viaText,
+                ExitIp: parsed.Ip,
+                CountryCode: parsed.Loc,
+                CountryDisplay: FormatCountryDisplay(parsed.Loc),
+                EdgeColo: parsed.Colo,
+                DownstreamNodeChain: null,
+                LatencyMs: latencyMs,
+                StatusMessage: $"{probe.ProbeHost} 隧道畅通（HTTP {apiCheck.StatusCode}）");
+        }
+        catch (Exception ex)
+        {
+            return new PlatformExitRouteResult(
+                probe.PlatformKey, probe.PlatformName, probe.ProbeHost, false, viaText,
+                null, null, null, null, null, (int)sw.ElapsedMilliseconds, ex.Message);
+        }
+    }
+
     public static async Task<IReadOnlyList<PlatformExitRouteResult>> ProbeAllPlatformsAsync(
         UpstreamSettings upstream,
         int? activeLocalRelayPort,

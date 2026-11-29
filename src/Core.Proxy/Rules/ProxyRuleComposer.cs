@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Core.Common.Config;
 using Core.Common.Discovery;
+using Core.Common.Tools;
 
 namespace Core.Proxy.Rules;
 
@@ -197,6 +198,123 @@ public static class ProxyRuleComposer
 
         // 8. 防回环保护：内核驱动层仅绕过本程序自身转发器进程（避免 Redirector.bin 转发上游 SOCKS5 时死循环）；
         //    本程序自身的 OAuth 登录与配额拉取走独立的应用层 SelfProxyMode，不受此内核绕过限制。
+        if (!string.IsNullOrWhiteSpace(appSelfPath))
+        {
+            var trimmedSelf = appSelfPath.Trim().Trim('"');
+            bool isExe = trimmedSelf.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            var selfPattern = BuildWindowsPathRegex(trimmedSelf, isDirectory: !isExe);
+            AddBypass(selfPattern, "防回环", isAuto: true);
+        }
+
+        return new ComposedProxyRules(handles, bypasses);
+    }
+
+    /// <summary>
+    /// 插件化代理规则编排器：严格仅针对「当前已安装且勾选代理」的工具插件合成精确 C++ std::wregex 规则。
+    /// 未安装或已卸载的插件不会注入任何拦截规则。
+    /// </summary>
+    public static ComposedProxyRules ComposeForPlugins(
+        ProxySectionConfig proxyConfig,
+        IReadOnlyList<ToolManifest> installedTools,
+        IReadOnlyDictionary<string, ToolPluginLocalSettings> localSettingsByTool,
+        IReadOnlyDictionary<string, ClientTargetDiscovery> targetDiscoveries,
+        string appSelfPath,
+        QuickLaunchConfig? quickLaunch = null)
+    {
+        var handles = new List<ResolvedProxyRule>();
+        var bypasses = new List<ResolvedProxyRule>();
+        var seenHandle = new HashSet<string>(StringComparer.Ordinal);
+        var seenBypass = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddHandle(string pattern, string source, bool isAuto)
+        {
+            if (string.IsNullOrWhiteSpace(pattern)) return;
+            if (seenHandle.Add(pattern))
+                handles.Add(new ResolvedProxyRule(pattern, "Handle", source, isAuto));
+        }
+
+        void AddBypass(string pattern, string source, bool isAuto)
+        {
+            if (string.IsNullOrWhiteSpace(pattern)) return;
+            if (seenBypass.Add(pattern))
+                bypasses.Add(new ResolvedProxyRule(pattern, "Bypass", source, isAuto));
+        }
+
+        foreach (var tool in installedTools)
+        {
+            if (!tool.HasCapability(ToolCapabilities.TransparentProxy)) continue;
+            localSettingsByTool.TryGetValue(tool.Id, out var toolLocal);
+
+            foreach (var target in tool.Targets)
+            {
+                bool enabled = toolLocal?.Targets.TryGetValue(target.TargetKey, out var tCfg) == true
+                    ? tCfg.ProxyEnabled
+                    : target.DefaultProxyEnabled;
+                if (!enabled) continue;
+
+                if (targetDiscoveries.TryGetValue(target.TargetKey, out var disc))
+                {
+                    foreach (var p in disc.DetectedPaths)
+                    {
+                        if (target.IsCli && ClientDiscoveryService.IsScriptOrNodeWrapperPath(p))
+                            continue;
+                        var regex = BuildRuleForClientPath(p, isCli: target.IsCli);
+                        if (!string.IsNullOrEmpty(regex))
+                            AddHandle(regex, target.DisplayName, isAuto: true);
+                    }
+                }
+
+                // 若配置了手动路径但尚未进入 DetectedPaths，补充生成精确规则
+                if (toolLocal?.Targets.TryGetValue(target.TargetKey, out var manualCfg) == true
+                    && !string.IsNullOrWhiteSpace(manualCfg.ManualPath)
+                    && !(target.IsCli && ClientDiscoveryService.IsScriptOrNodeWrapperPath(manualCfg.ManualPath)))
+                {
+                    var regex = BuildRuleForClientPath(manualCfg.ManualPath, isCli: target.IsCli);
+                    if (!string.IsNullOrEmpty(regex))
+                        AddHandle(regex, target.DisplayName, isAuto: true);
+                }
+
+                foreach (var fallback in target.FallbackHandlePatterns)
+                    AddHandle(fallback, $"{target.ShortName} 兜底", isAuto: true);
+            }
+        }
+
+        // 自定义快速启动补充规则（兼容未走自定义插件的纯快速启动项）
+        if (quickLaunch?.Brands is { Count: > 0 })
+        {
+            foreach (var brand in quickLaunch.Brands)
+            {
+                if (brand.Items is null) continue;
+                foreach (var item in brand.Items)
+                {
+                    if (!string.IsNullOrWhiteSpace(item.BuiltinTargetKey)) continue;
+                    if (!item.AutoAddProxyRule || string.IsNullOrWhiteSpace(item.ExecutablePath)) continue;
+                    if (ClientDiscoveryService.IsScriptOrNodeWrapperPath(item.ExecutablePath)) continue;
+
+                    var regex = BuildRuleForClientPath(item.ExecutablePath, isCli: item.IsCli);
+                    if (!string.IsNullOrEmpty(regex))
+                        AddHandle(regex, $"{brand.Name} ({item.Label})", isAuto: true);
+                }
+            }
+        }
+
+        // 当前启用的自定义规则组
+        var active = proxyConfig.RuleSets.FirstOrDefault(r => r.Id == proxyConfig.ActiveRuleSetId && r.Enabled)
+            ?? proxyConfig.RuleSets.FirstOrDefault(r => r.Enabled);
+        if (active is not null)
+        {
+            bool isLegacyBuiltin = string.Equals(active.Id, BuiltinRules.AntigravityId, StringComparison.Ordinal);
+            foreach (var b in active.Bypass)
+                AddBypass(b, "规则组", isAuto: false);
+            foreach (var h in active.Handle)
+            {
+                if (isLegacyBuiltin && LegacyBuiltinAntigravityHandles.Contains(h))
+                    continue;
+                AddHandle(h, "规则组", isAuto: false);
+            }
+        }
+
+        // 防回环保护
         if (!string.IsNullOrWhiteSpace(appSelfPath))
         {
             var trimmedSelf = appSelfPath.Trim().Trim('"');

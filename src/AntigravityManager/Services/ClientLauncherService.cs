@@ -80,7 +80,10 @@ public static class ClientLauncherService
         Action<string>? toast = null,
         string? customExtraArguments = null)
     {
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        bool isValidTarget = !string.IsNullOrWhiteSpace(exePath)
+            && (File.Exists(exePath)
+                || (Directory.Exists(exePath) && !string.IsNullOrEmpty(ClientDiscoveryService.TryResolveMsixAppUserModelId(exePath))));
+        if (!isValidTarget)
         {
             toast?.Invoke($"{displayName} 未安装或路径无效，无法启动");
             return false;
@@ -91,7 +94,7 @@ public static class ClientLauncherService
 
         string debugArgs = !isCli ? DebugPortArgumentsFor(exePath) : "";
         string combinedArgs = string.Join(" ", new[] { debugArgs, customExtraArguments?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        return StartExecutable(displayName, exePath, isCli, injectRelayProxy: requireProxyGuard, combinedArgs, toast);
+        return StartExecutable(displayName, exePath!, isCli, injectRelayProxy: requireProxyGuard, combinedArgs, toast);
     }
 
     /// <summary>
@@ -258,16 +261,17 @@ public static class ClientLauncherService
                 if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
                     workDir = Path.GetDirectoryName(exePath) ?? "";
 
+                string argSuffix = string.IsNullOrWhiteSpace(extraArguments) ? "" : $" {extraArguments.Trim()}";
                 string cmdArgs;
                 if (hijackPort is int port && port > 0)
                 {
                     string httpUrl = $"http://127.0.0.1:{port}";
                     string socksUrl = $"socks5://127.0.0.1:{port}";
-                    cmdArgs = $"/K \"title {displayName} [代理监控桥 :{port}]&& set HTTP_PROXY={httpUrl}&& set HTTPS_PROXY={httpUrl}&& set ALL_PROXY={socksUrl}&& set http_proxy={httpUrl}&& set https_proxy={httpUrl}&& set all_proxy={socksUrl}&& set NO_PROXY=localhost,127.0.0.1,::1&& set no_proxy=localhost,127.0.0.1,::1&& \"{exePath}\"\"";
+                    cmdArgs = $"/K \"title {displayName} [代理监控桥 :{port}]&& set HTTP_PROXY={httpUrl}&& set HTTPS_PROXY={httpUrl}&& set ALL_PROXY={socksUrl}&& set http_proxy={httpUrl}&& set https_proxy={httpUrl}&& set all_proxy={socksUrl}&& set NO_PROXY=localhost,127.0.0.1,::1&& set no_proxy=localhost,127.0.0.1,::1&& \"{exePath}\"{argSuffix}\"";
                 }
                 else
                 {
-                    cmdArgs = $"/K \"\"{exePath}\"\"";
+                    cmdArgs = $"/K \"\"{exePath}\"{argSuffix}\"";
                 }
 
                 Process.Start(new ProcessStartInfo
@@ -306,6 +310,22 @@ public static class ClientLauncherService
 
     private static void StartDesktopWithEnvFallback(string exePath, string arguments, int? hijackPort)
     {
+        // Microsoft Store / MSIX 打包应用（如 OpenAI.Codex / Claude MSIX）：
+        // 直接执行 WindowsApps\...\*.exe 会因缺少包身份被系统沙箱拦截，优先通过 shell:AppsFolder\{AUMID} 标准通道启动，
+        // 网络流量由 netfilter2 内核驱动按 WindowsApps\包目录 透明规则自动全量接管。
+        var aumid = ClientDiscoveryService.TryResolveMsixAppUserModelId(exePath);
+        if (!string.IsNullOrWhiteSpace(aumid))
+        {
+            AppLog.Info($"[快速启动] 检测到 MSIX 打包应用，使用 AppsFolder 通道启动：{aumid}");
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"shell:AppsFolder\\{aumid}",
+                UseShellExecute = true,
+            });
+            return;
+        }
+
         var workDir = Path.GetDirectoryName(exePath) ?? "";
         if (hijackPort is int port && port > 0)
         {
