@@ -98,5 +98,16 @@ public class AtomicFileTests : IDisposable
         """);
         var defaultMode = new ConfigStore(_dir).Load();
         Assert.Equal(SelfProxyModes.System, defaultMode.Proxy.EffectiveSelfProxyMode);
+        // 旧版配置未指定 localRelayPort 时，自动落到默认稳定端口 27890
+        Assert.Equal(ProxySectionConfig.DefaultLocalRelayPort, defaultMode.Proxy.EffectiveLocalRelayPort);
+
+        defaultMode.Proxy.LocalRelayPort = 28901;
+        store.Save(defaultMode);
+        var customPort = new ConfigStore(_dir).Load();
+        Assert.Equal(28901, customPort.Proxy.EffectiveLocalRelayPort);
+
+        // 非法或 0 端口回退至默认稳定端口
+        customPort.Proxy.LocalRelayPort = 0;
+        Assert.Equal(ProxySectionConfig.DefaultLocalRelayPort, customPort.Proxy.EffectiveLocalRelayPort);
     }
 }

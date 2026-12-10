@@ -74,11 +74,23 @@ public class ProxySectionConfig
     /// <summary>兼容旧版配置字段；与 SelfProxyMode == "upstream" 保持双向同步。</summary>
     public bool ManageThroughProxy { get; set; }
 
+    /// <summary>默认本地混合中转桥监听端口（避开常见代理端口与 49152~65535 动态端口池，冲突时自动回退空闲端口）。</summary>
+    public const int DefaultLocalRelayPort = 27890;
+
     /// <summary>进程代理运行期间是否启用健康监测与断线自动重连（默认开启）。</summary>
     public bool AutoReconnect { get; set; } = true;
 
     /// <summary>从本软件启动受控 AI 客户端时，强制注入进程级代理环境指向本地混合监控桥（覆盖系统代理，防止旁路偷连）。</summary>
     public bool ForceHijackAppProxy { get; set; } = true;
+
+    /// <summary>
+    /// 本地混合中转桥期望固定监听端口（默认 27890；端口被占用或受系统保留时自动回退随机空闲端口）。
+    /// 保持端口稳定可避免看门狗重连、规则热重载或重启管理器后，已启动的强接管 AI 客户端断网。
+    /// </summary>
+    public int LocalRelayPort { get; set; } = DefaultLocalRelayPort;
+
+    [JsonIgnore]
+    public int EffectiveLocalRelayPort => LocalRelayPort is > 0 and <= 65535 ? LocalRelayPort : DefaultLocalRelayPort;
 
     [JsonIgnore]
     public string EffectiveSelfProxyMode => SelfProxyModes.Normalize(SelfProxyMode, ManageThroughProxy);

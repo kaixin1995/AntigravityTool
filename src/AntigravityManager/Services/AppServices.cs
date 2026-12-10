@@ -101,7 +101,11 @@ public static class AppServices
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
         ConnectionTracker = new ProxyConnectionTracker();
         SyncInstalledToolsToMonitors();
-        Proxy = new ProxyController(Aio, DriverService, connectionTracker: ConnectionTracker);
+        Proxy = new ProxyController(
+            Aio,
+            DriverService,
+            connectionTracker: ConnectionTracker,
+            preferredRelayPort: Config.Proxy.EffectiveLocalRelayPort);
         TrafficStats = new TrafficStatsService(Aio);
         TrafficHistory = new TrafficHistoryStore(AppPaths.DataDirectory);
         TrafficStats.DeltaSampled += (up, down) =>
