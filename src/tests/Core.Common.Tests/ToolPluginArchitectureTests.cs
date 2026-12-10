@@ -9,7 +9,7 @@ namespace Core.Common.Tests;
 public class ToolPluginArchitectureTests
 {
     [Fact]
-    public void FreshInstall_DefaultsToAntigravityAndClaudeCodeOnly()
+    public void FreshInstall_DefaultsToAntigravityOnly()
     {
         var tmp = CreateTempDir();
         try
@@ -20,12 +20,12 @@ public class ToolPluginArchitectureTests
 
             var installed = ToolPluginRegistry.GetInstalledManifests(cfg);
             Assert.Equal(
-                new[] { ToolPluginRegistry.AntigravityId, ToolPluginRegistry.ClaudeCodeId },
+                new[] { ToolPluginRegistry.AntigravityId },
                 installed.Select(m => m.Id).ToArray());
 
-            // 目录级独立配置已落盘
+            // 仅已安装的默认核心插件落盘独立配置，未安装插件零本地残留
             Assert.True(File.Exists(store.GetToolSettingsPath(ToolPluginRegistry.AntigravityId)));
-            Assert.True(File.Exists(store.GetToolSettingsPath(ToolPluginRegistry.ClaudeCodeId)));
+            Assert.False(File.Exists(store.GetToolSettingsPath(ToolPluginRegistry.ClaudeCodeId)));
             Assert.False(File.Exists(store.GetToolSettingsPath(ToolPluginRegistry.CodexId)));
         }
         finally { TryDeleteDir(tmp); }
@@ -43,8 +43,75 @@ public class ToolPluginArchitectureTests
             store.EnsureInitializedAndMigrate(cfg);
 
             Assert.True(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.AntigravityId));
-            Assert.True(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.ClaudeCodeId));
+            Assert.False(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.ClaudeCodeId));
             Assert.True(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.CodexId));
+        }
+        finally { TryDeleteDir(tmp); }
+    }
+
+    [Fact]
+    public void LegacyMigration_PreservesClaudeCodeWhenPreviouslyConfigured()
+    {
+        var tmp = CreateTempDir();
+        try
+        {
+            var cfg = new AppConfig();
+            cfg.Proxy.Targets.ProxyClaudeCli = true;
+            var store = new ToolPluginSettingsStore(tmp);
+            store.EnsureInitializedAndMigrate(cfg);
+
+            Assert.True(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.AntigravityId));
+            Assert.True(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.ClaudeCodeId));
+            Assert.False(ToolPluginRegistry.IsInstalled(cfg, ToolPluginRegistry.CodexId));
+        }
+        finally { TryDeleteDir(tmp); }
+    }
+
+    [Fact]
+    public void ClaudeCodePluginService_CorruptedBinary0x18Files_NeverThrowAndProtectOriginalFiles()
+    {
+        var tmp = CreateTempDir();
+        var toolDir = Path.Combine(tmp, "tools", "claude-code");
+        var claudeDir = Path.Combine(tmp, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        try
+        {
+            var svc = new ClaudeCodePluginService(toolDir, claudeDir);
+            byte[] encryptedBytes = [0x18, 0xAB, 0x00, 0x55, 0xFF];
+            File.WriteAllBytes(svc.ClaudeSettingsPath, encryptedBytes);
+            File.WriteAllBytes(svc.ClaudeCredentialsPath, encryptedBytes);
+            File.WriteAllBytes(svc.ClaudeGlobalConfigPath, encryptedBytes);
+
+            // 1. 只读探测与导入绝不抛出异常，且能精准提示本地配置异常
+            var state = svc.InspectCurrentAccountState();
+            Assert.Equal("warning", state.StatusKind);
+            Assert.Equal("本地配置异常", state.ModeDisplay);
+            Assert.Contains("settings.json", state.PrimaryIdentity);
+
+            var (installed, summary) = svc.InspectClaudeStatusLineState();
+            Assert.False(installed);
+            Assert.Contains("无法解析", summary);
+
+            Assert.Null(svc.ReadActiveEnvAsProfile());
+
+            // 2. 卸载还原遇到不可解析的加密/损坏文件时直接跳过，绝不破坏原始字节
+            svc.RestoreStatusLineForUninstall();
+            Assert.Equal(encryptedBytes, File.ReadAllBytes(svc.ClaudeSettingsPath));
+
+            // 3. 用户主动写入新配置前自动备份原文件为 .corrupt.bak，防止原数据丢失
+            var (ok, _) = svc.ApplyProviderProfile(new ClaudeProviderProfile
+            {
+                Id = "relay-safe",
+                Name = "安全覆盖测试",
+                IsOfficialSubscription = false,
+                BaseUrl = "https://relay.example.com",
+                AuthToken = "sk-test-safe",
+            });
+            Assert.True(ok);
+            Assert.True(File.Exists(svc.ClaudeSettingsPath + ".corrupt.bak"));
+            Assert.Equal(encryptedBytes, File.ReadAllBytes(svc.ClaudeSettingsPath + ".corrupt.bak"));
+            var written = JsonNode.Parse(File.ReadAllText(svc.ClaudeSettingsPath))!.AsObject();
+            Assert.Equal("https://relay.example.com", written["env"]?["ANTHROPIC_BASE_URL"]?.GetValue<string>());
         }
         finally { TryDeleteDir(tmp); }
     }

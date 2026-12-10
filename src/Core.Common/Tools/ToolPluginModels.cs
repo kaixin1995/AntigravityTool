@@ -87,7 +87,7 @@ public sealed record ToolManifest(
 /// <summary>保存在 config.json 中的插件安装状态与用户自定义工具声明。</summary>
 public class ToolPluginsConfig
 {
-    /// <summary>当前已安装并激活的工具插件 ID 列表（首次安装默认仅含 antigravity 与 claude-code）。</summary>
+    /// <summary>当前已安装并激活的工具插件 ID 列表（首次安装默认仅含 antigravity）。</summary>
     public List<string> InstalledToolIds { get; set; } = new();
 
     /// <summary>标记是否已经完成插件安装列表的首次初始化/旧配置迁移。</summary>

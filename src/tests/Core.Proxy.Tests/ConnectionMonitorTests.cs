@@ -279,15 +279,14 @@ public class ConnectionMonitorTests
     }
 
     [Fact]
-    public void QuickLaunchConfig_EnsureInitialized_SeedsDefaultTwoCoreBrands()
+    public void QuickLaunchConfig_EnsureInitialized_SeedsDefaultAntigravityCoreBrand()
     {
         var cfg = new Core.Common.Config.QuickLaunchConfig();
         cfg.EnsureInitialized();
 
-        Assert.Equal(2, cfg.Brands.Count);
-        Assert.Equal(new[] { "Antigravity", "Claude Code" }, cfg.Brands.Select(b => b.Name).ToArray());
+        Assert.Single(cfg.Brands);
+        Assert.Equal("Antigravity", cfg.Brands[0].Name);
         Assert.Equal(3, cfg.Brands[0].Items.Count);
-        Assert.Equal(2, cfg.Brands[1].Items.Count);
     }
 
     [Fact]
@@ -302,8 +301,9 @@ public class ConnectionMonitorTests
             var store = new Core.Common.Tools.ToolPluginSettingsStore(tmp);
             store.EnsureInitializedAndMigrate(cfg);
 
-            // 默认仅安装 Antigravity 与 Claude Code，未安装 Codex
+            // 默认仅安装 Antigravity，未安装 Claude Code 与 Codex
             var installed = Core.Common.Tools.ToolPluginRegistry.GetInstalledManifests(cfg);
+            Assert.DoesNotContain(installed, t => t.Id == Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId);
             Assert.DoesNotContain(installed, t => t.Id == Core.Common.Tools.ToolPluginRegistry.CodexId);
 
             var localMap = installed.ToDictionary(

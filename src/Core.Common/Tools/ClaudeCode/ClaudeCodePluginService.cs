@@ -113,10 +113,13 @@ public sealed class ClaudeCodePluginService
                 return (false, "尚未发现 ~/.claude/settings.json（启用后将自动创建）");
             try
             {
-                var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+                var (root, parseError) = TryReadJsonObject(ClaudeSettingsPath);
+                if (parseError is not null)
+                    return (false, $"无法解析 ~/.claude/settings.json（可能已加密或损坏）：{parseError}");
+
                 if (root["statusLine"] is JsonObject sl)
                 {
-                    var cmd = sl["command"]?.GetValue<string>() ?? "";
+                    var cmd = SafeString(sl["command"]) ?? "";
                     if (cmd.Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase))
                         return (true, $"已挂载原生 statusLine（{(cmd.Contains(".mjs", StringComparison.OrdinalIgnoreCase) ? "Node 极速引擎" : "PowerShell 原生引擎")}）");
                     if (!string.IsNullOrWhiteSpace(cmd))
@@ -140,7 +143,7 @@ public sealed class ClaudeCodePluginService
             try
             {
                 Directory.CreateDirectory(_claudeUserDir);
-                var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
+                var root = PrepareWritableJsonObject(ClaudeSettingsPath);
                 var env = root["env"] as JsonObject ?? new JsonObject();
 
                 static void SetOrRemove(JsonObject target, string key, string? val)
@@ -227,56 +230,66 @@ public sealed class ClaudeCodePluginService
     {
         lock (_gate)
         {
-            if (!File.Exists(ClaudeSettingsPath)) return null;
-            var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
-            var env = root["env"] as JsonObject;
-            string? baseUrl = env?["ANTHROPIC_BASE_URL"]?.GetValue<string>();
-            string? authToken = env?["ANTHROPIC_AUTH_TOKEN"]?.GetValue<string>()
-                                ?? env?["ANTHROPIC_API_KEY"]?.GetValue<string>();
-            if (string.IsNullOrWhiteSpace(baseUrl) && string.IsNullOrWhiteSpace(authToken))
+            try
+            {
+                if (!File.Exists(ClaudeSettingsPath)) return null;
+                var (root, parseError) = TryReadJsonObject(ClaudeSettingsPath);
+                if (parseError is not null) return null;
+
+                var env = root["env"] as JsonObject;
+                string? baseUrl = SafeString(env?["ANTHROPIC_BASE_URL"]);
+                string? authToken = SafeString(env?["ANTHROPIC_AUTH_TOKEN"])
+                                    ?? SafeString(env?["ANTHROPIC_API_KEY"]);
+                if (string.IsNullOrWhiteSpace(baseUrl) && string.IsNullOrWhiteSpace(authToken))
+                    return null;
+
+                string? primary = SafeString(env?["ANTHROPIC_MODEL"]) ?? SafeString(root["model"]);
+                string contextMode = "default";
+                if (!string.IsNullOrWhiteSpace(primary) && primary.Contains("[1m]", StringComparison.OrdinalIgnoreCase))
+                {
+                    contextMode = "1m";
+                    primary = primary.Replace("[1m]", "", StringComparison.OrdinalIgnoreCase)
+                                     .Replace("[1M]", "", StringComparison.OrdinalIgnoreCase)
+                                     .Trim();
+                }
+
+                static int? ParseInt(JsonObject? obj, string key)
+                {
+                    var s = SafeString(obj?[key]);
+                    return int.TryParse(s, out var n) ? n : null;
+                }
+
+                string defaultName = "当前导入配置";
+                if (!string.IsNullOrWhiteSpace(baseUrl) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))
+                    defaultName = uri.Host;
+
+                return new ClaudeProviderProfile
+                {
+                    Id = "prov-" + Guid.NewGuid().ToString("N")[..8],
+                    Name = string.IsNullOrWhiteSpace(customName) ? defaultName : customName.Trim(),
+                    IsOfficialSubscription = false,
+                    BaseUrl = baseUrl,
+                    AuthToken = authToken,
+                    PrimaryModel = primary,
+                    OpusModel = SafeString(env?["ANTHROPIC_DEFAULT_OPUS_MODEL"]),
+                    SonnetModel = SafeString(env?["ANTHROPIC_DEFAULT_SONNET_MODEL"]),
+                    FastModel = SafeString(env?["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+                                ?? SafeString(env?["ANTHROPIC_SMALL_FAST_MODEL"]),
+                    SubagentModel = SafeString(env?["CLAUDE_CODE_SUBAGENT_MODEL"]),
+                    ContextWindowMode = contextMode,
+                    AutoCompactPercent = ParseInt(env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
+                    MaxOutputTokens = ParseInt(env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS"),
+                    MaxThinkingTokens = ParseInt(env, "MAX_THINKING_TOKENS"),
+                    ApiTimeoutMs = ParseInt(env, "API_TIMEOUT_MS"),
+                    DisableNonessentialTraffic = SafeString(env?["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]) == "1",
+                    DisablePromptCaching = SafeString(env?["DISABLE_PROMPT_CACHING"]) == "1",
+                };
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"[claude-code] 读取当前 ~/.claude/settings.json 配置失败：{ex.Message}");
                 return null;
-
-            string? primary = env?["ANTHROPIC_MODEL"]?.GetValue<string>() ?? root["model"]?.GetValue<string>();
-            string contextMode = "default";
-            if (!string.IsNullOrWhiteSpace(primary) && primary.Contains("[1m]", StringComparison.OrdinalIgnoreCase))
-            {
-                contextMode = "1m";
-                primary = primary.Replace("[1m]", "", StringComparison.OrdinalIgnoreCase)
-                                 .Replace("[1M]", "", StringComparison.OrdinalIgnoreCase)
-                                 .Trim();
             }
-
-            static int? ParseInt(JsonObject? obj, string key)
-            {
-                var s = obj?[key]?.GetValue<string>();
-                return int.TryParse(s, out var n) ? n : null;
-            }
-
-            string defaultName = "当前导入配置";
-            if (!string.IsNullOrWhiteSpace(baseUrl) && Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))
-                defaultName = uri.Host;
-
-            return new ClaudeProviderProfile
-            {
-                Id = "prov-" + Guid.NewGuid().ToString("N")[..8],
-                Name = string.IsNullOrWhiteSpace(customName) ? defaultName : customName.Trim(),
-                IsOfficialSubscription = false,
-                BaseUrl = baseUrl,
-                AuthToken = authToken,
-                PrimaryModel = primary,
-                OpusModel = env?["ANTHROPIC_DEFAULT_OPUS_MODEL"]?.GetValue<string>(),
-                SonnetModel = env?["ANTHROPIC_DEFAULT_SONNET_MODEL"]?.GetValue<string>(),
-                FastModel = env?["ANTHROPIC_DEFAULT_HAIKU_MODEL"]?.GetValue<string>()
-                            ?? env?["ANTHROPIC_SMALL_FAST_MODEL"]?.GetValue<string>(),
-                SubagentModel = env?["CLAUDE_CODE_SUBAGENT_MODEL"]?.GetValue<string>(),
-                ContextWindowMode = contextMode,
-                AutoCompactPercent = ParseInt(env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
-                MaxOutputTokens = ParseInt(env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS"),
-                MaxThinkingTokens = ParseInt(env, "MAX_THINKING_TOKENS"),
-                ApiTimeoutMs = ParseInt(env, "API_TIMEOUT_MS"),
-                DisableNonessentialTraffic = env?["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]?.GetValue<string>() == "1",
-                DisablePromptCaching = env?["DISABLE_PROMPT_CACHING"]?.GetValue<string>() == "1",
-            };
         }
     }
 
@@ -295,7 +308,7 @@ public sealed class ClaudeCodePluginService
 
             if (oauthAccountNode is not null)
             {
-                var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
                 globalRoot["oauthAccount"] = oauthAccountNode.DeepClone();
                 AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
             }
@@ -336,105 +349,132 @@ public sealed class ClaudeCodePluginService
     {
         lock (_gate)
         {
-            var settingsRoot = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
-            var env = settingsRoot["env"] as JsonObject;
-            string? baseUrl = env?["ANTHROPIC_BASE_URL"]?.GetValue<string>();
-            string? authToken = env?["ANTHROPIC_AUTH_TOKEN"]?.GetValue<string>()
-                                ?? env?["ANTHROPIC_API_KEY"]?.GetValue<string>();
-            string? model = env?["ANTHROPIC_MODEL"]?.GetValue<string>();
-            bool isThirdParty = !string.IsNullOrWhiteSpace(baseUrl) || !string.IsNullOrWhiteSpace(authToken);
-
-            // 读取官方 OAuth 登录信息（~/.claude.json 与 ~/.claude/.credentials.json）
-            string? email = null;
-            string? org = null;
-            string? subType = null;
-            bool hasCredFile = false;
-
-            if (File.Exists(ClaudeGlobalConfigPath))
+            try
             {
-                try
+                var (settingsRoot, settingsError) = TryReadJsonObject(ClaudeSettingsPath);
+                var env = settingsRoot["env"] as JsonObject;
+                string? baseUrl = SafeString(env?["ANTHROPIC_BASE_URL"]);
+                string? authToken = SafeString(env?["ANTHROPIC_AUTH_TOKEN"])
+                                    ?? SafeString(env?["ANTHROPIC_API_KEY"]);
+                string? model = SafeString(env?["ANTHROPIC_MODEL"]);
+                bool isThirdParty = !string.IsNullOrWhiteSpace(baseUrl) || !string.IsNullOrWhiteSpace(authToken);
+
+                // 读取官方 OAuth 登录信息（~/.claude.json 与 ~/.claude/.credentials.json）
+                string? email = null;
+                string? org = null;
+                string? subType = null;
+                bool hasCredFile = false;
+
+                if (File.Exists(ClaudeGlobalConfigPath))
                 {
-                    var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                    var (globalRoot, _) = TryReadJsonObject(ClaudeGlobalConfigPath);
                     if (globalRoot["oauthAccount"] is JsonObject oa)
                     {
-                        email = oa["emailAddress"]?.GetValue<string>();
-                        org = oa["organizationName"]?.GetValue<string>();
+                        email = SafeString(oa["emailAddress"]);
+                        org = SafeString(oa["organizationName"]);
                     }
                 }
-                catch { }
-            }
 
-            if (File.Exists(ClaudeCredentialsPath))
-            {
-                try
+                if (File.Exists(ClaudeCredentialsPath))
                 {
-                    var credRoot = ReadJsonObjectOrEmpty(ClaudeCredentialsPath);
+                    var (credRoot, _) = TryReadJsonObject(ClaudeCredentialsPath);
                     if (credRoot["claudeAiOauth"] is JsonObject oauth)
                     {
-                        var accessToken = oauth["accessToken"]?.GetValue<string>();
-                        var refreshToken = oauth["refreshToken"]?.GetValue<string>();
+                        var accessToken = SafeString(oauth["accessToken"]);
+                        var refreshToken = SafeString(oauth["refreshToken"]);
                         hasCredFile = !string.IsNullOrWhiteSpace(accessToken) || !string.IsNullOrWhiteSpace(refreshToken);
-                        subType = oauth["subscriptionType"]?.GetValue<string>();
+                        subType = SafeString(oauth["subscriptionType"]);
                     }
                 }
-                catch { }
-            }
 
-            bool hasOfficial = hasCredFile || !string.IsNullOrWhiteSpace(email);
+                bool hasOfficial = hasCredFile || !string.IsNullOrWhiteSpace(email);
 
-            if (isThirdParty)
-            {
-                string maskedToken = MaskSecret(authToken);
-                string endpoint = string.IsNullOrWhiteSpace(baseUrl) ? "Anthropic 官方端点（API Key）" : baseUrl;
-                var detail = $"端点：{endpoint} · Token：{maskedToken}"
-                             + (string.IsNullOrWhiteSpace(model) ? "" : $" · 模型：{model}");
-                return new ClaudeCurrentAccountInfo(
-                    IsThirdPartyApiMode: true,
-                    ModeDisplay: "API / 中转站模式",
-                    PrimaryIdentity: string.IsNullOrWhiteSpace(baseUrl) ? "自定义 API Key" : baseUrl,
-                    DetailSummary: detail,
-                    StatusKind: "info",
-                    HasOfficialCredentials: hasOfficial,
-                    OfficialEmail: email,
-                    OfficialOrg: org,
-                    SubscriptionType: subType,
-                    ActiveBaseUrl: baseUrl,
-                    ActiveModel: model);
-            }
+                if (isThirdParty)
+                {
+                    string maskedToken = MaskSecret(authToken);
+                    string endpoint = string.IsNullOrWhiteSpace(baseUrl) ? "Anthropic 官方端点（API Key）" : baseUrl;
+                    var detail = $"端点：{endpoint} · Token：{maskedToken}"
+                                 + (string.IsNullOrWhiteSpace(model) ? "" : $" · 模型：{model}");
+                    return new ClaudeCurrentAccountInfo(
+                        IsThirdPartyApiMode: true,
+                        ModeDisplay: "API / 中转站模式",
+                        PrimaryIdentity: string.IsNullOrWhiteSpace(baseUrl) ? "自定义 API Key" : baseUrl,
+                        DetailSummary: detail,
+                        StatusKind: "info",
+                        HasOfficialCredentials: hasOfficial,
+                        OfficialEmail: email,
+                        OfficialOrg: org,
+                        SubscriptionType: subType,
+                        ActiveBaseUrl: baseUrl,
+                        ActiveModel: model);
+                }
 
-            if (hasOfficial)
-            {
-                string tier = string.IsNullOrWhiteSpace(subType) ? "官方订阅" : subType.ToUpperInvariant();
-                string identity = !string.IsNullOrWhiteSpace(email) ? email : "已登录 Anthropic 官方账号";
-                string detail = $"套餐：{tier}"
-                                + (string.IsNullOrWhiteSpace(org) ? "" : $" · 组织：{org}")
-                                + (hasCredFile ? " · 本机 OAuth 凭据已就绪" : " · 已识别账号记录");
+                if (hasOfficial)
+                {
+                    string tier = string.IsNullOrWhiteSpace(subType) ? "官方订阅" : subType.ToUpperInvariant();
+                    string identity = !string.IsNullOrWhiteSpace(email) ? email : "已登录 Anthropic 官方账号";
+                    string detail = $"套餐：{tier}"
+                                    + (string.IsNullOrWhiteSpace(org) ? "" : $" · 组织：{org}")
+                                    + (hasCredFile ? " · 本机 OAuth 凭据已就绪" : " · 已识别账号记录");
+                    return new ClaudeCurrentAccountInfo(
+                        IsThirdPartyApiMode: false,
+                        ModeDisplay: $"官方订阅 ({tier})",
+                        PrimaryIdentity: identity,
+                        DetailSummary: detail,
+                        StatusKind: "success",
+                        HasOfficialCredentials: true,
+                        OfficialEmail: email,
+                        OfficialOrg: org,
+                        SubscriptionType: subType,
+                        ActiveBaseUrl: null,
+                        ActiveModel: model);
+                }
+
+                if (settingsError is not null)
+                {
+                    return new ClaudeCurrentAccountInfo(
+                        IsThirdPartyApiMode: false,
+                        ModeDisplay: "本地配置异常",
+                        PrimaryIdentity: "无法解析本机 ~/.claude/settings.json",
+                        DetailSummary: $"读取本地配置时遇到格式异常（文件可能受透明加密保护或已损坏）：{settingsError}",
+                        StatusKind: "warning",
+                        HasOfficialCredentials: false,
+                        OfficialEmail: null,
+                        OfficialOrg: null,
+                        SubscriptionType: null,
+                        ActiveBaseUrl: null,
+                        ActiveModel: null);
+                }
+
                 return new ClaudeCurrentAccountInfo(
                     IsThirdPartyApiMode: false,
-                    ModeDisplay: $"官方订阅 ({tier})",
-                    PrimaryIdentity: identity,
-                    DetailSummary: detail,
-                    StatusKind: "success",
-                    HasOfficialCredentials: true,
-                    OfficialEmail: email,
-                    OfficialOrg: org,
-                    SubscriptionType: subType,
+                    ModeDisplay: "未登录 / 未配置",
+                    PrimaryIdentity: "尚未检测到 Claude Code 账号或 API Key",
+                    DetailSummary: "请点击右侧「官方登录（CLI）」完成 OAuth 授权，或在下方添加并启用自定义 API / 中转站配置档。",
+                    StatusKind: "warning",
+                    HasOfficialCredentials: false,
+                    OfficialEmail: null,
+                    OfficialOrg: null,
+                    SubscriptionType: null,
                     ActiveBaseUrl: null,
                     ActiveModel: model);
             }
-
-            return new ClaudeCurrentAccountInfo(
-                IsThirdPartyApiMode: false,
-                ModeDisplay: "未登录 / 未配置",
-                PrimaryIdentity: "尚未检测到 Claude Code 账号或 API Key",
-                DetailSummary: "请点击右侧「官方登录（CLI）」完成 OAuth 授权，或在下方添加并启用自定义 API / 中转站配置档。",
-                StatusKind: "warning",
-                HasOfficialCredentials: false,
-                OfficialEmail: null,
-                OfficialOrg: null,
-                SubscriptionType: null,
-                ActiveBaseUrl: null,
-                ActiveModel: model);
+            catch (Exception ex)
+            {
+                AppLog.Warn($"[claude-code] 探测本机账号状态失败：{ex.Message}");
+                return new ClaudeCurrentAccountInfo(
+                    IsThirdPartyApiMode: false,
+                    ModeDisplay: "读取异常",
+                    PrimaryIdentity: "读取本机 Claude Code 配置失败",
+                    DetailSummary: ex.Message,
+                    StatusKind: "warning",
+                    HasOfficialCredentials: false,
+                    OfficialEmail: null,
+                    OfficialOrg: null,
+                    SubscriptionType: null,
+                    ActiveBaseUrl: null,
+                    ActiveModel: null);
+            }
         }
     }
 
@@ -444,16 +484,24 @@ public sealed class ClaudeCodePluginService
         lock (_gate)
         {
             var current = InspectCurrentAccountState();
-            string? credJson = File.Exists(ClaudeCredentialsPath) ? File.ReadAllText(ClaudeCredentialsPath) : null;
-            string? oauthNodeJson = null;
-            if (File.Exists(ClaudeGlobalConfigPath))
+            string? credJson = null;
+            if (File.Exists(ClaudeCredentialsPath))
             {
                 try
                 {
-                    var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
-                    oauthNodeJson = globalRoot["oauthAccount"]?.ToJsonString();
+                    var (_, credError) = TryReadJsonObject(ClaudeCredentialsPath);
+                    if (credError is null)
+                        credJson = File.ReadAllText(ClaudeCredentialsPath);
                 }
                 catch { }
+            }
+
+            string? oauthNodeJson = null;
+            if (File.Exists(ClaudeGlobalConfigPath))
+            {
+                var (globalRoot, globalError) = TryReadJsonObject(ClaudeGlobalConfigPath);
+                if (globalError is null)
+                    oauthNodeJson = globalRoot["oauthAccount"]?.ToJsonString();
             }
 
             if (string.IsNullOrWhiteSpace(credJson) && string.IsNullOrWhiteSpace(oauthNodeJson))
@@ -520,7 +568,7 @@ public sealed class ClaudeCodePluginService
 
                 if (!string.IsNullOrWhiteSpace(snap.OAuthAccountNodeJson))
                 {
-                    var globalRoot = ReadJsonObjectOrEmpty(ClaudeGlobalConfigPath);
+                    var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
                     var parsedNode = JsonNode.Parse(snap.OAuthAccountNodeJson);
                     if (parsedNode is not null)
                     {
@@ -828,42 +876,49 @@ public sealed class ClaudeCodePluginService
 
     private void ApplyStatusLineStateLocked(ClaudeCodeEnhancementSettings settings)
     {
-        if (!settings.StatusLineEnabled)
+        try
         {
-            RestoreOriginalStatusLineLocked();
-            return;
-        }
-
-        EnsureHelperScriptsWrittenLocked();
-        Directory.CreateDirectory(_claudeUserDir);
-        var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
-
-        // 首次启用前，备份用户原有的非托管 statusLine
-        if (!File.Exists(StatusLineBackupPath))
-        {
-            var existing = root["statusLine"];
-            bool isAlreadyManaged = existing is JsonObject slObj
-                && (slObj["command"]?.GetValue<string>() ?? "").Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase);
-
-            if (!isAlreadyManaged)
+            if (!settings.StatusLineEnabled)
             {
-                var backupObj = new JsonObject
-                {
-                    ["hadOriginal"] = existing is not null,
-                    ["original"] = existing?.DeepClone(),
-                };
-                AtomicFile.WriteText(StatusLineBackupPath, backupObj.ToJsonString(JsonOptions));
+                RestoreOriginalStatusLineLocked();
+                return;
             }
-        }
 
-        string command = BuildBestStatusLineCommand();
-        root["statusLine"] = new JsonObject
+            EnsureHelperScriptsWrittenLocked();
+            Directory.CreateDirectory(_claudeUserDir);
+            var root = PrepareWritableJsonObject(ClaudeSettingsPath);
+
+            // 首次启用前，备份用户原有的非托管 statusLine
+            if (!File.Exists(StatusLineBackupPath))
+            {
+                var existing = root["statusLine"];
+                bool isAlreadyManaged = existing is JsonObject slObj
+                    && (SafeString(slObj["command"]) ?? "").Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase);
+
+                if (!isAlreadyManaged)
+                {
+                    var backupObj = new JsonObject
+                    {
+                        ["hadOriginal"] = existing is not null,
+                        ["original"] = existing?.DeepClone(),
+                    };
+                    AtomicFile.WriteText(StatusLineBackupPath, backupObj.ToJsonString(JsonOptions));
+                }
+            }
+
+            string command = BuildBestStatusLineCommand();
+            root["statusLine"] = new JsonObject
+            {
+                ["type"] = "command",
+                ["command"] = command,
+                ["padding"] = 1,
+            };
+            AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
+        }
+        catch (Exception ex)
         {
-            ["type"] = "command",
-            ["command"] = command,
-            ["padding"] = 1,
-        };
-        AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
+            AppLog.Warn($"[claude-code] 写入 ~/.claude/settings.json statusLine 失败：{ex.Message}");
+        }
     }
 
     private void RestoreOriginalStatusLineLocked()
@@ -871,8 +926,14 @@ public sealed class ClaudeCodePluginService
         if (!File.Exists(ClaudeSettingsPath)) return;
         try
         {
-            var root = ReadJsonObjectOrEmpty(ClaudeSettingsPath);
-            var existingCmd = (root["statusLine"] as JsonObject)?["command"]?.GetValue<string>() ?? "";
+            var (root, parseError) = TryReadJsonObject(ClaudeSettingsPath);
+            if (parseError is not null)
+            {
+                AppLog.Warn($"[claude-code] 跳过还原 statusLine：~/.claude/settings.json 无法解析为 JSON（{parseError}），已保留原文件");
+                return;
+            }
+
+            var existingCmd = SafeString((root["statusLine"] as JsonObject)?["command"]) ?? "";
             if (!existingCmd.Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase))
                 return;
 
@@ -933,12 +994,55 @@ public sealed class ClaudeCodePluginService
         AtomicFile.WriteText(PowerShellScriptPath, PowerShellStatusLineScript);
     }
 
-    private static JsonObject ReadJsonObjectOrEmpty(string path)
+    private static (JsonObject Root, string? Error) TryReadJsonObject(string path)
     {
-        if (!File.Exists(path)) return new JsonObject();
-        var text = File.ReadAllText(path);
-        if (string.IsNullOrWhiteSpace(text)) return new JsonObject();
-        return JsonNode.Parse(text) as JsonObject ?? new JsonObject();
+        if (!File.Exists(path)) return (new JsonObject(), null);
+        try
+        {
+            var text = File.ReadAllText(path);
+            if (string.IsNullOrWhiteSpace(text)) return (new JsonObject(), null);
+            var node = JsonNode.Parse(text);
+            if (node is JsonObject obj) return (obj, null);
+            AppLog.Warn($"[claude-code] 本地 JSON 文件根节点不是对象 ({path})");
+            return (new JsonObject(), "根节点不是 JSON 对象");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 解析本地 JSON 文件失败 ({path})：{ex.Message}");
+            return (new JsonObject(), ex.Message);
+        }
+    }
+
+    private static JsonObject ReadJsonObjectOrEmpty(string path) => TryReadJsonObject(path).Root;
+
+    private static JsonObject PrepareWritableJsonObject(string path)
+    {
+        var (root, error) = TryReadJsonObject(path);
+        if (error is not null && File.Exists(path))
+        {
+            try
+            {
+                var backupPath = path + ".corrupt.bak";
+                File.Copy(path, backupPath, overwrite: true);
+                AppLog.Warn($"[claude-code] 原配置文件无法解析为 JSON，已自动备份至 {backupPath} 以防数据丢失：{error}");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"[claude-code] 备份损坏配置文件失败 ({path})：{ex.Message}");
+            }
+        }
+        return root;
+    }
+
+    private static string? SafeString(JsonNode? node)
+    {
+        if (node is null) return null;
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<string>(out var s)) return s;
+            return v.ToString();
+        }
+        return null;
     }
 
     private static string? TryGetString(JsonElement el, string prop)

@@ -8,7 +8,7 @@ namespace Core.Common.Tools;
 /// <summary>
 /// 插件隔离配置与安装/卸载状态管理器：
 /// - 负责维护 data/tools/&lt;tool-id&gt;/settings.json 目录级独立配置；
-/// - 负责旧版 AppConfig 无损迁移到插件体系（全新安装默认仅含 Antigravity 与 Claude Code）；
+/// - 负责旧版 AppConfig 无损迁移到插件体系（全新安装默认仅含 Antigravity）；
 /// - 同步维护 config.QuickLaunch 与 config.Proxy.Targets 的双向兼容视图。
 /// </summary>
 public sealed class ToolPluginSettingsStore
@@ -44,6 +44,15 @@ public sealed class ToolPluginSettingsStore
         if (!config.Plugins.Initialized)
         {
             var ids = new List<string>(ToolPluginRegistry.DefaultInstalledIds);
+
+            // 若老用户此前明确开启了 Claude Code 代理、配置了路径或保留了增强配置，平滑保留 claude-code 插件
+            bool hadClaudeLegacy = config.Proxy.Targets.ProxyClaudeDesktop
+                || config.Proxy.Targets.ProxyClaudeCli
+                || !string.IsNullOrWhiteSpace(config.Proxy.Targets.ClaudeDesktopPath)
+                || !string.IsNullOrWhiteSpace(config.Proxy.Targets.ClaudeCliPath)
+                || File.Exists(Path.Combine(GetToolDirectory(ToolPluginRegistry.ClaudeCodeId), "claude-enhancement.json"));
+            if (hadClaudeLegacy && !ids.Contains(ToolPluginRegistry.ClaudeCodeId, StringComparer.OrdinalIgnoreCase))
+                ids.Add(ToolPluginRegistry.ClaudeCodeId);
 
             // 若老用户此前明确开启了 Codex 代理开关或配置了 Codex 路径，平滑保留 codex 插件
             if (config.Proxy.Targets.ProxyCodexDesktop

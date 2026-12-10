@@ -18,7 +18,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Margin="0,0,12,0">
                     <TextBlock Text="功能增强" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="按已安装插件隔离配置增强能力：Antigravity 界面注入 · Claude Code 终端余量与 tok/s 状态栏 &amp; Provider 切换"
+                    <TextBlock Text="按已安装插件隔离配置增强能力：默认启用 Antigravity 界面注入，其他工具增强在「工具插件」安装后按需加载"
                                Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"

@@ -256,7 +256,7 @@ public class QuickLaunchConfig
 {
     public List<QuickLaunchBrandConfig> Brands { get; set; } = new();
 
-    /// <summary>若配置为空（首次升级或全新安装），默认填充 Antigravity 与 Claude Code 两大主力品牌卡片（其他工具通过插件中心按需添加）。</summary>
+    /// <summary>若配置为空（首次升级或全新安装），默认填充 Antigravity 核心品牌卡片（其他工具通过插件中心按需添加）。</summary>
     public void EnsureInitialized()
     {
         Brands ??= new List<QuickLaunchBrandConfig>();
@@ -278,19 +278,6 @@ public class QuickLaunchConfig
                 new() { Id = "ag-desktop", Label = "桌面版", BuiltinTargetKey = "classic", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
                 new() { Id = "ag-ide", Label = "IDE", BuiltinTargetKey = "ide", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
                 new() { Id = "ag-cli", Label = "CLI", BuiltinTargetKey = "cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
-            },
-        },
-        new QuickLaunchBrandConfig
-        {
-            Id = ToolPluginRegistry.ClaudeCodeId,
-            Name = "Claude Code",
-            AccentColor = "#D97757",
-            Visible = true,
-            IsBuiltin = true,
-            Items = new List<QuickLaunchItemConfig>
-            {
-                new() { Id = "claude-desktop", Label = "桌面版", BuiltinTargetKey = "claude-desktop", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
-                new() { Id = "claude-cli", Label = "CLI", BuiltinTargetKey = "claude-cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
             },
         },
     };

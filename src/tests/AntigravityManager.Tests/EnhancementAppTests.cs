@@ -401,122 +401,218 @@ public class EnhancementAppTests
     {
         _ = Host;   // 先把服务容器初始化好（页面会读取增强设置）
         PointEnhancementRpcAt(Host.NewTempDirectory());   // 空目录：页面自己的加载不会读真实数据，行由下面手工添加
-        var problems = AppTestHost.RunOnUi(() =>
+
+        // 排版测试需要顺带检验安装 claude-code 插件后的账号与增强子面板：使用隔离临时 .claude 目录，测试完还原
+        var claudeProp = typeof(AppServices).GetProperty("ClaudeCodePlugin", AppTestHost.Any)!;
+        var originalClaudeSvc = claudeProp.GetValue(null);
+        bool wasClaudeInstalled = Core.Common.Tools.ToolPluginRegistry.IsInstalled(
+            AppServices.Config, Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId);
+        var isolatedClaudeRoot = Host.NewTempDirectory();
+        var isolatedClaudeUserDir = Path.Combine(isolatedClaudeRoot, ".claude");
+        Directory.CreateDirectory(isolatedClaudeUserDir);
+        claudeProp.SetValue(null, new Core.Common.Tools.ClaudeCode.ClaudeCodePluginService(
+            Path.Combine(isolatedClaudeRoot, "tool-data"), isolatedClaudeUserDir));
+        if (!wasClaudeInstalled)
+            AppServices.InstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId);
+
+        List<string> problems;
+        try
         {
-            var window = new MainWindow();
-            // 窗口加载后 Loaded 里会建托盘、开自动刷新、按配置自启进程代理：提前标记"运行期已初始化"，让它直接跳过
-            typeof(MainWindow).GetField("_runtimeInitialized", AppTestHost.Private)!.SetValue(window, true);
-            // WPF 的窗口只有真正显示过才会排版。把它放到屏幕外，不激活、不进任务栏：只需要它的排版结果，不需要有人看见它。
-            window.WindowStartupLocation = WindowStartupLocation.Manual;
-            window.Left = -20000;
-            window.Top = -20000;
-            window.ShowInTaskbar = false;
-            window.ShowActivated = false;
-            window.Show();
-            var problems = new List<string>();
-            try
+            problems = AppTestHost.RunOnUi(() =>
             {
-                // 屏幕缩放会改变文字行高的像素取整，125% / 150% / 200% 下各量一遍（只借用窗口的排版，与它实际显示在哪块屏上无关）
-                foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0, 2.25 })
+                var window = new MainWindow();
+                // 窗口加载后 Loaded 里会建托盘、开自动刷新、按配置自启进程代理：提前标记"运行期已初始化"，让它直接跳过
+                typeof(MainWindow).GetField("_runtimeInitialized", AppTestHost.Private)!.SetValue(window, true);
+                // WPF 的窗口只有真正显示过才会排版。把它放到屏幕外，不激活、不进任务栏：只需要它的排版结果，不需要有人看见它。
+                window.WindowStartupLocation = WindowStartupLocation.Manual;
+                window.Left = -20000;
+                window.Top = -20000;
+                window.ShowInTaskbar = false;
+                window.ShowActivated = false;
+                window.Show();
+                var problems = new List<string>();
+                try
                 {
-                    VisualTreeHelper.SetRootDpi(window, new DpiScale(scale, scale));
-                    window.InvalidateMeasure();
-                    window.InvalidateArrange();
-                    foreach (var (width, height) in new[] { (1260.0, 820.0), (1040.0, 680.0) })
+                    // 屏幕缩放会改变文字行高的像素取整，125% / 150% / 200% 下各量一遍（只借用窗口的排版，与它实际显示在哪块屏上无关）
+                    foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0, 2.25 })
                     {
-                        string size = $"{width:0}×{height:0}" + (scale == 1.0 ? "" : $"@{scale * 100:0}%");
-                        window.Width = width;
-                        window.Height = height;
-                        window.UpdateLayout();
-                        if (Math.Abs(window.ActualWidth - width) > 0.5 || Math.Abs(window.ActualHeight - height) > 0.5)
-                            problems.Add($"[{size}] 窗口实际大小是 {window.ActualWidth:0}×{window.ActualHeight:0}");
-
-                        CheckSidebar(window, size, problems);
-
-                        var main = (MainViewModel)window.DataContext;
-                        FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
-                        foreach (string page in new[] { "accounts", "proxy", "connections", "enhancement", "pricing", "plugins" })
+                        VisualTreeHelper.SetRootDpi(window, new DpiScale(scale, scale));
+                        window.InvalidateMeasure();
+                        window.InvalidateArrange();
+                        foreach (var (width, height) in new[] { (1260.0, 820.0), (1040.0, 680.0) })
                         {
-                            main.Navigate(page);
-                            if (page == "accounts")
-                            {
-                                main.Accounts.SelectAccountTool("claude-code");
-                                main.Accounts.ClaudeCode!.ShowOAuthLoginPanel = true;
-                                main.Accounts.ClaudeCode!.ShowAddProviderForm = true;
-                                window.UpdateLayout();
-                                var acctView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                                Assert.Equal(typeof(AccountsView), acctView.GetType());
-                                CheckPage(acctView, size, "accounts/claude-code", problems);
-                                main.Accounts.ClaudeCode!.ShowOAuthLoginPanel = false;
-                                main.Accounts.ClaudeCode!.ShowAddProviderForm = false;
-                                main.Accounts.SelectAccountTool("antigravity");
-                            }
-                            else if (page == "pricing")
-                            {
-                                AddSampleSessions(main.Pricing);
-                                foreach (string tab in new[] { "overview", "sessions", "requests", "errors", "rates" })
-                                {
-                                    main.Pricing.SetActiveTab(tab);
-                                    window.UpdateLayout();
-                                    var pricingView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                                    Assert.Equal(typeof(PricingView), pricingView.GetType());
-                                    CheckPage(pricingView, size, $"pricing/{tab}", problems);
-                                }
-                                main.Pricing.SetActiveTab("overview");
-                            }
-                            else if (page == "connections")
-                            {
-                                main.Connections.SetActive(false);
-                                FillSampleConnections(main.Connections);
-                                window.UpdateLayout();
-                                var connView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                                Assert.Equal(typeof(ConnectionsView), connView.GetType());
-                                CheckPage(connView, size, page, problems);
-                            }
-                            else if (page == "proxy")
-                            {
-                                window.UpdateLayout();
-                                var proxyView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                                Assert.Equal(typeof(ProxyView), proxyView.GetType());
-                                CheckPage(proxyView, size, page, problems);
-                            }
-                            else if (page == "plugins")
-                            {
-                                window.UpdateLayout();
-                                var pluginsView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                                Assert.Equal(typeof(PluginsView), pluginsView.GetType());
-                                CheckPage(pluginsView, size, page, problems);
-                            }
-                            else
-                            {
-                                main.Enhancement.SelectEnhancementTool("antigravity");
-                                window.UpdateLayout();
-                                var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
-                                Assert.Equal(typeof(EnhancementView), view.GetType());
-                                CheckPage(view, size, page, problems);
+                            string size = $"{width:0}×{height:0}" + (scale == 1.0 ? "" : $"@{scale * 100:0}%");
+                            window.Width = width;
+                            window.Height = height;
+                            window.UpdateLayout();
+                            if (Math.Abs(window.ActualWidth - width) > 0.5 || Math.Abs(window.ActualHeight - height) > 0.5)
+                                problems.Add($"[{size}] 窗口实际大小是 {window.ActualWidth:0}×{window.ActualHeight:0}");
 
-                                main.Enhancement.SelectEnhancementTool("claude-code");
-                                window.UpdateLayout();
-                                CheckPage(view, size, "enhancement/claude-code", problems);
-                                main.Enhancement.SelectEnhancementTool("antigravity");
+                            CheckSidebar(window, size, problems);
+
+                            var main = (MainViewModel)window.DataContext;
+                            FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
+                            foreach (string page in new[] { "accounts", "proxy", "connections", "enhancement", "pricing", "plugins" })
+                            {
+                                main.Navigate(page);
+                                if (page == "accounts")
+                                {
+                                    main.Accounts.SelectAccountTool("claude-code");
+                                    main.Accounts.ClaudeCode!.ShowOAuthLoginPanel = true;
+                                    main.Accounts.ClaudeCode!.ShowAddProviderForm = true;
+                                    window.UpdateLayout();
+                                    var acctView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                    Assert.Equal(typeof(AccountsView), acctView.GetType());
+                                    CheckPage(acctView, size, "accounts/claude-code", problems);
+                                    main.Accounts.ClaudeCode!.ShowOAuthLoginPanel = false;
+                                    main.Accounts.ClaudeCode!.ShowAddProviderForm = false;
+                                    main.Accounts.SelectAccountTool("antigravity");
+                                }
+                                else if (page == "pricing")
+                                {
+                                    AddSampleSessions(main.Pricing);
+                                    foreach (string tab in new[] { "overview", "sessions", "requests", "errors", "rates" })
+                                    {
+                                        main.Pricing.SetActiveTab(tab);
+                                        window.UpdateLayout();
+                                        var pricingView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                        Assert.Equal(typeof(PricingView), pricingView.GetType());
+                                        CheckPage(pricingView, size, $"pricing/{tab}", problems);
+                                    }
+                                    main.Pricing.SetActiveTab("overview");
+                                }
+                                else if (page == "connections")
+                                {
+                                    main.Connections.SetActive(false);
+                                    FillSampleConnections(main.Connections);
+                                    window.UpdateLayout();
+                                    var connView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                    Assert.Equal(typeof(ConnectionsView), connView.GetType());
+                                    CheckPage(connView, size, page, problems);
+                                }
+                                else if (page == "proxy")
+                                {
+                                    window.UpdateLayout();
+                                    var proxyView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                    Assert.Equal(typeof(ProxyView), proxyView.GetType());
+                                    CheckPage(proxyView, size, page, problems);
+                                }
+                                else if (page == "plugins")
+                                {
+                                    window.UpdateLayout();
+                                    var pluginsView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                    Assert.Equal(typeof(PluginsView), pluginsView.GetType());
+                                    CheckPage(pluginsView, size, page, problems);
+                                }
+                                else
+                                {
+                                    main.Enhancement.SelectEnhancementTool("antigravity");
+                                    window.UpdateLayout();
+                                    var view = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                    Assert.Equal(typeof(EnhancementView), view.GetType());
+                                    CheckPage(view, size, page, problems);
+
+                                    main.Enhancement.SelectEnhancementTool("claude-code");
+                                    window.UpdateLayout();
+                                    CheckPage(view, size, "enhancement/claude-code", problems);
+                                    main.Enhancement.SelectEnhancementTool("antigravity");
+                                }
+                                // 被选中的导航项是半粗体、字更宽：换一页就把侧栏再量一遍，让最长的那一项也在选中态下被检查到
+                                CheckSidebar(window, size + "/" + page, problems);
                             }
-                            // 被选中的导航项是半粗体、字更宽：换一页就把侧栏再量一遍，让最长的那一项也在选中态下被检查到
-                            CheckSidebar(window, size + "/" + page, problems);
+                            window.UpdateLayout();   // 检查文字时会临时重新测量个别元素，这里恢复一致的排版
                         }
-                        window.UpdateLayout();   // 检查文字时会临时重新测量个别元素，这里恢复一致的排版
                     }
                 }
-            }
-            finally
-            {
-                VisualTreeHelper.SetRootDpi(window, new DpiScale(1.0, 1.0));
-                window.PrepareForExit();
-                window.Close();
-            }
-            return problems;
-        });
+                finally
+                {
+                    VisualTreeHelper.SetRootDpi(window, new DpiScale(1.0, 1.0));
+                    window.PrepareForExit();
+                    window.Close();
+                }
+                return problems;
+            });
+        }
+        finally
+        {
+            if (!wasClaudeInstalled)
+                AppServices.UninstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId, deleteLocalData: true);
+            claudeProp.SetValue(null, originalClaudeSvc);
+        }
 
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    [Fact]
+    public async Task ClaudeCode_plugin_is_lazy_until_installed_and_selected_and_survives_0x18_corrupted_config()
+    {
+        _ = Host;
+        var claudeProp = typeof(AppServices).GetProperty("ClaudeCodePlugin", AppTestHost.Any)!;
+        var originalClaudeSvc = claudeProp.GetValue(null);
+        bool wasClaudeInstalled = Core.Common.Tools.ToolPluginRegistry.IsInstalled(
+            AppServices.Config, Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId);
+
+        var scratch = Host.NewTempDirectory();
+        var tempToolDir = Path.Combine(scratch, "tool-data");
+        var badClaudeDir = Path.Combine(scratch, ".claude");
+        Directory.CreateDirectory(badClaudeDir);
+        byte[] corruptedBytes = [0x18, 0x9F, 0x00, 0x42, 0xFF];
+        var badSettingsPath = Path.Combine(badClaudeDir, "settings.json");
+        File.WriteAllBytes(badSettingsPath, corruptedBytes);
+
+        claudeProp.SetValue(null, new Core.Common.Tools.ClaudeCode.ClaudeCodePluginService(tempToolDir, badClaudeDir));
+        if (wasClaudeInstalled)
+            AppServices.UninstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId, deleteLocalData: false);
+
+        EnhancementViewModel? enhVm = null;
+        AccountsViewModel? acctVm = null;
+        try
+        {
+            Assert.False(Core.Common.Tools.ToolPluginRegistry.IsInstalled(
+                AppServices.Config, Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId));
+
+            // 1. 未安装 claude-code 时构造 ViewModel：严格惰性，既不读外部 ~/.claude，也不创建插件目录
+            (enhVm, acctVm) = AppTestHost.RunOnUi(() =>
+            {
+                var e = new EnhancementViewModel(() => Task.CompletedTask);
+                var a = new AccountsViewModel { ClaudeCode = e.ClaudeCode };
+                return (e, a);
+            });
+            Assert.False(enhVm.ClaudeCode.IsActivated);
+            Assert.False(Directory.Exists(tempToolDir));
+
+            // 2. 安装 claude-code 后但停留在 Antigravity 页签：仍保持懒加载不触碰外部目录
+            Assert.True(AppServices.InstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId));
+            await AppTestHost.IdleOnUiAsync();
+            Assert.True(AppTestHost.RunOnUi(() => enhVm.IsClaudeCodeInstalled));
+            Assert.False(enhVm.ClaudeCode.IsActivated);
+
+            // 3. 切到 Claude Code 页签触发按需加载：面对首字节 0x18 损坏文件零异常并友好降级提示
+            AppTestHost.RunOnUi(() => enhVm.SelectEnhancementTool(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId));
+            Assert.True(enhVm.ClaudeCode.IsActivated);
+            Assert.Equal("warning", AppTestHost.RunOnUi(() => enhVm.ClaudeCode.CurrentAccountStatusKind));
+            Assert.Equal("本地配置异常", AppTestHost.RunOnUi(() => enhVm.ClaudeCode.CurrentAccountMode));
+
+            // 4. 卸载插件后立即停用监听且保留原损坏文件分毫不改
+            Assert.True(AppServices.UninstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId, deleteLocalData: true));
+            await AppTestHost.IdleOnUiAsync();
+            Assert.False(enhVm.ClaudeCode.IsActivated);
+            Assert.Equal(corruptedBytes, File.ReadAllBytes(badSettingsPath));
+        }
+        finally
+        {
+            if (enhVm is not null)
+                AppTestHost.RunOnUi(enhVm.Dispose);
+            if (acctVm is not null)
+                AppTestHost.RunOnUi(() => acctVm.ClaudeCode = null);
+            if (wasClaudeInstalled && !Core.Common.Tools.ToolPluginRegistry.IsInstalled(
+                    AppServices.Config, Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId))
+                AppServices.InstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId);
+            else if (!wasClaudeInstalled && Core.Common.Tools.ToolPluginRegistry.IsInstalled(
+                    AppServices.Config, Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId))
+                AppServices.UninstallToolPlugin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId, deleteLocalData: true);
+            claudeProp.SetValue(null, originalClaudeSvc);
+        }
     }
 
     [Fact]

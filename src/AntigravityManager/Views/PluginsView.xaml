@@ -31,14 +31,14 @@
                             </TextBlock>
                         </Border>
                     </WrapPanel>
-                    <TextBlock Text="默认仅启用 Antigravity 与 Claude Code 双主力插件，其他 AI 工具按需一键添加或卸载；每个插件的配置、代理规则与连接监控相互隔离。"
+                    <TextBlock Text="默认仅启用 Antigravity 核心插件，Claude Code、Codex、Cursor 等 AI 工具按需一键添加或卸载；未启用的插件不会读取对应外部配置，各插件代理规则与连接监控相互隔离。"
                                Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加自定义工具" Margin="0,0,8,0"
                             Command="{Binding ToggleCustomToolFormCommand}"/>
                     <Button Style="{DynamicResource BtnSecondary}" Content="恢复默认组合"
-                            ToolTip="仅保留 Antigravity 与 Claude Code 两个默认主力插件"
+                            ToolTip="仅保留 Antigravity 默认核心插件，卸载其余可选扩展插件"
                             Command="{Binding RestoreDefaultPluginsCommand}"/>
                 </StackPanel>
             </Grid>

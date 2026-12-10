@@ -7,6 +7,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.GoogleApi;
 using Core.Common.Discovery;
+using Core.Common.Logging;
+using Core.Common.Tools;
 using Core.Common.Tools.ClaudeCode;
 
 namespace AntigravityManager.App.ViewModels;
@@ -92,7 +94,10 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     private ClaudeOAuthSession? _pendingOAuthSession;
     private string? _editingProviderId;
     private bool _loading;
+    private bool _activated;
     private int _disposed;
+
+    public bool IsActivated => _activated;
 
     // ---- 当前本机账号与登录态探测 ----
     [ObservableProperty] private string _currentAccountMode = "检测中…";
@@ -201,9 +206,39 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         _toast = toast;
         _startProxyAsync = startProxyAsync;
-        SelectedContextMode = ContextModeOptions[0];
-        ReloadAll();
-        StartTelemetryWatcher();
+        _selectedContextMode = ContextModeOptions[0];
+        _selectedTheme = ThemeOptions[0];
+    }
+
+    /// <summary>仅当 claude-code 插件已安装且用户切换到相关视图时按需激活。</summary>
+    public void EnsureActivated(bool refreshAccountIfAlreadyActive = false)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (!ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.ClaudeCodeId))
+            return;
+
+        if (!_activated)
+        {
+            _activated = true;
+            ReloadAll();
+            StartTelemetryWatcher();
+            return;
+        }
+
+        if (refreshAccountIfAlreadyActive)
+            RefreshCurrentAccountState();
+    }
+
+    /// <summary>插件卸载时立即停止后台文件监听并重置激活态。</summary>
+    public void Deactivate()
+    {
+        _activated = false;
+        try
+        {
+            _telemetryWatcher?.Dispose();
+            _telemetryWatcher = null;
+        }
+        catch { /* ignore */ }
     }
 
     public void ReloadAll()
@@ -229,6 +264,13 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
             RefreshStatusBanner(cfg);
             RefreshPreviewText(cfg);
         }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 加载配置状态异常：{ex.Message}");
+            StatusTitle = "加载 Claude Code 配置时遇到异常";
+            StatusDetail = ex.Message;
+            StatusKind = "warning";
+        }
         finally
         {
             _loading = false;
@@ -247,27 +289,35 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
 
     private void PersistSettings(bool syncStatusLine, bool notify)
     {
-        if (_loading) return;
+        if (_loading || !_activated) return;
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
 
-        var cfg = svc.LoadSettings();
-        cfg.StatusLineEnabled = StatusLineEnabled;
-        cfg.ShowQuotaBars = ShowQuotaBars;
-        cfg.ShowTokensPerSec = ShowTokensPerSec;
-        cfg.ShowContextUsage = ShowContextUsage;
-        cfg.ShowSessionCost = ShowSessionCost;
-        cfg.Theme = SelectedTheme?.Value ?? "vivid";
-
-        svc.SaveSettings(cfg, syncStatusLine: syncStatusLine);
-        RefreshStatusBanner(cfg);
-        RefreshPreviewText(cfg);
-
-        if (notify)
+        try
         {
-            _toast?.Invoke(StatusLineEnabled
-                ? "已启用 Claude Code 终端状态栏增强（已自动备份原 ~/.claude/settings.json）"
-                : "已关闭 Claude Code 终端增强并还原 ~/.claude/settings.json");
+            var cfg = svc.LoadSettings();
+            cfg.StatusLineEnabled = StatusLineEnabled;
+            cfg.ShowQuotaBars = ShowQuotaBars;
+            cfg.ShowTokensPerSec = ShowTokensPerSec;
+            cfg.ShowContextUsage = ShowContextUsage;
+            cfg.ShowSessionCost = ShowSessionCost;
+            cfg.Theme = SelectedTheme?.Value ?? "vivid";
+
+            svc.SaveSettings(cfg, syncStatusLine: syncStatusLine);
+            RefreshStatusBanner(cfg);
+            RefreshPreviewText(cfg);
+
+            if (notify)
+            {
+                _toast?.Invoke(StatusLineEnabled
+                    ? "已启用 Claude Code 终端状态栏增强（已自动备份原 ~/.claude/settings.json）"
+                    : "已关闭 Claude Code 终端增强并还原 ~/.claude/settings.json");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 保存增强设置失败：{ex.Message}");
+            _toast?.Invoke($"保存 Claude Code 设置失败：{ex.Message}");
         }
     }
 
@@ -468,34 +518,42 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
-        var detected = svc.ReadActiveEnvAsProfile();
-        if (detected is null)
+        try
         {
-            _toast?.Invoke("当前 ~/.claude/settings.json 未配置第三方 Base URL / Token");
-            return;
-        }
+            var detected = svc.ReadActiveEnvAsProfile();
+            if (detected is null)
+            {
+                _toast?.Invoke("当前 ~/.claude/settings.json 未配置第三方 Base URL / Token，或文件无法解析");
+                return;
+            }
 
-        _editingProviderId = null;
-        ProviderFormTitle = "导入本机当前中转站配置（确认后保存）";
-        NewProviderName = detected.Name;
-        NewProviderBaseUrl = detected.BaseUrl ?? "";
-        NewProviderAuthToken = detected.AuthToken ?? "";
-        NewProviderPrimaryModel = detected.PrimaryModel ?? "";
-        NewProviderOpusModel = detected.OpusModel ?? "";
-        NewProviderSonnetModel = detected.SonnetModel ?? "";
-        NewProviderFastModel = detected.FastModel ?? "";
-        NewProviderSubagentModel = detected.SubagentModel ?? "";
-        SelectedContextMode = ContextModeOptions.FirstOrDefault(o => string.Equals(o.Value, detected.ContextWindowMode, StringComparison.OrdinalIgnoreCase))
-            ?? ContextModeOptions[0];
-        NewProviderAutoCompactPct = detected.AutoCompactPercent?.ToString() ?? "";
-        NewProviderMaxOutputTokens = detected.MaxOutputTokens?.ToString() ?? "";
-        NewProviderMaxThinkingTokens = detected.MaxThinkingTokens?.ToString() ?? "";
-        NewProviderApiTimeoutMs = detected.ApiTimeoutMs?.ToString() ?? "";
-        NewProviderDisableTraffic = detected.DisableNonessentialTraffic;
-        NewProviderDisablePromptCaching = detected.DisablePromptCaching;
-        ProviderFormProbeText = "已从 ~/.claude/settings.json 读取当前配置，可点击「获取模型列表」或直接保存。";
-        ProviderFormProbeOk = true;
-        ShowAddProviderForm = true;
+            _editingProviderId = null;
+            ProviderFormTitle = "导入本机当前中转站配置（确认后保存）";
+            NewProviderName = detected.Name;
+            NewProviderBaseUrl = detected.BaseUrl ?? "";
+            NewProviderAuthToken = detected.AuthToken ?? "";
+            NewProviderPrimaryModel = detected.PrimaryModel ?? "";
+            NewProviderOpusModel = detected.OpusModel ?? "";
+            NewProviderSonnetModel = detected.SonnetModel ?? "";
+            NewProviderFastModel = detected.FastModel ?? "";
+            NewProviderSubagentModel = detected.SubagentModel ?? "";
+            SelectedContextMode = ContextModeOptions.FirstOrDefault(o => string.Equals(o.Value, detected.ContextWindowMode, StringComparison.OrdinalIgnoreCase))
+                ?? ContextModeOptions[0];
+            NewProviderAutoCompactPct = detected.AutoCompactPercent?.ToString() ?? "";
+            NewProviderMaxOutputTokens = detected.MaxOutputTokens?.ToString() ?? "";
+            NewProviderMaxThinkingTokens = detected.MaxThinkingTokens?.ToString() ?? "";
+            NewProviderApiTimeoutMs = detected.ApiTimeoutMs?.ToString() ?? "";
+            NewProviderDisableTraffic = detected.DisableNonessentialTraffic;
+            NewProviderDisablePromptCaching = detected.DisablePromptCaching;
+            ProviderFormProbeText = "已从 ~/.claude/settings.json 读取当前配置，可点击「获取模型列表」或直接保存。";
+            ProviderFormProbeOk = true;
+            ShowAddProviderForm = true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 导入当前环境配置失败：{ex.Message}");
+            _toast?.Invoke($"导入配置失败：{ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -602,48 +660,56 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
-        var cfg = svc.LoadSettings();
-
-        bool editingOfficial = _editingProviderId is not null
-            && cfg.Providers.Any(p => string.Equals(p.Id, _editingProviderId, StringComparison.OrdinalIgnoreCase) && p.IsOfficialSubscription);
-
-        var name = (NewProviderName ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(name))
+        try
         {
-            _toast?.Invoke("请填写配置档名称");
-            return;
+            var cfg = svc.LoadSettings();
+
+            bool editingOfficial = _editingProviderId is not null
+                && cfg.Providers.Any(p => string.Equals(p.Id, _editingProviderId, StringComparison.OrdinalIgnoreCase) && p.IsOfficialSubscription);
+
+            var name = (NewProviderName ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                _toast?.Invoke("请填写配置档名称");
+                return;
+            }
+            if (!editingOfficial && string.IsNullOrWhiteSpace(NewProviderBaseUrl) && string.IsNullOrWhiteSpace(NewProviderAuthToken))
+            {
+                _toast?.Invoke("请至少填写 Base URL 或 Auth Token");
+                return;
+            }
+
+            var profile = BuildProfileFromForm(isOfficial: editingOfficial);
+            if (_editingProviderId is not null)
+            {
+                profile.Id = _editingProviderId;
+                int idx = cfg.Providers.FindIndex(p => string.Equals(p.Id, _editingProviderId, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0) cfg.Providers[idx] = profile;
+                else cfg.Providers.Add(profile);
+            }
+            else
+            {
+                cfg.Providers.Add(profile);
+            }
+
+            svc.SaveSettings(cfg, syncStatusLine: false);
+
+            // 若保存的是当前正在使用的配置档，立即同步写入 ~/.claude/settings.json
+            var currentState = svc.InspectCurrentAccountState();
+            if (svc.IsProfileActuallyActive(profile, currentState))
+                svc.ApplyProviderProfile(profile);
+
+            RefreshCurrentAccountState();
+            RebuildProvidersList(svc.LoadSettings());
+            ShowAddProviderForm = false;
+            _editingProviderId = null;
+            _toast?.Invoke($"已保存 Claude Code 配置档「{profile.Name}」");
         }
-        if (!editingOfficial && string.IsNullOrWhiteSpace(NewProviderBaseUrl) && string.IsNullOrWhiteSpace(NewProviderAuthToken))
+        catch (Exception ex)
         {
-            _toast?.Invoke("请至少填写 Base URL 或 Auth Token");
-            return;
+            AppLog.Error($"[claude-code] 保存配置档失败：{ex.Message}", ex);
+            _toast?.Invoke($"保存配置档失败：{ex.Message}");
         }
-
-        var profile = BuildProfileFromForm(isOfficial: editingOfficial);
-        if (_editingProviderId is not null)
-        {
-            profile.Id = _editingProviderId;
-            int idx = cfg.Providers.FindIndex(p => string.Equals(p.Id, _editingProviderId, StringComparison.OrdinalIgnoreCase));
-            if (idx >= 0) cfg.Providers[idx] = profile;
-            else cfg.Providers.Add(profile);
-        }
-        else
-        {
-            cfg.Providers.Add(profile);
-        }
-
-        svc.SaveSettings(cfg, syncStatusLine: false);
-
-        // 若保存的是当前正在使用的配置档，立即同步写入 ~/.claude/settings.json
-        var currentState = svc.InspectCurrentAccountState();
-        if (svc.IsProfileActuallyActive(profile, currentState))
-            svc.ApplyProviderProfile(profile);
-
-        RefreshCurrentAccountState();
-        RebuildProvidersList(svc.LoadSettings());
-        ShowAddProviderForm = false;
-        _editingProviderId = null;
-        _toast?.Invoke($"已保存 Claude Code 配置档「{profile.Name}」");
     }
 
     private ClaudeProviderProfile BuildProfileFromForm(bool isOfficial)
@@ -730,11 +796,19 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
-        RefreshCurrentAccountState();
-        var cfg = svc.LoadSettings();
-        RebuildProvidersList(cfg);
-        RebuildOfficialAccountsList(cfg);
-        _toast?.Invoke("已刷新 Claude Code 本机登录态与配置");
+        try
+        {
+            RefreshCurrentAccountState();
+            var cfg = svc.LoadSettings();
+            RebuildProvidersList(cfg);
+            RebuildOfficialAccountsList(cfg);
+            _toast?.Invoke("已刷新 Claude Code 本机登录态与配置");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 刷新账号状态失败：{ex.Message}");
+            _toast?.Invoke($"刷新 Claude Code 状态失败：{ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -803,13 +877,26 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
-        var info = svc.InspectCurrentAccountState();
-        CurrentAccountMode = info.ModeDisplay;
-        CurrentAccountIdentity = info.PrimaryIdentity;
-        CurrentAccountDetail = info.DetailSummary;
-        CurrentAccountStatusKind = info.StatusKind;
-        HasOfficialCredentials = info.HasOfficialCredentials;
-        IsCurrentlyThirdPartyMode = info.IsThirdPartyApiMode;
+        try
+        {
+            var info = svc.InspectCurrentAccountState();
+            CurrentAccountMode = info.ModeDisplay;
+            CurrentAccountIdentity = info.PrimaryIdentity;
+            CurrentAccountDetail = info.DetailSummary;
+            CurrentAccountStatusKind = info.StatusKind;
+            HasOfficialCredentials = info.HasOfficialCredentials;
+            IsCurrentlyThirdPartyMode = info.IsThirdPartyApiMode;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 读取本地账号状态异常：{ex.Message}");
+            CurrentAccountMode = "读取异常";
+            CurrentAccountIdentity = "读取本地 Claude Code 配置失败";
+            CurrentAccountDetail = ex.Message;
+            CurrentAccountStatusKind = "warning";
+            HasOfficialCredentials = false;
+            IsCurrentlyThirdPartyMode = false;
+        }
     }
 
     // ==================== 实时遥测 & 本地会话统计 ====================
@@ -819,58 +906,66 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
-        var snap = svc.ReadLiveTelemetry();
-        if (snap is null)
+        try
         {
+            var snap = svc.ReadLiveTelemetry();
+            if (snap is null)
+            {
+                HasLiveTelemetry = false;
+                return;
+            }
+
+            HasLiveTelemetry = true;
+            LiveModelText = snap.ModelDisplayName ?? snap.ModelId ?? "Claude";
+            LiveObservedAtText = $"最近同步：{snap.ObservedAt.ToLocalTime():HH:mm:ss}";
+            LiveContextPercent = Math.Clamp(snap.ContextUsedPercentage ?? 0, 0, 100);
+            LiveContextText = snap.ContextUsedPercentage.HasValue ? $"{snap.ContextUsedPercentage.Value:0.#}%" : "—";
+
+            LiveSpeedText = snap.TokensPerSecond is > 0
+                ? (snap.PeakTokensPerSecond is > 0
+                    ? $"{snap.TokensPerSecond.Value:0.0} tok/s（峰值 {snap.PeakTokensPerSecond.Value:0.0}）"
+                    : $"{snap.TokensPerSecond.Value:0.0} tok/s")
+                : "等待输出采样";
+
+            if (snap.FiveHourRemainingPercentage.HasValue)
+            {
+                HasLiveFiveHourQuota = true;
+                LiveFiveHourRemaining = snap.FiveHourRemainingPercentage.Value;
+                var cd = ClaudeCodePluginService.FormatResetCountdown(snap.FiveHourResetsAtUnix);
+                LiveFiveHourText = string.IsNullOrEmpty(cd)
+                    ? $"剩余 {LiveFiveHourRemaining:0.#}%"
+                    : $"剩余 {LiveFiveHourRemaining:0.#}% · {cd} 后重置";
+            }
+            else
+            {
+                HasLiveFiveHourQuota = false;
+                LiveFiveHourRemaining = 0;
+                LiveFiveHourText = "当前为 API Key 模式或尚未收到 5H 配额";
+            }
+
+            if (snap.SevenDayRemainingPercentage.HasValue)
+            {
+                HasLiveSevenDayQuota = true;
+                LiveSevenDayRemaining = snap.SevenDayRemainingPercentage.Value;
+                var cd = ClaudeCodePluginService.FormatResetCountdown(snap.SevenDayResetsAtUnix);
+                LiveSevenDayText = string.IsNullOrEmpty(cd)
+                    ? $"剩余 {LiveSevenDayRemaining:0.#}%"
+                    : $"剩余 {LiveSevenDayRemaining:0.#}% · {cd} 后重置";
+            }
+            else
+            {
+                HasLiveSevenDayQuota = false;
+                LiveSevenDayRemaining = 0;
+                LiveSevenDayText = "尚未收到 7 天周配额";
+            }
+
+            LiveCostText = snap.SessionCostUsd.HasValue ? $"${snap.SessionCostUsd.Value:0.0000}" : "—";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 读取实时遥测异常：{ex.Message}");
             HasLiveTelemetry = false;
-            return;
         }
-
-        HasLiveTelemetry = true;
-        LiveModelText = snap.ModelDisplayName ?? snap.ModelId ?? "Claude";
-        LiveObservedAtText = $"最近同步：{snap.ObservedAt.ToLocalTime():HH:mm:ss}";
-        LiveContextPercent = Math.Clamp(snap.ContextUsedPercentage ?? 0, 0, 100);
-        LiveContextText = snap.ContextUsedPercentage.HasValue ? $"{snap.ContextUsedPercentage.Value:0.#}%" : "—";
-
-        LiveSpeedText = snap.TokensPerSecond is > 0
-            ? (snap.PeakTokensPerSecond is > 0
-                ? $"{snap.TokensPerSecond.Value:0.0} tok/s（峰值 {snap.PeakTokensPerSecond.Value:0.0}）"
-                : $"{snap.TokensPerSecond.Value:0.0} tok/s")
-            : "等待输出采样";
-
-        if (snap.FiveHourRemainingPercentage.HasValue)
-        {
-            HasLiveFiveHourQuota = true;
-            LiveFiveHourRemaining = snap.FiveHourRemainingPercentage.Value;
-            var cd = ClaudeCodePluginService.FormatResetCountdown(snap.FiveHourResetsAtUnix);
-            LiveFiveHourText = string.IsNullOrEmpty(cd)
-                ? $"剩余 {LiveFiveHourRemaining:0.#}%"
-                : $"剩余 {LiveFiveHourRemaining:0.#}% · {cd} 后重置";
-        }
-        else
-        {
-            HasLiveFiveHourQuota = false;
-            LiveFiveHourRemaining = 0;
-            LiveFiveHourText = "当前为 API Key 模式或尚未收到 5H 配额";
-        }
-
-        if (snap.SevenDayRemainingPercentage.HasValue)
-        {
-            HasLiveSevenDayQuota = true;
-            LiveSevenDayRemaining = snap.SevenDayRemainingPercentage.Value;
-            var cd = ClaudeCodePluginService.FormatResetCountdown(snap.SevenDayResetsAtUnix);
-            LiveSevenDayText = string.IsNullOrEmpty(cd)
-                ? $"剩余 {LiveSevenDayRemaining:0.#}%"
-                : $"剩余 {LiveSevenDayRemaining:0.#}% · {cd} 后重置";
-        }
-        else
-        {
-            HasLiveSevenDayQuota = false;
-            LiveSevenDayRemaining = 0;
-            LiveSevenDayText = "尚未收到 7 天周配额";
-        }
-
-        LiveCostText = snap.SessionCostUsd.HasValue ? $"${snap.SessionCostUsd.Value:0.0000}" : "—";
     }
 
     [RelayCommand]
@@ -878,34 +973,43 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null) return;
-        int days = AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30;
-        var records = await Task.Run(() => svc.ReadRecentSessions(days, limit: 30)).ConfigureAwait(true);
-        if (Volatile.Read(ref _disposed) != 0) return;
-
-        RecentSessions.Clear();
-        double totalCost = 0;
-        long totalOut = 0;
-        foreach (var r in records)
+        try
         {
-            totalCost += r.EstimatedCostUsd ?? 0;
-            totalOut += r.OutputTokens;
-            RecentSessions.Add(new ClaudeSessionRowVm
-            {
-                Title = r.Title,
-                ProjectName = r.ProjectName,
-                Model = r.PrimaryModel,
-                TurnsText = $"{r.AssistantTurns} 轮",
-                TokensText = $"入 {FormatK(r.InputTokens + r.CacheReadTokens)} · 出 {FormatK(r.OutputTokens)}",
-                SpeedText = r.AverageTokensPerSec.HasValue ? $"{r.AverageTokensPerSec.Value:0.0} tok/s" : "—",
-                CostText = r.EstimatedCostUsd.HasValue ? $"${r.EstimatedCostUsd.Value:0.000}" : "—",
-                TimeText = r.LastActiveAt.ToLocalTime().ToString("MM-dd HH:mm"),
-            });
-        }
+            int days = AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30;
+            var records = await Task.Run(() => svc.ReadRecentSessions(days, limit: 30)).ConfigureAwait(true);
+            if (Volatile.Read(ref _disposed) != 0) return;
 
-        HasRecentSessions = RecentSessions.Count > 0;
-        SessionSummaryText = HasRecentSessions
-            ? $"近 {days} 天共 {RecentSessions.Count} 个本地会话 · 累计输出 {FormatK(totalOut)} tokens · 参考费用 ≈ ${totalCost:0.00}"
-            : "尚未扫描到 ~/.claude/projects 下的本地会话记录";
+            RecentSessions.Clear();
+            double totalCost = 0;
+            long totalOut = 0;
+            foreach (var r in records)
+            {
+                totalCost += r.EstimatedCostUsd ?? 0;
+                totalOut += r.OutputTokens;
+                RecentSessions.Add(new ClaudeSessionRowVm
+                {
+                    Title = r.Title,
+                    ProjectName = r.ProjectName,
+                    Model = r.PrimaryModel,
+                    TurnsText = $"{r.AssistantTurns} 轮",
+                    TokensText = $"入 {FormatK(r.InputTokens + r.CacheReadTokens)} · 出 {FormatK(r.OutputTokens)}",
+                    SpeedText = r.AverageTokensPerSec.HasValue ? $"{r.AverageTokensPerSec.Value:0.0} tok/s" : "—",
+                    CostText = r.EstimatedCostUsd.HasValue ? $"${r.EstimatedCostUsd.Value:0.000}" : "—",
+                    TimeText = r.LastActiveAt.ToLocalTime().ToString("MM-dd HH:mm"),
+                });
+            }
+
+            HasRecentSessions = RecentSessions.Count > 0;
+            SessionSummaryText = HasRecentSessions
+                ? $"近 {days} 天共 {RecentSessions.Count} 个本地会话 · 累计输出 {FormatK(totalOut)} tokens · 参考费用 ≈ ${totalCost:0.00}"
+                : "尚未扫描到 ~/.claude/projects 下的本地会话记录";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 扫描本地会话记录异常：{ex.Message}");
+            HasRecentSessions = false;
+            SessionSummaryText = $"读取本地会话记录失败：{ex.Message}";
+        }
     }
 
     [RelayCommand]
@@ -978,7 +1082,8 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     private void StartTelemetryWatcher()
     {
         var svc = AppServices.ClaudeCodePlugin;
-        if (svc is null || Application.Current is null) return;
+        if (svc is null || Application.Current is null || _telemetryWatcher is not null) return;
+        if (!ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.ClaudeCodeId)) return;
         try
         {
             Directory.CreateDirectory(svc.ToolDataDirectory);

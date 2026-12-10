@@ -4,8 +4,8 @@ namespace Core.Common.Tools;
 
 /// <summary>
 /// 内置多 AI 工具插件注册表：
-/// - 默认仅安装 Antigravity 与 Claude Code 两大主力插件；
-/// - 其余主流 AI 工具（Codex / Cursor / Windsurf / Gemini CLI / Trae / Kiro / ChatGPT / Devin / OpenCode / Aider）
+/// - 默认仅安装 Antigravity 核心插件；
+/// - 其余主流 AI 工具（Claude Code / Codex / Cursor / Windsurf / Gemini CLI / Trae / Kiro / ChatGPT / Devin / OpenCode / Aider）
 ///   全部作为可选内置插件，由用户在「工具插件中心」按需一键添加与卸载；
 /// - 代理规则编排、连接监控、出口探测与侧栏快速启动均以本注册表为唯一真理源。
 /// </summary>
@@ -39,7 +39,6 @@ public static class ToolPluginRegistry
     public static IReadOnlyList<string> DefaultInstalledIds { get; } = new[]
     {
         AntigravityId,
-        ClaudeCodeId,
     };
 
     public static ToolManifest? FindBuiltin(string? toolId)
@@ -275,16 +274,16 @@ public static class ToolPluginRegistry
                 new ToolProcessMatcher("language_server", Array.Empty<string>(), new[] { "language_server" }, Array.Empty<string>(), new[] { "\\Devin\\", "\\Windsurf\\", "\\Codeium\\" }),
             }),
 
-        // ==================== 2. Claude Code（默认已安装） ====================
+        // ==================== 2. Claude Code（可选插件） ====================
         new ToolManifest(
             Id: ClaudeCodeId,
             Name: "Claude Code",
             Subtitle: "Claude Code CLI & Claude Desktop",
-            Description: "默认内置主力插件：支持透明进程代理、Anthropic 出口与遥测连接监控、官方订阅与第三方 API Provider 一键切换，以及基于原生 statusLine 的 5H/周余量进度条与实时 tok/s 增强。",
-            Category: "核心默认",
+            Description: "按需添加：支持透明进程代理、Anthropic 出口与遥测连接监控、官方订阅与第三方 API Provider 一键切换，以及基于原生 statusLine 的 5H/周余量进度条与实时 tok/s 增强。",
+            Category: "AI 编程助手",
             AccentColor: "#D97757",
             IconGeometryData: IconClaude,
-            DefaultInstalled: true,
+            DefaultInstalled: false,
             IsCustom: false,
             Capabilities: ToolCapabilities.QuickLaunch
                           | ToolCapabilities.TransparentProxy

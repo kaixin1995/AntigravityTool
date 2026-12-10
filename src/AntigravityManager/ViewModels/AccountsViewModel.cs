@@ -394,7 +394,17 @@ public partial class AccountsViewModel : ObservableObject
     private int _refreshingAll;
     private readonly Action? _pluginsChangedHandler;
 
-    public ClaudeCodeViewModel? ClaudeCode { get; set; }
+    private ClaudeCodeViewModel? _claudeCode;
+    public ClaudeCodeViewModel? ClaudeCode
+    {
+        get => _claudeCode;
+        set
+        {
+            _claudeCode = value;
+            if (IsClaudeCodeTab)
+                _claudeCode?.EnsureActivated();
+        }
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAntigravityTab))]
@@ -421,7 +431,7 @@ public partial class AccountsViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(toolId)) return;
         ActiveAccountToolId = toolId.Trim().ToLowerInvariant();
         if (IsClaudeCodeTab)
-            ClaudeCode?.RefreshCurrentAccountState();
+            ClaudeCode?.EnsureActivated(refreshAccountIfAlreadyActive: true);
     }
 
     public void SyncInstalledAccountPlugins()
@@ -437,6 +447,9 @@ public partial class AccountsViewModel : ObservableObject
 
         OnPropertyChanged(nameof(IsAntigravityTab));
         OnPropertyChanged(nameof(IsClaudeCodeTab));
+
+        if (IsClaudeCodeTab)
+            ClaudeCode?.EnsureActivated();
     }
 
     [ObservableProperty]

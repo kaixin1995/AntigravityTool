@@ -217,7 +217,7 @@ public partial class PluginsViewModel : ObservableObject, IDisposable
     private void RestoreDefaultPlugins()
     {
         var confirm = MessageBox.Show(
-            "恢复默认插件组合（仅保留 Antigravity 与 Claude Code，并卸载其余可选插件）？\n保留各插件的本地配置目录，不会丢失已保存数据。",
+            "恢复默认插件配置（仅保留 Antigravity 核心插件，并卸载其余可选插件）？\n保留各插件的本地配置目录，不会丢失已保存数据。",
             "恢复默认插件组合",
             MessageBoxButton.OKCancel,
             MessageBoxImage.Question);
@@ -234,7 +234,7 @@ public partial class PluginsViewModel : ObservableObject, IDisposable
                 AppServices.InstallToolPlugin(defId);
         }
         Refresh();
-        Toast?.Invoke("已恢复默认双主力插件组合（Antigravity + Claude Code）");
+        Toast?.Invoke("已恢复默认插件配置（仅启用 Antigravity）");
     }
 
     private static ToolPluginCardVm BuildCard(ToolManifest m, bool isInstalled)

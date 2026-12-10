@@ -195,9 +195,16 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         AppServices.PluginsChanged += _pluginsChangedHandler;
         SyncInstalledEnhancementPlugins();
 
-        ReloadFromSettings();
-        RefreshStatus();
-        RefreshScriptOverrideInfo();
+        try
+        {
+            ReloadFromSettings();
+            RefreshStatus();
+            RefreshScriptOverrideInfo();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[enhancement] 初始化增强视图状态异常：{ex.Message}");
+        }
 
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => Tick(), Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
         _timer.Start();
@@ -210,6 +217,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         ActiveToolId = toolId.Trim().ToLowerInvariant();
         if (IsClaudeCodeTab)
         {
+            ClaudeCode.EnsureActivated();
             ClaudeCode.RefreshLiveTelemetry();
             _ = ClaudeCode.RefreshRecentSessionsAsync();
         }
@@ -228,6 +236,11 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(IsAntigravityTab));
         OnPropertyChanged(nameof(IsClaudeCodeTab));
+
+        if (!IsClaudeCodeInstalled)
+            ClaudeCode.Deactivate();
+        else if (IsClaudeCodeTab)
+            ClaudeCode.EnsureActivated();
     }
 
     private void OnSettingsChanged(EnhancementSettings settings) => _ = Application.Current?.Dispatcher.InvokeAsync(() =>

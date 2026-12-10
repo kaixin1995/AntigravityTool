@@ -78,11 +78,17 @@ public static class AppServices
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
+        bool pluginsWasInitialized = Config.Plugins?.Initialized == true;
         ToolPlugins = new ToolPluginSettingsStore(AppPaths.DataDirectory);
         ToolPlugins.EnsureInitializedAndMigrate(Config);
         ClaudeCodePlugin = new ClaudeCodePluginService(ToolPlugins.GetToolDirectory(ToolPluginRegistry.ClaudeCodeId));
         Config.QuickLaunch ??= new QuickLaunchConfig();
         Config.QuickLaunch.EnsureInitialized();
+        if (!pluginsWasInitialized)
+        {
+            try { ConfigStore.Save(Config); }
+            catch (Exception ex) { AppLog.Warn($"[tools] 保存初始插件配置失败：{ex.Message}"); }
+        }
         int retentionDays = Config.General.EffectiveDataRetentionDays;
         AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
@@ -146,9 +152,14 @@ public static class AppServices
     {
         if (ToolPlugins is null || Config is null) return false;
 
-        // 卸载前执行各插件环境无痕还原钩子
-        if (string.Equals(toolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase))
-            ClaudeCodePlugin?.RestoreStatusLineForUninstall();
+        // 卸载前执行各插件环境无痕还原钩子（仅在确实写入过托管状态栏或保存过配置时才触碰外部 ~/.claude）
+        if (string.Equals(toolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase)
+            && ClaudeCodePlugin is not null
+            && (File.Exists(ClaudeCodePlugin.StatusLineBackupPath) || File.Exists(ClaudeCodePlugin.EnhancementConfigPath)))
+        {
+            try { ClaudeCodePlugin.RestoreStatusLineForUninstall(); }
+            catch (Exception ex) { AppLog.Warn($"[claude-code] 卸载还原 statusLine 失败：{ex.Message}"); }
+        }
         if (string.Equals(toolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase))
             _ = SetEnhancementSettingsAsync([("enabled", JsonValue.Create(false))]);
 
