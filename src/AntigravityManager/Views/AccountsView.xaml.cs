@@ -25,8 +25,9 @@ public partial class AccountsView : UserControl
     {
         if (sender is not FrameworkElement { Tag: AccountRowVm row }) return;
         var fresh = AppServices.AccountStore.GetById(row.Id) ?? row.Model;
-        var dlg = new Dialogs.AccountDetailDialog(fresh) { Owner = Window.GetWindow(this) };
-        if (dlg.ShowDialog() == true && dlg.Saved)
+        var dlg = new Dialogs.AccountDetailDialog(fresh, row.IsCurrentAccount) { Owner = Window.GetWindow(this) };
+        bool? result = dlg.ShowDialog();
+        if ((result == true && dlg.Saved) || dlg.QuotaRefreshed)
         {
             _ = Vm.RefreshCommand.ExecuteAsync(null);
         }

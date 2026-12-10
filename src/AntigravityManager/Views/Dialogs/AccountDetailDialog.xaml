@@ -1,10 +1,12 @@
 <Window x:Class="AntigravityManager.App.Views.Dialogs.AccountDetailDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="账号详情与设置"
+        xmlns:views="clr-namespace:AntigravityManager.App.Views"
+        Title="账号详情与配额窗口"
         Icon="pack://application:,,,/AntigravityManager;component/app.ico"
-        Width="660" Height="640"
-        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Width="880" Height="740"
+        MinWidth="760" MinHeight="560"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         Background="{DynamicResource Brush.Base}"
         Foreground="{DynamicResource Brush.Content}"
         FontFamily="{StaticResource Font.Sans}"
@@ -12,8 +14,49 @@
         TextOptions.TextRenderingMode="ClearType"
         UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="42" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+        <WindowChrome CaptionHeight="42" ResizeBorderThickness="6" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+
+        <Style x:Key="WindowSubCard" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Brush.InputBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="14,12"/>
+            <Setter Property="MinHeight" Value="162"/>
+        </Style>
+
+        <Style x:Key="ForecastSubCard" TargetType="Border" BasedOn="{StaticResource WindowSubCard}">
+            <Setter Property="Background" Value="{DynamicResource Brush.InfoSoft}"/>
+        </Style>
+
+        <Style x:Key="MetricLabel" TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="MetricValue" TargetType="TextBlock" BasedOn="{StaticResource TextBase}">
+            <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Content}"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="MetricIconBadge" TargetType="Border">
+            <Setter Property="Width" Value="20"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
 
     <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
         <Grid>
@@ -32,8 +75,9 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="账号详情 · 备注 · 配额明细 · 设备指纹" FontSize="13" FontWeight="SemiBold"
-                               Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="0" Text="账号详情 · 配额窗口用量 · 模型明细 · 设备指纹" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
                     <Button Grid.Column="1" Style="{DynamicResource WindowCloseBtn}" Click="OnCancel" ToolTip="关闭">
                         <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4"/>
                     </Button>
@@ -41,126 +85,581 @@
             </Border>
 
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="22,18,22,18">
+                <StackPanel Margin="22,16,22,20">
 
-                    <!-- 身份摘要卡 -->
-                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="18,15">
+                    <!-- 常驻身份摘要与快捷刷新卡 -->
+                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="18,14">
                         <StackPanel>
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock x:Name="EmailTitle" FontSize="16" FontWeight="Bold" Style="{DynamicResource TextBase}" TextTrimming="CharacterEllipsis"/>
+                                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="EmailTitle" FontSize="16" FontWeight="Bold" Style="{DynamicResource TextBase}"
+                                                   TextTrimming="CharacterEllipsis" MaxWidth="460" VerticalAlignment="Center"/>
+                                        <Border x:Name="TierBadge" Style="{DynamicResource BadgeInfo}" Margin="10,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock x:Name="TierText" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                                        </Border>
+                                    </StackPanel>
                                     <TextBlock x:Name="MetaSubtitle" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <Border Grid.Column="1" x:Name="TierBadge" Style="{DynamicResource BadgeInfo}" VerticalAlignment="Top">
-                                    <TextBlock x:Name="TierText" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
-                                </Border>
+                                <Button Grid.Column="1" x:Name="RefreshQuotaBtn" Style="{DynamicResource BtnCompact}"
+                                        Content="刷新配额" VerticalAlignment="Top" MinWidth="82"
+                                        ToolTip="主动请求官方 API 刷新当前账号最新 5H 与周配额并重新统计窗口数据"
+                                        Click="OnRefreshQuotaClick"/>
                             </Grid>
 
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="82"/>
+                                    <ColumnDefinition Width="74"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="90"/>
                                     <ColumnDefinition Width="82"/>
+                                    <ColumnDefinition Width="78"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="自定义备注" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
                                 <TextBox Grid.Column="1" x:Name="LabelBox" Style="{DynamicResource Input}" Margin="0,0,14,0"
-                                         Tag="例如：主力 Ultra / 备用号"/>
+                                         Padding="10,6" Tag="例如：主力 Ultra / 备用号"/>
                                 <TextBlock Grid.Column="2" Text="推荐优先级" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"
                                            ToolTip="1~100，数字越小越优先推荐（默认 50）"/>
-                                <TextBox Grid.Column="3" x:Name="PriorityBox" Style="{DynamicResource InputMono}" Tag="50"
+                                <TextBox Grid.Column="3" x:Name="PriorityBox" Style="{DynamicResource InputMono}"
+                                         Padding="10,6" Tag="50"
                                          ToolTip="1~100，数字越小越优先推荐"/>
                             </Grid>
                         </StackPanel>
                     </Border>
 
-                    <!-- 模型级配额明细 -->
-                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="18,15">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="模型级配额明细" Style="{DynamicResource TextSection}"/>
-                                <TextBlock Grid.Column="1" x:Name="ModelsCountText" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            </Grid>
+                    <!-- 二级视图切换栏 -->
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                BorderThickness="1" CornerRadius="10" Padding="3">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="TabQuotaWindows" Style="{DynamicResource SegmentTab}" GroupName="DetailSectionTabs"
+                                             Content="配额窗口与用量" Padding="14,5.5" FontSize="12.5" IsChecked="True"
+                                             Click="OnSectionTabChanged"/>
+                                <RadioButton x:Name="TabModelsAndDevice" Style="{DynamicResource SegmentTab}" GroupName="DetailSectionTabs"
+                                             Content="模型明细与设备指纹" Padding="14,5.5" FontSize="12.5"
+                                             Click="OnSectionTabChanged"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Grid.Column="1" x:Name="TelemetryScopeHint"
+                                   Text="窗口用量与预计花费基于本机客户端会话记录估算"
+                                   Style="{DynamicResource TextMuted}" FontSize="11.5"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Margin="14,0,0,0"
+                                   ToolTip="剩余额度与重置时间来自官方服务端 API；请求数、Token、预计花费与成功率基于本机会话记录按官方 API 单价统计"/>
+                    </Grid>
 
-                            <TextBlock x:Name="EmptyModelsHint" Text="暂无模型级配额数据，请在账号列表点击「刷新」获取。"
-                                       Style="{DynamicResource TextMuted}" Visibility="Collapsed" Margin="0,4,0,2"/>
+                    <!-- ==================== Tab 1：配额窗口与用量 ==================== -->
+                    <StackPanel x:Name="QuotaWindowsPanel">
 
-                            <ItemsControl x:Name="ModelsList">
+                        <!-- 配额池切换栏（Gemini / Claude & GPT / 独立 Argon） -->
+                        <Border x:Name="PoolTabsBar" Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                BorderThickness="1" CornerRadius="9" Padding="3" HorizontalAlignment="Left" Margin="0,0,0,14"
+                                Visibility="Collapsed">
+                            <ItemsControl x:Name="PoolTabsControl">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel Orientation="Horizontal"/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Background="{DynamicResource Brush.InputBg}"
-                                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                                                CornerRadius="8" Padding="12,8" Margin="0,0,0,6">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="78"/>
-                                                    <ColumnDefinition Width="48"/>
-                                                    <ColumnDefinition Width="196"/>
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="{Binding Name}" Style="{DynamicResource TextBase}"
-                                                           FontFamily="{StaticResource Font.Mono}" FontSize="12"
-                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                           ToolTip="{Binding Name}"/>
-                                                <ProgressBar Grid.Column="1" Style="{DynamicResource QuotaProgressBar}"
-                                                             Value="{Binding Percentage, Mode=OneWay}"
-                                                             Foreground="{Binding BarColor}"
-                                                             VerticalAlignment="Center" Margin="8,0"/>
-                                                <TextBlock Grid.Column="2" Text="{Binding PctText}"
-                                                           FontFamily="{StaticResource Font.Mono}" FontSize="12" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource Brush.ContentSub}"
-                                                           HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                                <TextBlock Grid.Column="3" Text="{Binding ResetText}"
-                                                           Style="{DynamicResource TextMuted}" FontSize="11"
-                                                           Margin="12,0,0,0"
-                                                           HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding ResetText}"/>
-                                            </Grid>
-                                        </Border>
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="QuotaPoolTabs"
+                                                     Padding="11,4.5" FontSize="12"
+                                                     IsChecked="{Binding IsSelected, Mode=OneWay}"
+                                                     Tag="{Binding PoolKey}" Click="OnPoolTabClick">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding PoolTitle}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding SummaryBadge}" Margin="6,0,0,0" FontSize="11"
+                                                           FontFamily="{StaticResource Font.Mono}"
+                                                           Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </RadioButton>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                        </StackPanel>
-                    </Border>
+                        </Border>
 
-                    <!-- 账号独立设备指纹（FR-304） -->
-                    <Border Style="{DynamicResource Card}" Padding="18,15">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="账号独立设备指纹（可选）" Style="{DynamicResource TextSection}"/>
-                                    <TextBlock Text="绑定后，手动切号到此账号时会自动将对应指纹写入 storage.json 与 state.vscdb。"
-                                               Style="{DynamicResource TextMuted}" FontSize="11.5" Margin="0,3,0,0"/>
-                                </StackPanel>
-                            </Grid>
-
-                            <Border Style="{DynamicResource CardInset}" Padding="12,9" Margin="0,4,0,10">
-                                <TextBlock x:Name="FingerprintText" FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
-                                           Style="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
-                            </Border>
-
-                            <StackPanel Orientation="Horizontal">
-                                <Button Style="{DynamicResource BtnCompact}" Content="捕获当前客户端指纹" Margin="0,0,8,0"
-                                        Click="OnCaptureFingerprint"/>
-                                <Button Style="{DynamicResource BtnCompact}" Content="生成新独立指纹" Margin="0,0,8,0"
-                                        Click="OnGenerateFingerprint"/>
-                                <Button Style="{DynamicResource BtnGhost}" Content="清除绑定" Foreground="{DynamicResource Brush.Error}"
-                                        Click="OnClearFingerprint"/>
+                        <!-- 无配额数据空态 -->
+                        <Border x:Name="EmptyWindowsCard" Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="24,22" Visibility="Collapsed">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="暂无配额窗口数据" Style="{DynamicResource TextSection}" HorizontalAlignment="Center"/>
+                                <TextBlock Text="该账号尚未拉取到 5 小时 / 7 天限额快照，点击上方「刷新配额」即可立即获取并统计本窗口用量。"
+                                           Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,14" MaxWidth="460"/>
+                                <Button Style="{DynamicResource BtnPrimaryCompact}" Content="立即刷新配额" HorizontalAlignment="Center"
+                                        Click="OnRefreshQuotaClick"/>
                             </StackPanel>
-                        </StackPanel>
-                    </Border>
+                        </Border>
+
+                        <!-- 窗口卡片列表（5 小时限额 + 7 天限额） -->
+                        <ItemsControl x:Name="WindowCardsList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="20,16">
+                                        <StackPanel>
+
+                                            <!-- 卡片头部：图标 + 窗口名 + 重置时刻胶囊 + 右侧剩余百分比 -->
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border Width="32" Height="32" CornerRadius="8" Background="{DynamicResource Brush.InfoSoft}">
+                                                        <Grid>
+                                                            <!-- 5 小时限额：时钟/秒表图标 -->
+                                                            <Path Visibility="{Binding IsFiveHour, Converter={StaticResource BoolToVis}}"
+                                                                  Width="16" Height="16" Stretch="Uniform"
+                                                                  Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.7"
+                                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                                  Data="M10,2 H14 M12,14 L15,11 M12,6 A7,7 0 1,0 12,20 A7,7 0 1,0 12,6 Z"/>
+                                                            <!-- 7 天限额：日历图标 -->
+                                                            <Path Visibility="{Binding IsWeekly, Converter={StaticResource BoolToVis}}"
+                                                                  Width="16" Height="16" Stretch="Uniform"
+                                                                  Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.7"
+                                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                                  Data="M4,6 H20 V19 A2,2 0 0,1 18,21 H6 A2,2 0 0,1 4,19 Z M4,10 H20 M8,3 V7 M16,3 V7"/>
+                                                        </Grid>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding WindowTitle}" FontSize="15.5" FontWeight="Bold"
+                                                               Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                                    <Border Visibility="{Binding HasResetBadge, Converter={StaticResource BoolToVis}}"
+                                                            Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                                            BorderThickness="1" CornerRadius="6" Padding="8,2.5" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding ResetBadgeText}" FontSize="11.5"
+                                                                   Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                    <TextBlock Text="剩余" FontSize="12" FontWeight="Medium" VerticalAlignment="Bottom" Margin="0,0,5,3">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsCritical}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding RemainingPercentText}" FontSize="22" FontWeight="Bold"
+                                                               FontFamily="{StaticResource Font.Mono}" VerticalAlignment="Center">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Primary}"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsCritical}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <!-- 通栏额度进度条 -->
+                                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="8" Margin="0,12,0,14"
+                                                         Value="{Binding RemainingPercent, Mode=OneWay}"
+                                                         Foreground="{Binding ProgressBrush}"/>
+
+                                            <!-- 中间 1:1:1 三栏子卡：上个窗口用量 · 当前窗口已用 · 当前窗口预测 -->
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="12"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="12"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <!-- 左栏：上个窗口用量 -->
+                                                <Border Grid.Column="0" Style="{StaticResource WindowSubCard}">
+                                                    <Grid>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto"/>
+                                                            <RowDefinition Height="*"/>
+                                                        </Grid.RowDefinitions>
+                                                        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                                                            <TextBlock Text="上个窗口用量" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Content}"/>
+                                                            <TextBlock Text="{Binding PrevRangeText}" FontSize="11" Foreground="{DynamicResource Brush.ContentMuted}"
+                                                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding PrevRangeText}"/>
+                                                        </StackPanel>
+
+                                                        <!-- 有数据：4 行指标 -->
+                                                        <StackPanel Grid.Row="1" VerticalAlignment="Center"
+                                                                    Visibility="{Binding PrevHasData, Converter={StaticResource BoolToVis}}">
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.InfoSoft}">
+                                                                        <Path Width="11" Height="11" Stretch="Uniform" Stroke="{DynamicResource Brush.Info}" StrokeThickness="1.8"
+                                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M2,10 L6,6 L9,8 L14,3"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="请求数" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding PrevRequestsText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.SuccessSoft}">
+                                                                        <Path Width="11" Height="11" Stretch="Uniform" Stroke="{DynamicResource Brush.Success}" StrokeThickness="1.7"
+                                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M3,4 H13 V12 H3 Z M6,7 H10 M6,10 H9"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="Token" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding PrevTokensText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.WarningSoft}">
+                                                                        <TextBlock Text="$" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Warning}"
+                                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="预计花费" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding PrevCostText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.SuccessSoft}">
+                                                                        <Path Width="10" Height="10" Stretch="Uniform" Stroke="{DynamicResource Brush.Success}" StrokeThickness="2"
+                                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M2,7 L5.5,10.5 L12,3"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="成功率" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding PrevSuccessRateText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                        </StackPanel>
+
+                                                        <!-- 空态 -->
+                                                        <TextBlock Grid.Row="1" Text="{Binding PrevEmptyText}"
+                                                                   Style="{DynamicResource TextMuted}" FontSize="12"
+                                                                   TextWrapping="Wrap" TextAlignment="Center"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Visibility="{Binding PrevHasData, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}"/>
+                                                    </Grid>
+                                                </Border>
+
+                                                <!-- 中栏：当前窗口已用 -->
+                                                <Border Grid.Column="2" Style="{StaticResource WindowSubCard}">
+                                                    <Grid>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto"/>
+                                                            <RowDefinition Height="*"/>
+                                                        </Grid.RowDefinitions>
+                                                        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                                                            <TextBlock Text="当前窗口已用" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Content}"/>
+                                                            <TextBlock Text="{Binding CurrRangeText}" FontSize="11" Foreground="{DynamicResource Brush.ContentMuted}"
+                                                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrRangeText}"/>
+                                                        </StackPanel>
+
+                                                        <!-- 有数据：4 行指标 -->
+                                                        <StackPanel Grid.Row="1" VerticalAlignment="Center"
+                                                                    Visibility="{Binding CurrHasData, Converter={StaticResource BoolToVis}}">
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.InfoSoft}">
+                                                                        <Path Width="11" Height="11" Stretch="Uniform" Stroke="{DynamicResource Brush.Info}" StrokeThickness="1.8"
+                                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M2,10 L6,6 L9,8 L14,3"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="请求数" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding CurrRequestsText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.SuccessSoft}">
+                                                                        <Path Width="11" Height="11" Stretch="Uniform" Stroke="{DynamicResource Brush.Success}" StrokeThickness="1.7"
+                                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M3,4 H13 V12 H3 Z M6,7 H10 M6,10 H9"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="Token" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding CurrTokensText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.WarningSoft}">
+                                                                        <TextBlock Text="$" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Brush.Warning}"
+                                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="预计花费" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding CurrCostText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                                    <Border Style="{StaticResource MetricIconBadge}" Background="{DynamicResource Brush.SuccessSoft}">
+                                                                        <Path Width="10" Height="10" Stretch="Uniform" Stroke="{DynamicResource Brush.Success}" StrokeThickness="2"
+                                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M2,7 L5.5,10.5 L12,3"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="成功率" Style="{StaticResource MetricLabel}"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding CurrSuccessRateText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                        </StackPanel>
+
+                                                        <!-- 空态 -->
+                                                        <TextBlock Grid.Row="1" Text="{Binding CurrEmptyText}"
+                                                                   Style="{DynamicResource TextMuted}" FontSize="12"
+                                                                   TextWrapping="Wrap" TextAlignment="Center"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Visibility="{Binding CurrHasData, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}"/>
+                                                    </Grid>
+                                                </Border>
+
+                                                <!-- 右栏：当前窗口预测 -->
+                                                <Border Grid.Column="4" Style="{StaticResource ForecastSubCard}">
+                                                    <Grid>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto"/>
+                                                            <RowDefinition Height="*"/>
+                                                        </Grid.RowDefinitions>
+                                                        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <Path Width="13" Height="13" Stretch="Uniform"
+                                                                      Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.9"
+                                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                                      Margin="0,0,6,0" VerticalAlignment="Center"
+                                                                      Data="M2,12 L7,7 L10,10 L16,4 M12,4 H16 V8"/>
+                                                                <TextBlock Text="当前窗口预测" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Content}"/>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding ForecastSubtitle}" FontSize="11" Foreground="{DynamicResource Brush.ContentMuted}"
+                                                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis"
+                                                                       Visibility="{Binding ForecastSubtitle, Converter={StaticResource StrToVis}}"/>
+                                                        </StackPanel>
+
+                                                        <!-- 有预测依据 -->
+                                                        <StackPanel Grid.Row="1" VerticalAlignment="Center"
+                                                                    Visibility="{Binding HasForecast, Converter={StaticResource BoolToVis}}">
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="预计剩余" Style="{StaticResource MetricLabel}"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding ForecastRemTokensText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="还可请求" Style="{StaticResource MetricLabel}"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding ForecastRemRequestsText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid Margin="0,0,0,8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="满额参考" Style="{StaticResource MetricLabel}"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding ForecastFullUsdText}" Style="{StaticResource MetricValue}"/>
+                                                            </Grid>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="趋势预估" Style="{StaticResource MetricLabel}"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding ForecastTrendText}" FontSize="12" FontWeight="SemiBold"
+                                                                           HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                                           ToolTip="{Binding ForecastTrendText}">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding ForecastTrendIsWarning}" Value="True">
+                                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </Grid>
+                                                        </StackPanel>
+
+                                                        <!-- 暂无预测依据 -->
+                                                        <TextBlock Grid.Row="1" Text="{Binding ForecastEmptyText}"
+                                                                   Style="{DynamicResource TextMuted}" FontSize="12"
+                                                                   TextWrapping="Wrap" TextAlignment="Center"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Visibility="{Binding HasForecast, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}"/>
+                                                    </Grid>
+                                                </Border>
+                                            </Grid>
+
+                                            <!-- 底部观测元信息栏 -->
+                                            <WrapPanel Margin="0,12,0,0" Orientation="Horizontal">
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,16,2" VerticalAlignment="Center">
+                                                    <Path Width="12" Height="12" Stretch="Uniform" Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.5"
+                                                          Margin="0,0,5,0" VerticalAlignment="Center"
+                                                          Data="M3,4 H17 V8 H3 Z M3,11 H17 V15 H3 Z M6,6 H6.5 M6,13 H6.5"/>
+                                                    <TextBlock Text="{Binding SourceText}" FontSize="11.5" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,16,2" VerticalAlignment="Center">
+                                                    <Path Width="12" Height="12" Stretch="Uniform" Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.5"
+                                                          Margin="0,0,5,0" VerticalAlignment="Center"
+                                                          Data="M10,3 A7,7 0 1,0 10,17 A7,7 0 1,0 10,3 Z M10,6 V10 L13,12"/>
+                                                    <TextBlock Text="{Binding ObservedAtText}" FontSize="11.5" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,2" VerticalAlignment="Center">
+                                                    <Path Width="12" Height="12" Stretch="Uniform" Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.5"
+                                                          Margin="0,0,5,0" VerticalAlignment="Center"
+                                                          Data="M10,2 L17,5 V10 C17,14.5 14,17.2 10,19 C6,17.2 3,14.5 3,10 V5 Z M7.5,10 L9.5,12 L13.5,8"/>
+                                                    <TextBlock Text="{Binding BoundaryText}" FontSize="11.5" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </StackPanel>
+                                            </WrapPanel>
+
+                                            <!-- 快照过期提示条 -->
+                                            <Border Visibility="{Binding IsExpired, Converter={StaticResource BoolToVis}}"
+                                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0"
+                                                    Margin="0,10,0,0" Padding="0,9,0,0">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Path Width="13" Height="13" Stretch="Uniform" Stroke="{DynamicResource Brush.Warning}" StrokeThickness="1.8"
+                                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                          Margin="0,0,6,0" VerticalAlignment="Center"
+                                                          Data="M10,2 L19,17 H1 Z M10,7.5 V11.5 M10,14.3 V14.6"/>
+                                                    <TextBlock Text="{Binding ExpiredWarningText}" FontSize="12" FontWeight="Medium"
+                                                               Foreground="{DynamicResource Brush.Warning}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </Border>
+
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <!-- ==================== Tab 2：模型明细与设备指纹 ==================== -->
+                    <StackPanel x:Name="ModelsAndDevicePanel" Visibility="Collapsed">
+
+                        <!-- 模型级配额明细 -->
+                        <Border Style="{DynamicResource Card}" Margin="0,0,0,14" Padding="18,15">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="模型级配额明细" Style="{DynamicResource TextSection}"/>
+                                    <TextBlock Grid.Column="1" x:Name="ModelsCountText" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <TextBlock x:Name="EmptyModelsHint" Text="暂无模型级配额数据，请点击上方「刷新配额」获取。"
+                                           Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,4,0,2"/>
+
+                                <ItemsControl x:Name="ModelsList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource Brush.InputBg}"
+                                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+                                                    CornerRadius="8" Padding="12,8" Margin="0,0,0,6">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="96"/>
+                                                        <ColumnDefinition Width="48"/>
+                                                        <ColumnDefinition Width="206"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Name}" Style="{DynamicResource TextBase}"
+                                                               FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding Name}"/>
+                                                    <ProgressBar Grid.Column="1" Style="{DynamicResource QuotaProgressBar}"
+                                                                 Value="{Binding Percentage, Mode=OneWay}"
+                                                                 Foreground="{Binding BarColor}"
+                                                                 VerticalAlignment="Center" Margin="8,0"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding PctText}"
+                                                               FontFamily="{StaticResource Font.Mono}" FontSize="12" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.ContentSub}"
+                                                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="3" Text="{Binding ResetText}"
+                                                               Style="{DynamicResource TextMuted}" FontSize="11"
+                                                               Margin="12,0,0,0"
+                                                               HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding ResetText}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 账号独立设备指纹（FR-304） -->
+                        <Border Style="{DynamicResource Card}" Padding="18,15">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="账号独立设备指纹（可选）" Style="{DynamicResource TextSection}"/>
+                                        <TextBlock Text="绑定后，手动切号到此账号时会自动将对应指纹写入 storage.json 与 state.vscdb。"
+                                                   Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Style="{DynamicResource CardInset}" Padding="12,9" Margin="0,4,0,10">
+                                    <TextBlock x:Name="FingerprintText" FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
+                                </Border>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Style="{DynamicResource BtnCompact}" Content="捕获当前客户端指纹" Margin="0,0,8,0"
+                                            Click="OnCaptureFingerprint"/>
+                                    <Button Style="{DynamicResource BtnCompact}" Content="生成新独立指纹" Margin="0,0,8,0"
+                                            Click="OnGenerateFingerprint"/>
+                                    <Button Style="{DynamicResource BtnGhost}" Content="清除绑定" Foreground="{DynamicResource Brush.Error}"
+                                            Click="OnClearFingerprint"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                    </StackPanel>
                 </StackPanel>
             </ScrollViewer>
 
@@ -174,9 +673,9 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" x:Name="StatusHint" Style="{DynamicResource TextMuted}"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                        <Button Style="{DynamicResource BtnSecondary}" Content="取消" Click="OnCancel" Margin="0,0,10,0" MinWidth="84"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="关闭" Click="OnCancel" Margin="0,0,10,0" MinWidth="84"/>
                         <Button Style="{DynamicResource BtnPrimary}" Content="保存修改" Click="OnSave" MinWidth="104"/>
                     </StackPanel>
                 </Grid>
