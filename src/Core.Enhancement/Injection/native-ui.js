@@ -1,5 +1,5 @@
 (() => {
-  const version = '2.16.3';
+  const version = '2.17.0';
   if (globalThis.__agyPowertools?.version === version) return;
   globalThis.__agyPowertools?.dispose();
   if (!document.head || !document.body || !globalThis.ReactDOM?.createRoot || typeof HC !== 'function') {
@@ -620,12 +620,14 @@
         }));
     }
     function refreshAccount(force = false, { allowAutoSwitch = true } = {}){
-      if(switchingInProgress || typeof adapter.service !== 'function')return Promise.resolve({ ok: false, skipped: true, synced: false, credentialMismatch: false });
+      if(switchingInProgress || (typeof adapter.retrieveUserQuotaSummary !== 'function' && typeof adapter.service !== 'function'))return Promise.resolve({ ok: false, skipped: true, synced: false, credentialMismatch: false });
       const isForce = Boolean(force);
       if(loadingAccount && !isForce)return loadingAccount;
       const seq = ++accountReqSeq;
       const reqPromise = Promise.resolve()
-        .then(() => adapter.service().retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {}))
+        .then(() => typeof adapter.retrieveUserQuotaSummary === 'function'
+          ? adapter.retrieveUserQuotaSummary({ forceRefresh: isForce })
+          : adapter.service().retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {}))
         .then(async reply => {
           if (seq !== accountReqSeq || switchingInProgress || disposed) {
             return { ok: false, stale: true, synced: false, credentialMismatch: false };
@@ -2984,7 +2986,9 @@
       }
     }
     const menuName=globalThis.__agyNativeBindings?.names.menu||'lHc';
-    const originalMenu = globalThis[menuName];
+    const readMenuHook=n=>(n&&globalThis.__agyScopeHooks&&Object.hasOwn(globalThis.__agyScopeHooks,n))?globalThis.__agyScopeHooks[n]:globalThis[n];
+    const writeMenuHook=(n,fn)=>{if(!n)return;if(globalThis.__agyScopeHooks&&Object.hasOwn(globalThis.__agyScopeHooks,n))globalThis.__agyScopeHooks[n]=fn;else globalThis[n]=fn;};
+    const originalMenu = readMenuHook(menuName);
     const extendedMenu = function (id, menuOptions) {
       const items = originalMenu(id, menuOptions);
       if (!options.enabled || !options.responseBranch || !id || menuOptions.isArchived || items.some(item => item.id === 'agy-native-fork')) return items;
@@ -2992,7 +2996,7 @@
       const index = items.findIndex(item => item.id === 'split');
       return [...items.slice(0, index < 0 ? 3 : index), entry, ...items.slice(index < 0 ? 3 : index)];
     };
-    if (typeof originalMenu === 'function') globalThis[menuName] = extendedMenu;
+    if (typeof originalMenu === 'function') writeMenuHook(menuName, extendedMenu);
     let activeFileMenuCleanup = null;
     function closeFileContextMenu() {
       activeFileMenuCleanup?.();
@@ -4016,7 +4020,7 @@
       get dashboard(){return dashboard;},
       dispose() {
         disposed = true; beamPreview = false; lastDocStyleKey = ''; touchDragging = false; scrollActive = false; imeComposing = false; pendingDeferredMount = false; pendingFinalCopy = null; if (wrappedClipboardWriteText && clipObj?.writeText === wrappedClipboardWriteText) { try { if (hadOwnWriteText) clipObj.writeText = origClipboardWriteText; else delete clipObj.writeText; } catch {} } clearResumeEditTimer(); hideProxyBanner(); hideUpdateBanner(); stopUpdateInstallPoll(); clearTimeout(updateCheckStartupTimer); clearInterval(updateCheckPeriodicTimer); cancelAutoSwitch(); titleObserver?.disconnect(); if (typeof document.title === 'string') document.title = stripTitleBadge(document.title); closeFileContextMenu(); signalController.abort(); stopOverviewNavigation?.(); stopResolvedNavigation?.(); observer.disconnect(); clearInterval(timer); clearTimeout(mountTimer); clearTimeout(touchReleaseTimer); clearTimeout(scrollReleaseTimer); clearTimeout(subagentBatchTimer); subagentBatchTimer = null; stateCache.clear(); subagentStats.clear(); subagentFetchedSig.clear(); subagentList = [];
-        if (globalThis[menuName] === extendedMenu) globalThis[menuName] = originalMenu;
+        if (readMenuHook(menuName) === extendedMenu) writeMenuHook(menuName, originalMenu);
         for (const entry of roots.values()) { entry.root.unmount(); entry.mount.remove(); } roots.clear();
         restoreLabels(); clearRunningSidebarHighlight(); mountedComposerIds.clear(); liveStreamSpeedMap.clear(); liveSpeedListeners.clear(); localizer?.dispose(); panels?.dispose(); adapter.dispose?.(); densityStyle.remove(); document.documentElement.removeAttribute('data-agy-compact'); document.documentElement.removeAttribute('data-agy-keep-outline'); document.documentElement.removeAttribute('data-agy-account-switcher'); document.documentElement.removeAttribute('data-agy-user-bubble'); document.documentElement.removeAttribute('data-agy-bubble-fg'); document.documentElement.style?.removeProperty?.('--agy-bubble-tint'); document.documentElement.style?.removeProperty?.('--agy-bubble-bg'); document.documentElement.style?.removeProperty?.('--agy-bubble-border'); document.documentElement.style?.removeProperty?.('--agy-bubble-fg'); listeners.clear();
         for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('已断开')); } pending.clear();

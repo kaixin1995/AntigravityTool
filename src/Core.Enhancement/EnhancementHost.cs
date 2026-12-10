@@ -86,12 +86,13 @@ public sealed class EnhancementHostOptions
 public sealed class EnhancementHost : IAsyncDisposable
 {
     private static readonly string[] AllowedWhileDisabled =
-        { "settings.get", "settings.set", "update.check", "update.autoCheck", "update.dismiss", "update.install", "update.status" };
+        { "native.bridgeScope", "native.installScopeHooks", "settings.get", "settings.set", "update.check", "update.autoCheck", "update.dismiss", "update.install", "update.status" };
 
     private static readonly Regex ClientVersionPattern = new(@"Antigravity\/([0-9.]+)", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions Json = new()
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
     };
 
     private const string HubProbeExpression =
@@ -483,7 +484,7 @@ public sealed class EnhancementHost : IAsyncDisposable
             Origin = target.Origin,
             Endpoint = target.WebSocketDebuggerUrl,
         };
-        client.EventReceived += message => _ = HandleClientEventAsync(session, message);
+        client.EventReceived += message => HandleClientEvent(session, message);
         client.Closed += () => _ = DropClientAsync(target.Id, session);
 
         try
@@ -602,7 +603,7 @@ public sealed class EnhancementHost : IAsyncDisposable
                 Text(responseHeaders, "last-modified") is { Length: > 0 } modified ? modified : null);
         };
 
-    private async Task HandleClientEventAsync(ClientSession session, JsonElement message)
+    private void HandleClientEvent(ClientSession session, JsonElement message)
     {
         try
         {
@@ -634,7 +635,7 @@ public sealed class EnhancementHost : IAsyncDisposable
                     lock (session.Gate) session.Contexts.Clear();
                     break;
                 case "Runtime.bindingCalled":
-                    await HandleBindingAsync(session, parameters).ConfigureAwait(false);
+                    _ = HandleBindingAsync(session, parameters);
                     break;
             }
         }
@@ -646,41 +647,92 @@ public sealed class EnhancementHost : IAsyncDisposable
 
     private async Task HandleBindingAsync(ClientSession session, JsonElement parameters)
     {
-        if (Text(parameters, "name") != "__agyPowertoolsHost") return;
-        if (!parameters.TryGetProperty("executionContextId", out var contextElement) || !contextElement.TryGetInt64(out long contextId)) return;
-        lock (session.Gate)
-        {
-            if (!session.Contexts.Contains(contextId)) return;
-        }
-
-        string payload = Text(parameters, "payload");
-        if (payload.Length is 0 or > 65536) return;
-        JsonElement request;
         try
         {
-            request = JsonDocument.Parse(payload).RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-        if (request.ValueKind != JsonValueKind.Object
-            || !request.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out long requestId))
-            return;
-
-        var reply = await DispatchAsync(request).ConfigureAwait(false);
-        try
-        {
-            await session.Client.SendAsync("Runtime.evaluate", new JsonObject
+            if (Text(parameters, "name") != "__agyPowertoolsHost") return;
+            if (!parameters.TryGetProperty("executionContextId", out var contextElement) || !contextElement.TryGetInt64(out long contextId)) return;
+            lock (session.Gate)
             {
-                ["expression"] = $"globalThis.__agyPowertoolsReceive?.({requestId},{reply.ToJsonString(Json)})",
-                ["contextId"] = contextId,
-            }).ConfigureAwait(false);
+                if (!session.Contexts.Contains(contextId)) return;
+            }
+
+            string payload = Text(parameters, "payload");
+            if (payload.Length is 0 or > 65536) return;
+            JsonElement request;
+            try
+            {
+                request = JsonDocument.Parse(payload).RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                return;
+            }
+            if (request.ValueKind != JsonValueKind.Object
+                || !request.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out long requestId))
+                return;
+
+            string method = Text(request, "method");
+            JsonObject reply = method is "native.bridgeScope" or "native.installScopeHooks"
+                ? await Task.Run(() => DispatchScopeBridgeAsync(session, method, request, contextId)).ConfigureAwait(false)
+                : await DispatchAsync(request).ConfigureAwait(false);
+            try
+            {
+                await session.Client.SendAsync("Runtime.evaluate", new JsonObject
+                {
+                    ["expression"] = $"globalThis.__agyPowertoolsReceive?.({requestId},{reply.ToJsonString(Json)})",
+                    ["contextId"] = contextId,
+                }).ConfigureAwait(false);
+            }
+            catch (CdpException)
+            {
+                // 页面跳转会让旧上下文失效
+            }
         }
-        catch (CdpException)
+        catch (Exception error)
         {
-            // 页面跳转会让旧上下文失效
+            AppLog.Debug($"[enhancement] 处理调试绑定调用失败：{error.Message}");
         }
+    }
+
+    /// <summary>处理需要直接访问当前窗口 CDP 会话的闭包作用域桥接调用（按窗口串行执行，防止并发操作 V8 调试器）。</summary>
+    private async Task<JsonObject> DispatchScopeBridgeAsync(ClientSession session, string method, JsonElement request, long contextId)
+    {
+        JsonObject reply;
+        bool entered = false;
+        try
+        {
+            await session.ScopeBridgeGate.WaitAsync(_stopCts.Token).ConfigureAwait(false);
+            entered = true;
+            if (method == "native.bridgeScope")
+            {
+                reply = await ClosedBundleScopeBridge.ExportClosedBundleScopeAsync(
+                    session.Client, session.DeclaredNames, contextId, ct: _stopCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                var names = new List<string>();
+                if (request.TryGetProperty("names", out var namesEl) && namesEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement item in namesEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } name)
+                            names.Add(name);
+                    }
+                }
+                reply = await ClosedBundleScopeBridge.InstallClosedBundleHooksAsync(
+                    session.Client, names, contextId, ct: _stopCts.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            reply = new JsonObject { ["error"] = error.Message };
+        }
+        finally
+        {
+            if (entered) session.ScopeBridgeGate.Release();
+        }
+        Replied?.Invoke(method, reply);
+        return reply;
     }
 
     /// <summary>应答页面的一次调用。任何异常都转成 {error}，保证页面总能收到一个对象。</summary>
@@ -920,6 +972,7 @@ public sealed class EnhancementHost : IAsyncDisposable
         public required string Origin { get; init; }
         public required string Endpoint { get; init; }
         public object Gate { get; } = new();
+        public SemaphoreSlim ScopeBridgeGate { get; } = new(1, 1);
         public HashSet<long> Contexts { get; } = new();
         public string MainFrameId { get; set; } = "";
         public string ScriptId { get; set; } = "";

@@ -69,12 +69,14 @@ public class InjectionBundleTests
         Assert.Contains("(function({B,HC,IC,JC,KC,GC,Uy,XP,UP,TP,VP,dq,k0,Sy,kT,lT,mT,nT,um,HU,I,tc,Wb,IJ,LN,VD,Wz,YF,MUa,Gy,Shd}){", source);
         Assert.Contains("globalThis.__agyToZhTw=toZhTw;", source);
         Assert.Contains("globalThis.__agyDashboard={modelIdentity,", source);
-        Assert.Contains("globalThis.__agyCompatibilityError=error.message", source);
-        Assert.EndsWith("})(resolved.bindings);}catch(error){globalThis.__agyCompatibilityError=error.message;console.error(error);}finally{delete globalThis.__agyNativeBootPending;}})();\n}", source);
+        Assert.Contains("callBootHost('native.bridgeScope')", source);
+        Assert.Contains("callBootHost('native.installScopeHooks'", source);
+        Assert.Contains("globalThis.__agyCompatibilityError=", source);
+        Assert.EndsWith("delete globalThis.__agyNativeBootPending;});}})();\n}", source);
 
         // 各段脚本按固定顺序出现：命令粘贴、客户端适配、汉化、面板，最后是界面层
         int offset = 0;
-        foreach (var marker in new[] { "const version='2.16.3';", "globalThis.__agyI18n={t,localizer};", "const version = '2.16.3';" })
+        foreach (var marker in new[] { $"const version='{InjectionBundle.Version}';", "globalThis.__agyI18n={t,localizer};", $"const version = '{InjectionBundle.Version}';" })
         {
             int index = source.IndexOf(marker, offset, StringComparison.Ordinal);
             Assert.True(index > offset, $"缺少或顺序不对：{marker}");

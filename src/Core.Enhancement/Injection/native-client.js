@@ -1,6 +1,8 @@
 (() => {
-  const version='2.16.3';
+  const version='2.17.0';
   const hookNames=globalThis.__agyNativeBindings?.names||{resolve:'sjc',segment:'Yyc',menu:'lHc'};
+  const readNativeHook=name=>(name&&globalThis.__agyScopeHooks&&Object.hasOwn(globalThis.__agyScopeHooks,name))?globalThis.__agyScopeHooks[name]:(name?globalThis[name]:undefined);
+  const writeNativeHook=(name,fn)=>{if(!name)return;if(globalThis.__agyScopeHooks&&Object.hasOwn(globalThis.__agyScopeHooks,name))globalThis.__agyScopeHooks[name]=fn;else globalThis[name]=fn;};
   if(globalThis.__agyNativeAdapter?.version===version&&globalThis.__agyNativeAdapter.active)return;
   globalThis.__agyNativeAdapter?.dispose?.();
   let disposed=false;
@@ -25,6 +27,29 @@
   const router = () => providers(pageSource()).map(p=>p.value).find(v=>typeof v?.navigate==='function'&&typeof v?.buildRouteTree==='function');
   const overview = () => providers(pageSource()).map(p=>p.value).find(v=>v?.cascadeId&&typeof v.togglePanel==='function'&&typeof v.setOverlayOpen==='function');
   const authService = () => providers(pageSource()).find(p=>p.value?.core?.authService)?.value?.core?.authService || null;
+  const cloudCodeService = source => {
+    const list = providers(source || pageSource());
+    return list.find(p => typeof p.value?.core?.cloudCodeService?.retrieveUserQuotaSummary === 'function')?.value?.core?.cloudCodeService
+      || list.find(p => typeof p.value?.cloudCodeService?.retrieveUserQuotaSummary === 'function')?.value?.cloudCodeService
+      || null;
+  };
+  async function retrieveUserQuotaSummary(opts = {}) {
+    const forceRefresh = Boolean(opts?.forceRefresh);
+    let legacySvc = null;
+    try { legacySvc = service(); } catch {}
+    if (typeof legacySvc?.retrieveUserQuotaSummary === 'function') {
+      return legacySvc.retrieveUserQuotaSummary(forceRefresh ? { forceRefresh: true } : {});
+    }
+    const ccs = cloudCodeService();
+    if (typeof ccs?.retrieveUserQuotaSummary === 'function') {
+      return ccs.retrieveUserQuotaSummary(forceRefresh);
+    }
+    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;
+    if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
+      return { response: mqData };
+    }
+    throw new Error('Antigravity quota service is unavailable');
+  }
   function capabilities() {
     const p=providers(pageSource()),s=store()?.getState(),context=p.find(p=>p.value?.cascadeContext)?.value;
     const model=context?.cascadeContext?.state?.selectedModel;
@@ -471,9 +496,9 @@
   function installRequestOverrides(source){
     if (!sendService) { sendService=service(source); originalSend=sendService.sendUserCascadeMessage; }
     const hasConfigOverride=contextLimit>0||stageUpdatesEnabled||efficientIOEnabled;
-    if(typeof globalThis[hookNames.resolve]==='function'){
-      originalResolve ||= globalThis[hookNames.resolve];
-      globalThis[hookNames.resolve]=runtimeEnabled&&hasConfigOverride?function(...args){return configureRequest(originalResolve(...args));}:originalResolve;
+    if(typeof readNativeHook(hookNames.resolve)==='function'){
+      originalResolve ||= readNativeHook(hookNames.resolve);
+      writeNativeHook(hookNames.resolve, runtimeEnabled&&hasConfigOverride?function(...args){return configureRequest(originalResolve(...args));}:originalResolve);
     }
     if(originalSend){
       wrappedSend ||= async function(payload,...args){
@@ -540,8 +565,8 @@
     const changed=sidebarProjectLimit!==next;
     sidebarProjectLimit=next;
     const name=hookNames.sidebarItems;
-    if(name&&typeof globalThis[name]==='function'){
-      originalSidebarItems ||= globalThis[name];
+    if(name&&typeof readNativeHook(name)==='function'){
+      originalSidebarItems ||= readNativeHook(name);
       wrappedSidebarItems ||= function(args){
         if(!runtimeEnabled||sidebarProjectLimit===0||!args||args.groupBy==='none'||!Array.isArray(args.groups))return originalSidebarItems(args);
         const origFlags=args.onlyShowFirstFewConvos||{};
@@ -571,15 +596,15 @@
         }
         return out;
       };
-      globalThis[name]=runtimeEnabled&&sidebarProjectLimit!==0?wrappedSidebarItems:originalSidebarItems;
+      writeNativeHook(name, runtimeEnabled&&sidebarProjectLimit!==0?wrappedSidebarItems:originalSidebarItems);
     }
     if(changed)refreshSidebarList();
   }
   function setEnabled(enabled){const prev=runtimeEnabled;runtimeEnabled=enabled!==false;if(!runtimeEnabled){cancelEdit();suspendedEdits.clear();}setStageUpdates(stageUpdatesEnabled);setSidebarProjectLimit(sidebarProjectLimit);if(prev!==runtimeEnabled)refreshSidebarList();}
   function setStageUpdates(enabled){
     stageUpdatesEnabled=enabled===true;installRequestOverrides();
-    if(typeof globalThis[hookNames.segment]==='function'){
-      originalSegmentRender ||= globalThis[hookNames.segment];
+    if(typeof readNativeHook(hookNames.segment)==='function'){
+      originalSegmentRender ||= readNativeHook(hookNames.segment);
       stageSegmentRender ||= function(...args){
         const result=originalSegmentRender(...args);
         if(!runtimeEnabled||!stageUpdatesEnabled||result?.body?.type!=='collapsible')return result;
@@ -596,7 +621,7 @@
           defaultExpanded:false,isActive:false,triggerVisible:true,
           content:{...result.body.content,groups:[...updates,...groups]}}};
       };
-      globalThis[hookNames.segment]=runtimeEnabled&&stageUpdatesEnabled?stageSegmentRender:originalSegmentRender;
+      writeNativeHook(hookNames.segment, runtimeEnabled&&stageUpdatesEnabled?stageSegmentRender:originalSegmentRender);
     }
   }
   function installPage(component) {
@@ -1071,7 +1096,7 @@
       label:suspended.label,cancelLabel:suspended.cancelLabel
     });
   }
-  globalThis.__agyNativeAdapter = { version,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, service, authService, loginSession, onLoginSessionChange, cancelAccountLogin, startAccountLogin, wrap, store, router, overview, capabilities, executionState, runningConversationIds, unreadCount, conversationDirectory, subagents, openSubagent, composerCascadeId, fileTreeEntry, findComposer, attachFileToComposer, setEnabled, setContextLimit, setStageUpdates, setEfficientIO, setSidebarProjectLimit, installPage, fork, forkViaSideQuestion, forkPoint, nextBranchTitle, renameForkedConversation, userMessage, extractFinalResponseFromSteps, finalResponseText, navigateTurn, replaceText, editAndResend,
-    dispose(){disposed=true;tokenEstimateCache.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)globalThis[hookNames.resolve]=originalResolve;if(originalSegmentRender&&globalThis[hookNames.segment]===stageSegmentRender)globalThis[hookNames.segment]=originalSegmentRender;if(originalSidebarItems&&hookNames.sidebarItems&&globalThis[hookNames.sidebarItems]===wrappedSidebarItems){globalThis[hookNames.sidebarItems]=originalSidebarItems;refreshSidebarList();}} };
+  globalThis.__agyNativeAdapter = { version,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, service, authService, cloudCodeService, retrieveUserQuotaSummary, loginSession, onLoginSessionChange, cancelAccountLogin, startAccountLogin, wrap, store, router, overview, capabilities, executionState, runningConversationIds, unreadCount, conversationDirectory, subagents, openSubagent, composerCascadeId, fileTreeEntry, findComposer, attachFileToComposer, setEnabled, setContextLimit, setStageUpdates, setEfficientIO, setSidebarProjectLimit, installPage, fork, forkViaSideQuestion, forkPoint, nextBranchTitle, renameForkedConversation, userMessage, extractFinalResponseFromSteps, finalResponseText, navigateTurn, replaceText, editAndResend,
+    dispose(){disposed=true;tokenEstimateCache.clear();suspendedEdits.clear();cancelEdit({restoreDraft:false});editListeners.clear();if(sendService&&originalSend)sendService.sendUserCascadeMessage=originalSend;if(originalResolve)writeNativeHook(hookNames.resolve,originalResolve);if(originalSegmentRender&&readNativeHook(hookNames.segment)===stageSegmentRender)writeNativeHook(hookNames.segment,originalSegmentRender);if(originalSidebarItems&&hookNames.sidebarItems&&readNativeHook(hookNames.sidebarItems)===wrappedSidebarItems){writeNativeHook(hookNames.sidebarItems,originalSidebarItems);refreshSidebarList();}} };
   try { if (pageSource()) installRequestOverrides(); } catch {}
 })();

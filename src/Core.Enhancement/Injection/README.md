@@ -46,7 +46,7 @@
 `InjectionBundle.Version`（当前见该文件顶部）必须和 `native-client.js`、`native-ui.js` 第 2 行写死的版本号一致，否则页面永远不会报告"健康"，宿主会不停重注入。
 测试 `InjectionBundleTests.Version_matches_literal_written_inside_scripts` 会在不一致时失败。
 
-实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 实机验证通过（2026-11-27：注入健康，汉化、Powertools 入口、上下文圆环、速度统计、额度光环、计时与进度、改动摘要都出现，页面依赖的全部调用在真实数据上正常）。
+实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 实机验证通过（2026-11-27：注入健康，汉化、Powertools 入口、上下文圆环、速度统计、额度光环、计时与进度、改动摘要都出现，页面依赖的全部调用在真实数据上正常）；`v2.17.0` 适配 Antigravity `2.39.0`（2026-12-09：新增 C# CDP 闭包作用域桥接 `ClosedBundleScopeBridge` 应对外层 Closure-Compiler IIFE 闭包封装，补齐 `function` 声明扫描并将缓存升级至 format v2，并在 `native-client.js` / `native-ui.js` 兼容 `cloudCodeService.retrieveUserQuotaSummary` 额度接口迁移）。
 
 ## Antigravity 升级后怎么重新适配
 

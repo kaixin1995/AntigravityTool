@@ -17,11 +17,55 @@ public class NativeDeclarationCacheTests
     [Fact]
     public void DeclaredNativeNames_keeps_first_occurrence_order_and_dedupes()
     {
-        // 与上游正则完全一致：紧跟在逗号或分号后面的赋值目标也会被当成"声明"，这是刻意保留的行为
+        // 与上游正则完全一致：匹配 var/const/let、紧跟逗号/分号的赋值目标，以及 function / function* 声明
         Assert.Equal(
-            new[] { "Alpha", "Beta", "Gamma", "Delta", "after" },
-            NativeDeclarationCache.DeclaredNativeNames("var Alpha=1;const Beta=2,Gamma=3;let Delta=4;function f(){return 1}Alpha=5,after;after=1;"));
+            new[] { "Alpha", "Beta", "Gamma", "Delta", "f", "gen", "after" },
+            NativeDeclarationCache.DeclaredNativeNames("var Alpha=1;const Beta=2,Gamma=3;let Delta=4;function f(){return 1}function* gen(){yield 1}Alpha=5,after;after=1;"));
         Assert.Empty(NativeDeclarationCache.DeclaredNativeNames("no declarations here"));
+    }
+
+    [Fact]
+    public async Task Cache_rejects_legacy_format_1_records_and_rewrites_format_2()
+    {
+        string directory = TestSupport.NewTempDirectory();
+        int parses = 0;
+        try
+        {
+            string key = NativeDeclarationCache.Hash("win32:2.39.0");
+            string legacyNamesJson = "[\"LegacyOnly\"]";
+            var legacyRecord = new JsonObject
+            {
+                ["format"] = 1,
+                ["version"] = "2.39.0",
+                ["sourceHash"] = NativeDeclarationCache.Hash("function FnDecl(){}"),
+                ["names"] = new JsonArray("LegacyOnly"),
+                ["namesHash"] = NativeDeclarationCache.Hash(legacyNamesJson),
+                ["etag"] = "\"v1\"",
+            };
+            File.WriteAllText(Path.Combine(directory, key + ".json"), legacyRecord.ToJsonString());
+
+            var request = Request(headers =>
+            {
+                Assert.False(headers.ContainsKey("If-None-Match"));
+                return new BundleResponse(200, "function FnDecl(){}", "\"v2\"", null);
+            });
+            List<string> Parse(string text)
+            {
+                parses++;
+                return NativeDeclarationCache.DeclaredNativeNames(text);
+            }
+
+            var discover = new NativeDeclarationCache(directory, request, parse: Parse);
+            Assert.Equal(["FnDecl"], await discover.DiscoverAsync("https://127.0.0.1:1", "2.39.0"));
+            Assert.Equal(1, parses);
+
+            var persisted = JsonNode.Parse(File.ReadAllText(Path.Combine(directory, key + ".json")))!.AsObject();
+            Assert.Equal(2, persisted["format"]!.GetValue<int>());
+        }
+        finally
+        {
+            TestSupport.DeleteDirectory(directory);
+        }
     }
 
     // 对应上游 "component cache reuses validated names across reconnects and processes, but refreshes changed builds"

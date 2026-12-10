@@ -32,7 +32,7 @@ public static class InjectionBundle
     /// 内嵌脚本版本。必须与 native-client.js / native-ui.js 开头写死的 version 字面量相同，
     /// 否则页面永远不会报告 healthy，宿主会不停重注入。更新脚本后由测试提醒同步此值。
     /// </summary>
-    public const string Version = "2.16.3";
+    public const string Version = "2.17.0";
 
     /// <summary>上游脚本通过解构参数拿到内部绑定时使用的别名，顺序不能变。</summary>
     private static readonly string[] Aliases =
@@ -58,6 +58,7 @@ public static class InjectionBundle
     internal static readonly JsonSerializerOptions Json = new()
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
     };
 
     private static readonly Lazy<IReadOnlyDictionary<string, string>> Sources = new(LoadAll);
@@ -148,16 +149,16 @@ public static class InjectionBundle
           .Append("globalThis.__agyAccounts={quotaGroupMeta,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,accountInitials,selectAutoSwitchCandidate};})();\n")
           .Append(sources["native-bindings.js"])
           .Append("\nglobalThis.__agyNativeBootPending=true;\n")
-          .Append("(function boot(){if(!document.head||!document.body||!globalThis.ReactDOM?.createRoot||!globalThis.createFileRoute){setTimeout(boot,100);return;}try{globalThis.__agyPowertools?.dispose();const resolved=globalThis.__agyResolveNativeBindings(")
-          .Append(namesJson)
-          .Append(");globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;(function({")
+          .Append("(function boot(){if(!document.head||!document.body||!globalThis.ReactDOM?.createRoot||!globalThis.createFileRoute){setTimeout(boot,100);return;}const finish=resolved=>{globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;try{delete globalThis.__agyScopeExports;}catch{}(function({")
           .Append(string.Join(",", Aliases))
           .Append("}){\n");
         foreach (var name in ScriptFiles)
         {
             sb.Append(sources[name]).Append('\n');
         }
-        sb.Append("})(resolved.bindings);}catch(error){globalThis.__agyCompatibilityError=error.message;console.error(error);}finally{delete globalThis.__agyNativeBootPending;}})();\n")
+        sb.Append("})(resolved.bindings);};const tryResolve=()=>{globalThis.__agyPowertools?.dispose();return globalThis.__agyResolveNativeBindings(")
+          .Append(namesJson)
+          .Append(");};const callBootHost=(method,extra={})=>new Promise((resolve,reject)=>{if(typeof globalThis.__agyPowertoolsHost!=='function'){reject(new Error('host unavailable'));return;}const reqId=-Math.floor(Math.random()*1e9+1);const prevRecv=globalThis.__agyPowertoolsReceive;let done=false;const cleanup=()=>{clearTimeout(timer);if(globalThis.__agyPowertoolsReceive===bootRecv)globalThis.__agyPowertoolsReceive=prevRecv;};const bootRecv=(id,payload)=>{if(id===reqId){if(done)return;done=true;cleanup();if(payload?.error)reject(new Error(payload.error));else resolve(payload);return;}if(typeof prevRecv==='function')return prevRecv(id,payload);};const timer=setTimeout(()=>{if(!done){done=true;cleanup();reject(new Error(method+' timeout'));}},15000);globalThis.__agyPowertoolsReceive=bootRecv;try{globalThis.__agyPowertoolsHost(JSON.stringify({id:reqId,method,...extra}));}catch(err){if(!done){done=true;cleanup();reject(err);}}});try{finish(tryResolve());delete globalThis.__agyNativeBootPending;}catch(firstError){if(typeof globalThis.__agyPowertoolsHost!=='function'){globalThis.__agyCompatibilityError=firstError.message;console.error(firstError);delete globalThis.__agyNativeBootPending;return;}callBootHost('native.bridgeScope').then(async()=>{const resolved=tryResolve();const hookVars=[resolved.names.resolve,resolved.names.segment,resolved.names.menu,resolved.names.sidebarItems].filter(Boolean);if(hookVars.length){try{await callBootHost('native.installScopeHooks',{names:hookVars});}catch(hookErr){console.warn('[agy-powertools] scope hook install skipped:',hookErr?.message||hookErr);}}finish(resolved);}).catch(err=>{try{delete globalThis.__agyScopeExports;}catch{}globalThis.__agyCompatibilityError=(err&&String(err.message||'').startsWith('Antigravity compatibility:'))?err.message:firstError.message;console.error(firstError,err);}).finally(()=>{delete globalThis.__agyNativeBootPending;});}})();\n")
           .Append('}');
         return sb.ToString();
     }
