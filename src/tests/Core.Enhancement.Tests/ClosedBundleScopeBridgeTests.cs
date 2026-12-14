@@ -23,6 +23,10 @@ public class ClosedBundleScopeBridgeTests
 
         public bool PauseOnProbe { get; set; } = true;
         public bool FailFirstClosureScopeSetVar { get; set; }
+        public TaskCompletionSource<bool>? HoldCallFrameEvalTcs { get; set; }
+        public TaskCompletionSource<bool>? CallFrameEvalStartedTcs { get; set; }
+        public int HealthEvaluateCount => Volatile.Read(ref _healthEvaluateCount);
+        private int _healthEvaluateCount;
         public ConcurrentQueue<string> Methods { get; } = new();
         public ConcurrentQueue<string> CallFrameExpressions { get; } = new();
         public ConcurrentQueue<(int ScopeNumber, string VariableName, string ObjectId)> BoundVariables { get; } = new();
@@ -166,6 +170,9 @@ public class ClosedBundleScopeBridgeTests
                 {
                     string expr = paramObj["expression"]?.GetValue<string>() ?? "";
                     CallFrameExpressions.Enqueue(expr);
+                    CallFrameEvalStartedTcs?.TrySetResult(true);
+                    if (HoldCallFrameEvalTcs is { } hold)
+                        await hold.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
                     return TestSupport.Json("""{"result":{"type":"number","value":5}}""");
                 }
 
@@ -205,6 +212,7 @@ public class ClosedBundleScopeBridgeTests
             }
             if (expression.StartsWith("(()=>{const p=globalThis.__agyPowertools;", StringComparison.Ordinal))
             {
+                Interlocked.Increment(ref _healthEvaluateCount);
                 return Task.FromResult(new EvaluateResult(TestSupport.Json("""{"sameOrigin":true,"present":true,"healthy":true,"healthyRaw":true,"mounted":1,"conversationId":"","compatibilityError":"","pending":false,"loading":false,"clientVersion":"2.39.0"}"""), null));
             }
             return Task.FromResult(new EvaluateResult(null, null));
@@ -222,6 +230,7 @@ public class ClosedBundleScopeBridgeTests
         {
             _disposed = true;
             _probeResumeTcs?.TrySetResult(false);
+            HoldCallFrameEvalTcs?.TrySetResult(false);
             return ValueTask.CompletedTask;
         }
     }
@@ -248,8 +257,10 @@ public class ClosedBundleScopeBridgeTests
         Assert.True(result["ok"]!.GetValue<bool>());
         Assert.Equal(5, result["exported"]!.GetValue<int>());
         Assert.Equal("callFrame", result["mode"]!.GetValue<string>());
-        // 5 个有效唯一标识符，每批 2 个 -> 3 批
+        // 5 个有效唯一标识符，每批 2 个 -> 3 批，且每批使用 typeof 零异常守卫避免触发海量 ReferenceError
         Assert.Equal(3, cdp.CallFrameExpressions.Count);
+        Assert.All(cdp.CallFrameExpressions, expr => Assert.Contains("typeof ", expr, StringComparison.Ordinal));
+        Assert.Contains(cdp.CallFrameExpressions, expr => expr.Contains("typeof HC!=='undefined'", StringComparison.Ordinal));
         Assert.DoesNotContain(cdp.CallFrameExpressions, expr => expr.Contains("\"return\"", StringComparison.Ordinal) || expr.Contains("__agyInternal", StringComparison.Ordinal));
 
         var methodsList = cdp.Methods.ToList();
@@ -359,6 +370,80 @@ public class ClosedBundleScopeBridgeTests
             Assert.Empty(rpc.Requests);
             Assert.Contains(cdp.HostReplies, reply => reply.StartsWith("globalThis.__agyPowertoolsReceive?.(-101,{", StringComparison.Ordinal) && reply.Contains("\"ok\":true", StringComparison.Ordinal) && reply.Contains("\"mode\":\"callFrame\"", StringComparison.Ordinal));
             Assert.Contains(cdp.HostReplies, reply => reply.StartsWith("globalThis.__agyPowertoolsReceive?.(-102,{", StringComparison.Ordinal) && reply.Contains("\"ok\":true", StringComparison.Ordinal) && reply.Contains("\"sjc\"", StringComparison.Ordinal));
+        }
+        finally
+        {
+            TestSupport.DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task EnhancementHost_attaches_http_loopback_hub_and_skips_health_check_while_scope_bridge_paused()
+    {
+        string root = TestSupport.NewTempDirectory();
+        try
+        {
+            string portFile = Path.Combine(root, "DevToolsActivePort");
+            File.WriteAllText(portFile, "9222\n/devtools/browser/test\n");
+
+            var settings = new InMemoryEnhancementSettingsStore();
+            var rpc = new RecordingRpc();
+            var evalStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseEval = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cdp = new FakeScopeCdpConnection
+            {
+                Origin = "http://127.0.0.1:51234",
+                PauseOnProbe = true,
+                CallFrameEvalStartedTcs = evalStarted,
+                HoldCallFrameEvalTcs = releaseEval,
+            };
+
+            TargetInfo[] currentTargets =
+            [
+                new TargetInfo("page-http-1", "page", "Antigravity", "http://127.0.0.1:51234/", cdp.Endpoint),
+            ];
+
+            await using var host = new EnhancementHost(new EnhancementHostOptions
+            {
+                Settings = settings,
+                Rpc = rpc,
+                PortFile = portFile,
+                DeclarationCacheDirectory = Path.Combine(root, "cache"),
+                Connect = (_, _) => Task.FromResult<ICdpConnection>(cdp),
+                ListTargets = (_, _) => Task.FromResult<IReadOnlyList<TargetInfo>>(currentTargets),
+            });
+
+            // 1. 首次轮询识别并接入 2.40.0 回环 http://127.0.0.1 主窗口
+            await host.CheckNowAsync();
+            Assert.Equal(EnhancementConnectionState.Connected, host.Status.State);
+            Assert.Equal(1, host.Status.ConnectedWindows);
+
+            // 2. 页面在同源 http://127.0.0.1 内部跳转到非标准标题路由时仍保持挂载并正常健康检查
+            currentTargets =
+            [
+                new TargetInfo("page-http-1", "page", "Loading", "http://127.0.0.1:51234/other", cdp.Endpoint),
+            ];
+            await host.CheckNowAsync();
+            Assert.Equal(EnhancementConnectionState.Connected, host.Status.State);
+            Assert.Equal(1, cdp.HealthEvaluateCount);
+
+            // 3. 触发闭包桥接并在断点评估中挂起：期间执行 CheckNowAsync 必须跳过健康轮询且不掐断连接
+            cdp.RaiseBinding(7, """{"id":-201,"method":"native.bridgeScope"}""");
+            await evalStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await host.CheckNowAsync();
+            Assert.Equal(1, cdp.HealthEvaluateCount);
+            Assert.True(cdp.IsConnected);
+            Assert.Equal(EnhancementConnectionState.Connected, host.Status.State);
+
+            // 4. 放行断点后桥接完成并返回成功结果
+            releaseEval.TrySetResult(true);
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (cdp.HostReplies.IsEmpty && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            Assert.Contains(cdp.HostReplies, reply =>
+                reply.StartsWith("globalThis.__agyPowertoolsReceive?.(-201,{", StringComparison.Ordinal)
+                && reply.Contains("\"ok\":true", StringComparison.Ordinal));
         }
         finally
         {

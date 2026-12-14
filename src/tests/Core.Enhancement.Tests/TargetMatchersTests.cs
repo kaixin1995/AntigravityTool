@@ -30,18 +30,39 @@ public class TargetMatchersTests
     }
 
     [Theory]
+    [InlineData("http://127.0.0.1:51234/", "Antigravity")]
+    [InlineData("http://127.0.0.1:51234/home", "Project - Antigravity")]
+    [InlineData("http://127.0.0.1:51234/c/abc123", "")]
+    [InlineData("http://localhost:51234/powertools", "")]
+    [InlineData("http://[::1]:51234/automations", "")]
+    public void Recognizes_antigravity_2_40_http_loopback_hub_windows(string url, string title)
+    {
+        var page = Page(url, title);
+        Assert.True(TargetMatchers.IsLoopbackPage(page));
+        Assert.True(TargetMatchers.IsHubTarget(page));
+    }
+
+    [Theory]
     [InlineData("https://127.0.0.1:44300/other", "New Tab")]
-    [InlineData("http://127.0.0.1:44300/c/abc", "")]
+    [InlineData("http://127.0.0.1:3000/", "Vite App")]
     [InlineData("https://example.com/c/abc", "Antigravity")]
-    [InlineData("https://192.168.1.5:44300/powertools", "")]
+    [InlineData("http://192.168.1.5:44300/powertools", "Antigravity")]
+    [InlineData("ws://127.0.0.1:44300/c/abc", "Antigravity")]
     public void Ignores_non_hub_pages(string url, string title)
     {
-        Assert.False(TargetMatchers.IsLoopbackHttpsPage(Page(url, title)) && TargetMatchers.IsHubTarget(Page(url, title)));
+        Assert.False(TargetMatchers.IsHubTarget(Page(url, title)));
     }
 
     [Fact]
     public void Only_pages_count_as_loopback_pages()
     {
+        Assert.True(TargetMatchers.IsLoopbackPage(Page("https://localhost:44300/x")));
+        Assert.True(TargetMatchers.IsLoopbackPage(Page("http://localhost:44300/x")));
+        Assert.True(TargetMatchers.IsLoopbackPage(Page("http://127.0.0.1:51234/")));
+        Assert.False(TargetMatchers.IsLoopbackPage(Page("https://localhost:44300/x", type: "iframe")));
+        Assert.False(TargetMatchers.IsLoopbackPage(Page("http://localhost:44300/x", type: "webview")));
+        Assert.False(TargetMatchers.IsLoopbackPage(Page("devtools://devtools/bundled/x")));
+
         Assert.True(TargetMatchers.IsLoopbackHttpsPage(Page("https://localhost:44300/x")));
         Assert.False(TargetMatchers.IsLoopbackHttpsPage(Page("https://localhost:44300/x", type: "iframe")));
         Assert.False(TargetMatchers.IsLoopbackHttpsPage(Page("https://localhost:44300/x", type: "webview")));

@@ -326,7 +326,7 @@ public static class ClosedBundleScopeBridge
                 for (int i = 0; i < names.Count; i += step)
                 {
                     int count = Math.Min(step, names.Count - i);
-                    var sb = new StringBuilder(count * 36 + 256);
+                    var sb = new StringBuilder(count * 64 + 256);
                     sb.Append("(()=>{");
                     sb.Append(i == 0
                         ? "const __agy_o=globalThis.__agyScopeExports=Object.create(null);"
@@ -335,7 +335,7 @@ public static class ClosedBundleScopeBridge
                     for (int j = 0; j < count; j++)
                     {
                         string name = names[i + j];
-                        sb.Append("try{__agy_s(").Append(InjectionBundle.Quote(name)).Append(',').Append(name).Append(")}catch{}");
+                        sb.Append("try{if(typeof ").Append(name).Append("!=='undefined')__agy_s(").Append(InjectionBundle.Quote(name)).Append(',').Append(name).Append(")}catch{}");
                     }
                     sb.Append("return Object.keys(__agy_o).length;})()");
 

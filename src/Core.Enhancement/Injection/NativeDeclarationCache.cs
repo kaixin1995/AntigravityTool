@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace Core.Enhancement.Injection;
 
-/// <summary>一次读取 /main.js 的结果（本地 https 直连或页面内 fetch）。</summary>
+/// <summary>一次读取 /main.js 的结果（本地回环 http/https 直连或页面内 fetch）。</summary>
 public sealed record BundleResponse(int Status, string Source, string? Etag, string? LastModified);
 
 /// <summary>
@@ -68,11 +68,11 @@ public sealed class NativeDeclarationCache
         return names;
     }
 
-    /// <summary>直接从本机 https 端口读取 /main.js（自签证书，仅允许回环地址）。</summary>
+    /// <summary>直接从本机回环 http/https 端口读取 /main.js（支持自签证书，仅允许回环地址）。</summary>
     public static async Task<BundleResponse> ReadLocalBundleAsync(string origin, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default)
     {
         var url = new Uri(new Uri(origin, UriKind.Absolute), "/main.js");
-        if (url.Scheme != "https" || !LoopbackHosts.Contains(url.Host))
+        if (url.Scheme is not ("https" or "http") || !LoopbackHosts.Contains(url.Host))
             throw new InvalidOperationException("只支持本机界面");
 
         using var handler = new HttpClientHandler

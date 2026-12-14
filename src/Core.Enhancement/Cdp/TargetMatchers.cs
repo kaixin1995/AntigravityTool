@@ -29,14 +29,14 @@ public sealed record TargetInfo(string Id, string Type, string Title, string Url
         return result;
     }
 
-    /// <summary>URL 的 origin 部分（https://127.0.0.1:PORT），解析失败返回空串。</summary>
+    /// <summary>URL 的 origin 部分（https://127.0.0.1:PORT 或 2.40.0+ 的 http://127.0.0.1:PORT），解析失败返回空串。</summary>
     public static string UrlOrigin(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.GetLeftPart(UriPartial.Authority) : "";
 }
 
 /// <summary>
-/// 调试目标识别规则（移植上游 native-host.mjs）：
-/// 主窗口 = 回环 https 页面且标题像 Antigravity 主窗口，或路径是会话/管理页；Swarm = plugin://swarm--swarm_board- 的 iframe。
+/// 调试目标识别规则（移植上游 native-host.mjs 并适配 Antigravity 2.40.0+）：
+/// 主窗口 = 回环 https/http 页面且标题像 Antigravity 主窗口，或路径是会话/管理页；Swarm = plugin://swarm--swarm_board- 的 iframe。
 /// </summary>
 public static class TargetMatchers
 {
@@ -52,6 +52,12 @@ public static class TargetMatchers
 
     private static readonly string[] LoopbackHosts = { "127.0.0.1", "localhost", "[::1]" };
 
+    public static bool IsLoopbackPage(TargetInfo target)
+    {
+        if (!target.IsPage || !Uri.TryCreate(target.Url, UriKind.Absolute, out var url)) return false;
+        return url.Scheme is "https" or "http" && LoopbackHosts.Contains(url.Host);
+    }
+
     public static bool IsLoopbackHttpsPage(TargetInfo target)
     {
         if (!target.IsPage || !Uri.TryCreate(target.Url, UriKind.Absolute, out var url)) return false;
@@ -60,7 +66,7 @@ public static class TargetMatchers
 
     public static bool IsHubTarget(TargetInfo target)
     {
-        if (!IsLoopbackHttpsPage(target)) return false;
+        if (!IsLoopbackPage(target)) return false;
         var url = new Uri(target.Url, UriKind.Absolute);
         return HubTitlePattern.IsMatch(target.Title ?? "") || HubPathPattern.IsMatch(url.AbsolutePath);
     }

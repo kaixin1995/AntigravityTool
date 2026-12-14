@@ -384,7 +384,7 @@ public sealed class EnhancementHost : IAsyncDisposable
             foreach (var target in targets)
             {
                 bool isHub = TargetMatchers.IsHubTarget(target)
-                    || (TargetMatchers.IsLoopbackHttpsPage(target) && IsAttachedTo(target));
+                    || (TargetMatchers.IsLoopbackPage(target) && IsAttachedTo(target));
                 if (isHub) hubs.Add(target);
             }
 
@@ -392,7 +392,7 @@ public sealed class EnhancementHost : IAsyncDisposable
             var pageTargets = new List<PageTargetInfo>();
             foreach (var target in targets)
             {
-                if (TargetMatchers.IsLoopbackHttpsPage(target)) pageTargets.Add(new PageTargetInfo(target.Title, hubIds.Contains(target.Id)));
+                if (TargetMatchers.IsLoopbackPage(target)) pageTargets.Add(new PageTargetInfo(target.Title, hubIds.Contains(target.Id)));
             }
             _pageTargets = pageTargets;
 
@@ -535,6 +535,9 @@ public sealed class EnhancementHost : IAsyncDisposable
     /// <summary>已接入窗口的例行检查：页面跳转或渲染出错后脚本会失效，按需恢复。</summary>
     private async Task MaintainAsync(ClientSession session, CancellationToken ct)
     {
+        // 窗口正在执行 V8 调试器断点闭包桥接时，页面主线程处于暂停态，跳过本轮例行健康探测以免超时误掐连接。
+        if (session.ScopeBridgeGate.CurrentCount == 0) return;
+
         var info = await EvaluateHealthAsync(session, ct).ConfigureAwait(false);
         session.LastHealthy = info.Healthy;
         if (info.CompatibilityError.Length > 0) session.CompatibilityError = info.CompatibilityError;

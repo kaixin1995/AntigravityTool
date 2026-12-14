@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Core.Enhancement.Injection;
@@ -210,12 +213,63 @@ public class NativeDeclarationCacheTests
         }
     }
 
-    [Fact]
-    public async Task ReadLocalBundle_refuses_non_loopback_or_plain_http_origins()
+    [Theory]
+    [InlineData("https://example.com")]
+    [InlineData("http://example.com")]
+    [InlineData("http://192.168.1.2:44300")]
+    [InlineData("ws://127.0.0.1:1")]
+    public async Task ReadLocalBundle_refuses_non_loopback_or_unsupported_schemes(string origin)
     {
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            NativeDeclarationCache.ReadLocalBundleAsync("https://example.com", new Dictionary<string, string>()));
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            NativeDeclarationCache.ReadLocalBundleAsync("http://127.0.0.1:1", new Dictionary<string, string>()));
+            NativeDeclarationCache.ReadLocalBundleAsync(origin, new Dictionary<string, string>()));
+    }
+
+    [Fact]
+    public async Task ReadLocalBundle_reads_from_loopback_http_origin()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        Task serverTask = Task.Run(async () =>
+        {
+            using TcpClient client = await listener.AcceptTcpClientAsync();
+            await using NetworkStream stream = client.GetStream();
+            var buf = new byte[4096];
+            var received = new StringBuilder();
+            while (received.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal) < 0)
+            {
+                int n = await stream.ReadAsync(buf);
+                if (n <= 0) break;
+                received.Append(Encoding.ASCII.GetString(buf, 0, n));
+            }
+
+            const string body = "function HttpMainBundle(){}";
+            byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+            string responseHeader =
+                "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/javascript; charset=utf-8\r\n" +
+                "ETag: \"v240\"\r\n" +
+                $"Content-Length: {bodyBytes.Length}\r\n" +
+                "Connection: close\r\n\r\n";
+            byte[] headerBytes = Encoding.ASCII.GetBytes(responseHeader);
+            await stream.WriteAsync(headerBytes);
+            await stream.WriteAsync(bodyBytes);
+            await stream.FlushAsync();
+        });
+
+        try
+        {
+            BundleResponse result = await NativeDeclarationCache.ReadLocalBundleAsync(
+                $"http://127.0.0.1:{port}", new Dictionary<string, string>());
+            Assert.Equal(200, result.Status);
+            Assert.Equal("\"v240\"", result.Etag);
+            Assert.Equal("function HttpMainBundle(){}", result.Source);
+        }
+        finally
+        {
+            listener.Stop();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 }
