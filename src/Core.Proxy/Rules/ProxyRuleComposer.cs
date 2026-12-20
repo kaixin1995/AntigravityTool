@@ -41,9 +41,12 @@ public static class ProxyRuleComposer
     public const string CliFallbackPattern = @"(^|\\)([Aa][Gg][Yy]|[Aa]ntigravity[-_]?[Cc][Ll][Ii])(\.[Ee][Xx][Ee])?$";
 
     public const string ClaudeDesktopFallbackDirPattern = @"\\[Aa]nthropic[Cc]laude\\";
-    public const string ClaudeDesktopFallbackMsixPattern = @"\\[Ww]indows[Aa]pps\\[Cc]laude_[^\\]*\\";
+    public const string ClaudeDesktopFallbackMsixPattern = @"\\[Ww]indows[Aa]pps\\([Aa]nthropic\.)?[Cc]laude_[^\\]*\\";
     public const string ClaudeDesktopFallbackFolderPattern = @"\\[Cc]laude([\s._-]*[Dd]esktop)\\";
-    public const string ClaudeCliFallbackPathPattern = @"(\\.local\\bin|\\claude-code|\\.claude\\(local|bin)|\\scoop\\(shims|apps\\claude-code[^\\]*))\\[Cc]laude(\.[Ee][Xx][Ee])?$";
+    public const string ClaudeDesktopFallbackAppDataPattern = @"\\[Aa]pp[Dd]ata\\([Rr]oaming|[Ll]ocal)\\[Cc]laude\\";
+    public const string ClaudeDesktopFallbackProgramDirPattern = @"\\([Pp]rogram\s*[Ff]iles(\s*\(x86\))?|[Pp]rograms)\\[Cc]laude\\";
+    public const string ClaudeCliFallbackDirPattern = @"(\\.local\\share\\[Cc]laude|\\.[Cc]laude|\\[Cc]laude[-_][Cc]ode|\\scoop\\apps\\claude-code[^\\]*)\\";
+    public const string ClaudeCliFallbackPathPattern = @"(\\.local\\bin|\\scoop\\shims)\\[Cc]laude(\.[Ee][Xx][Ee])?$";
     public const string ClaudeCliFallbackExePattern = @"(^|\\)[Cc]laude[-_][Cc]ode(\.[Ee][Xx][Ee])?$";
 
     public const string CodexDesktopFallbackMsixPattern = @"\\[Ww]indows[Aa]pps\\[Oo]pen[Aa][Ii]\.[Cc]odex[^\\]*\\";
@@ -116,6 +119,8 @@ public static class ProxyRuleComposer
             AddHandle(ClaudeDesktopFallbackDirPattern, "Claude Desktop 兜底", isAuto: true);
             AddHandle(ClaudeDesktopFallbackMsixPattern, "Claude Desktop 兜底", isAuto: true);
             AddHandle(ClaudeDesktopFallbackFolderPattern, "Claude Desktop 兜底", isAuto: true);
+            AddHandle(ClaudeDesktopFallbackAppDataPattern, "Claude Desktop 兜底", isAuto: true);
+            AddHandle(ClaudeDesktopFallbackProgramDirPattern, "Claude Desktop 兜底", isAuto: true);
         }
 
         // 4. Claude Code CLI 目标（仅拦截原生 claude.exe，绝不拦截 .cmd 或全局 node.exe）
@@ -129,6 +134,7 @@ public static class ProxyRuleComposer
                 if (!string.IsNullOrEmpty(regex))
                     AddHandle(regex, "Claude Code CLI", isAuto: true);
             }
+            AddHandle(ClaudeCliFallbackDirPattern, "Claude Code CLI 兜底", isAuto: true);
             AddHandle(ClaudeCliFallbackPathPattern, "Claude Code CLI 兜底", isAuto: true);
             AddHandle(ClaudeCliFallbackExePattern, "Claude Code CLI 兜底", isAuto: true);
         }
@@ -344,8 +350,11 @@ public static class ProxyRuleComposer
         if (string.IsNullOrEmpty(dir))
             return Regex.Escape(trimmed) + "$";
 
-        bool useDirScope = !IsSharedOrRootDirectory(dir)
-            && (!isCli || IsDedicatedAntigravityDirectory(dir));
+        var dedicatedRoot = TryResolveDedicatedRootDirectory(dir);
+        if (!string.IsNullOrEmpty(dedicatedRoot))
+            return BuildWindowsPathRegex(dedicatedRoot, isDirectory: true);
+
+        bool useDirScope = !IsSharedOrRootDirectory(dir) && !isCli;
 
         return useDirScope
             ? BuildWindowsPathRegex(dir, isDirectory: true)
@@ -389,10 +398,61 @@ public static class ProxyRuleComposer
         return false;
     }
 
-    private static bool IsDedicatedAntigravityDirectory(string dir)
+    /// <summary>
+    /// 向上回溯识别工具专属根文件夹（跨越 app-*、versions、bin、local、current 等子目录），
+    /// 返回最外层专属根目录以实现整目录全量出站代理；公共目录（如 .local\bin、scoop\shims）返回 null 维持单文件精确匹配。
+    /// </summary>
+    internal static string? TryResolveDedicatedRootDirectory(string dir)
     {
-        var leaf = Path.GetFileName(dir.TrimEnd('\\', '/'));
-        return leaf.Contains("antigravity", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(leaf, "agy", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\', '/');
+        string? current = dir.Replace('/', '\\').TrimEnd('\\');
+        string? outerDedicated = null;
+
+        while (!string.IsNullOrEmpty(current) && current.Length > 2)
+        {
+            if (!string.IsNullOrEmpty(home) && string.Equals(current, home, StringComparison.OrdinalIgnoreCase))
+                break;
+
+            var leaf = Path.GetFileName(current);
+            var parent = Path.GetDirectoryName(current)?.TrimEnd('\\');
+            if (string.IsNullOrEmpty(leaf) || string.IsNullOrEmpty(parent))
+                break;
+
+            var parentLeaf = Path.GetFileName(parent);
+            bool isRootParent = parent.Length <= 2 || !parent.Contains('\\');
+
+            bool isDedicated = false;
+            if (leaf.Equals(".claude", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("AnthropicClaude", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("Claude Desktop", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("claude-desktop", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("ClaudeDesktop", StringComparison.OrdinalIgnoreCase)
+                || leaf.StartsWith("claude-code", StringComparison.OrdinalIgnoreCase)
+                || leaf.StartsWith("claude_code", StringComparison.OrdinalIgnoreCase)
+                || leaf.StartsWith("claudecode", StringComparison.OrdinalIgnoreCase)
+                || leaf.Contains("antigravity", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("agy", StringComparison.OrdinalIgnoreCase))
+            {
+                isDedicated = !string.Equals(parentLeaf, "Users", StringComparison.OrdinalIgnoreCase);
+            }
+            else if (leaf.Equals("claude", StringComparison.OrdinalIgnoreCase))
+            {
+                bool underLocalShare = parent.EndsWith(@"\.local\share", StringComparison.OrdinalIgnoreCase);
+                bool underSharedShim = string.Equals(parentLeaf, "shims", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parentLeaf, "npm", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parentLeaf, "Users", StringComparison.OrdinalIgnoreCase);
+                isDedicated = underLocalShare || (!isRootParent && !underSharedShim);
+            }
+
+            if (isDedicated)
+                outerDedicated = current;
+
+            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                break;
+            current = parent;
+        }
+
+        return outerDedicated;
     }
 }

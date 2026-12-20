@@ -1,0 +1,256 @@
+<UserControl x:Class="AntigravityManager.App.Views.CodexAccountsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:AntigravityManager.App.Views">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:InverseBoolConverter x:Key="InverseBool"/>
+        <conv:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+        <conv:StatusToVisibilityConverter x:Key="KindSuccess" MatchKind="success"/>
+        <conv:StatusToVisibilityConverter x:Key="KindWarning" MatchKind="warning"/>
+        <conv:StatusToVisibilityConverter x:Key="KindInfo" MatchKind="info"/>
+        <conv:StatusToVisibilityConverter x:Key="KindMuted" MatchKind="muted"/>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,0,28" MaxWidth="1040">
+
+            <!-- ==================== 1. 当前 Codex 本机官方登录态 ==================== -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                        <WrapPanel VerticalAlignment="Center">
+                            <TextBlock Text="Codex 当前官方登录态" Style="{DynamicResource TextSection}" Margin="0,0,10,0"/>
+                            <Border Style="{DynamicResource BadgeSuccess}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindSuccess}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}"/>
+                            </Border>
+                            <Border Style="{DynamicResource BadgeInfo}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindInfo}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}"/>
+                            </Border>
+                            <Border Style="{DynamicResource BadgeWarning}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindWarning}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}"/>
+                            </Border>
+                            <Border Style="{DynamicResource BadgeMuted}" Visibility="{Binding CurrentAccountStatusKind, Converter={StaticResource KindMuted}}">
+                                <TextBlock Text="{Binding CurrentAccountMode}" Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                            </Border>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding CurrentAccountIdentity}" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,8,0,3"/>
+                        <TextBlock Text="{Binding CurrentAccountDetail}" Style="{DynamicResource TextMuted}" FontSize="12"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding ReadOnlyConfigRouteSummary}" Style="{DynamicResource TextMuted}" FontSize="11"
+                                   Foreground="{DynamicResource Brush.ContentSub}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                   Visibility="{Binding ReadOnlyConfigRouteSummary, Converter={StaticResource StrToVis}}"/>
+                    </StackPanel>
+
+                    <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <Button Style="{DynamicResource BtnPrimary}" Content="CLI 登录 (推荐)" Margin="0,2,8,2"
+                                ToolTip="经本地代理监控桥拉起原装 codex.exe login，保留原生 TLS 指纹"
+                                Command="{Binding LaunchCodexCliLoginCommand}"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="导入 CPA / JSON 文件" Margin="0,2,6,2"
+                                ToolTip="支持多选 CLIProxyAPI (CPA) 导出的 codex-*.json 或官方 auth.json 批量导入"
+                                Command="{Binding ImportCpaJsonFilesCommand}"/>
+                        <Button Style="{DynamicResource BtnSecondary}" Content="粘贴 JSON" Margin="0,2,6,2"
+                                ToolTip="粘贴单条 CPA JSON、JSON 数组或多段拼接 JSON 直接导入"
+                                Command="{Binding TogglePasteJsonPanelCommand}"/>
+                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" Margin="0,2,4,2"
+                                Command="{Binding RefreshAccountStateCommand}"/>
+                        <Button Style="{DynamicResource BtnGhost}" Content="~/.codex" Margin="0,2,0,2"
+                                Command="{Binding OpenCodexDirectoryCommand}"/>
+                    </WrapPanel>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 2. 官方多账号池、CPA JSON 导入与风控隔离 ==================== -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <TextBlock Text="OpenAI Codex 官方账号池与多号风控隔离" Style="{DynamicResource TextSection}" TextWrapping="Wrap"/>
+                            <TextBlock Text="专注管理官方 ChatGPT OAuth 凭据（~/.codex/auth.json），绝不篡改 config.toml；切号自动隔离 installation_id 指纹、热切专属代理，并自动闭启运行中的 Codex Desktop。"
+                                       Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <TextBox Style="{DynamicResource Input}" Width="146" Margin="0,2,8,2"
+                                     Text="{Binding CaptureAccountLabel, UpdateSourceTrigger=PropertyChanged}"
+                                     Tag="可选备注（默认用邮箱）"/>
+                            <Button Style="{DynamicResource BtnSecondary}" Content="保存当前登录态" Margin="0,2,6,2"
+                                    Command="{Binding CaptureCurrentAccountCommand}"/>
+                            <Button Style="{DynamicResource BtnGhost}" Content="导出 CPA" Margin="0,2,0,2"
+                                    ToolTip="将已保存的 Codex 官方账号导出为 CLIProxyAPI (CPA) 兼容 JSON 数组"
+                                    Command="{Binding ExportAllAsCpaJsonCommand}"/>
+                        </WrapPanel>
+                    </Grid>
+
+                    <!-- ~/.codex/.env 代理出口锁定开关 -->
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,12"
+                              IsChecked="{Binding LockOfficialProxyEnv}">
+                        <TextBlock Text="在 ~/.codex/.env 锁定受控代理出口（防直连裸奔；严格保留 AITOOL_API_KEY 等所有非代理变量）"
+                                   TextWrapping="Wrap"/>
+                    </CheckBox>
+
+                    <!-- 内联 CPA / auth.json 粘贴导入区 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="14,12" Margin="0,0,0,12"
+                            Visibility="{Binding ShowPasteJsonPanel, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="粘贴 CPA (CLIProxyAPI) / 官方 auth.json 凭据" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="收起" Padding="8,2" FontSize="11"
+                                        Command="{Binding TogglePasteJsonPanelCommand}"/>
+                            </Grid>
+
+                            <TextBox Style="{DynamicResource InputMono}" Height="118" AcceptsReturn="True" TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Padding="10,8" Margin="0,0,0,8"
+                                     Text="{Binding PasteJsonText, UpdateSourceTrigger=PropertyChanged}"
+                                     Tag="支持粘贴单条 CPA JSON、JSON 数组 [{...}, {...}]、连续多段 JSON 或官方 ~/.codex/auth.json 原文…"/>
+
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
+                                         Text="{Binding ImportDedicatedProxyInput, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="可选：为本次导入账号统一绑定专属静态出口，如 socks5://127.0.0.1:10801"/>
+                                <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="解析并导入"
+                                        Command="{Binding SubmitPasteJsonImportCommand}"/>
+                            </Grid>
+
+                            <TextBlock Text="{Binding ImportStatusText}" FontSize="11.5" TextWrapping="Wrap"
+                                       Visibility="{Binding ImportStatusText, Converter={StaticResource StrToVis}}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ImportStatusOk}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 单账号专属静态代理内联编辑条 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="13,10" Margin="0,0,0,10"
+                            Visibility="{Binding ShowAccountProxyEditor, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <TextBlock FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,0,0,6">
+                                <Run Text="配置专属静态出口："/>
+                                <Run Text="{Binding EditingAccountProxyLabel, Mode=OneWay}"/>
+                            </TextBlock>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
+                                         Text="{Binding EditingAccountProxyAddress, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="如 socks5://127.0.0.1:10801 或 http://user:pass@ip:port（留空=跟随全局）"/>
+                                <Button Grid.Column="2" Style="{DynamicResource BtnPrimaryCompact}" Content="保存" Padding="12,5"
+                                        Command="{Binding SaveAccountProxyCommand}"/>
+                                <Button Grid.Column="4" Style="{DynamicResource BtnGhost}" Content="取消" Padding="10,5"
+                                        Command="{Binding CancelAccountProxyCommand}"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 空状态提示 -->
+                    <TextBlock Text="暂无已保存的 Codex 官方账号。可点击上方「保存当前登录态」捕获本机 ~/.codex/auth.json，或点击「导入 CPA / JSON 文件」「粘贴 JSON」批量导入。"
+                               Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"
+                               Visibility="{Binding HasOfficialAccounts, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
+
+                    <!-- 已保存官方账号列表 -->
+                    <ItemsControl ItemsSource="{Binding OfficialAccounts}"
+                                  Visibility="{Binding HasOfficialAccounts, Converter={StaticResource BoolToVis}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{DynamicResource CardInset}" Padding="13,10" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                            <WrapPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Label}" FontSize="13.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.Content}" Margin="0,0,8,2"/>
+                                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1" Margin="0,0,6,2">
+                                                    <TextBlock Text="{Binding PlanBadge}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Brush.Primary}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeSuccess}" Padding="6,1" Margin="0,0,6,2"
+                                                        Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="当前使用" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Success}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="6,1" Margin="0,0,6,2"
+                                                        ToolTip="该账号独立的 36 位 UUID 设备指纹（切号时同步写入 ~/.codex/installation_id）">
+                                                    <TextBlock Text="{Binding FingerprintBadge}" FontSize="10" FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1" Margin="0,0,6,2"
+                                                        Visibility="{Binding HasDedicatedProxy, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="{Binding ProxyBadge}" FontSize="10" FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Primary}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="6,1" Margin="0,0,6,2"
+                                                        Visibility="{Binding HasDedicatedProxy, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+                                                    <TextBlock Text="{Binding ProxyBadge}" FontSize="10" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="{Binding EmailText}" FontSize="11.5" FontFamily="{StaticResource Font.Mono}"
+                                                       Foreground="{DynamicResource Brush.ContentSub}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                            <TextBlock Text="{Binding MetaSummary}" FontSize="11" Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切换账号" Padding="10,5" Margin="0,2,6,2"
+                                                    IsEnabled="{Binding DataContext.IsSwitching, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}"
+                                                    Command="{Binding DataContext.SwitchAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnSecondary}" Content="刷新令牌" Padding="9,5" FontSize="11" Margin="0,2,6,2"
+                                                    Visibility="{Binding CanRefreshToken, Converter={StaticResource BoolToVis}}"
+                                                    IsEnabled="{Binding IsRefreshing, Converter={StaticResource InverseBool}}"
+                                                    ToolTip="经受控代理通道使用 refresh_token 向 auth.openai.com 续期并刷新套餐信息"
+                                                    Command="{Binding DataContext.RefreshAccountTokenCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnSecondary}" Content="专属代理" Padding="9,5" FontSize="11" Margin="0,2,6,2"
+                                                    Command="{Binding DataContext.BeginEditAccountProxyCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="复制 CPA" Padding="8,5" FontSize="11" Margin="0,2,4,2"
+                                                    ToolTip="复制该账号的 CLIProxyAPI (CPA) 兼容 JSON 到剪贴板"
+                                                    Command="{Binding DataContext.ExportSingleAsCpaJsonCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="重置指纹" Padding="8,5" FontSize="11" Margin="0,2,4,2"
+                                                    Command="{Binding DataContext.RegenerateAccountFingerprintCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" Padding="8,5" FontSize="11" Margin="0,2,0,2"
+                                                    Foreground="{DynamicResource Brush.Error}"
+                                                    Command="{Binding DataContext.DeleteAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </WrapPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -532,6 +532,263 @@ public class ToolPluginArchitectureTests
         Assert.Contains("Invalid API key", badTest.Summary);
     }
 
+    [Fact]
+    public void ClaudeCodeManifest_DefaultsProxyEnabledTrue_AndOfficialProfileDisablesNonessentialTraffic()
+    {
+        var tmp = CreateTempDir();
+        var toolDir = Path.Combine(tmp, "tools", "claude-code");
+        var claudeDir = Path.Combine(tmp, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        try
+        {
+            var cfg = new AppConfig();
+            var store = new ToolPluginSettingsStore(tmp);
+            store.EnsureInitializedAndMigrate(cfg);
+            Assert.True(store.InstallTool(cfg, ToolPluginRegistry.ClaudeCodeId));
+
+            var local = store.LoadToolSettings(ToolPluginRegistry.ClaudeCodeId, cfg);
+            Assert.True(local.Targets["claude-desktop"].ProxyEnabled);
+            Assert.True(local.Targets["claude-cli"].ProxyEnabled);
+            Assert.True(cfg.Proxy.Targets.ProxyClaudeDesktop);
+            Assert.True(cfg.Proxy.Targets.ProxyClaudeCli);
+
+            var official = ClaudeProviderProfile.CreateOfficial();
+            Assert.True(official.DisableNonessentialTraffic);
+
+            var svc = new ClaudeCodePluginService(toolDir, claudeDir);
+            var (ok, _) = svc.ApplyProviderProfile(official);
+            Assert.True(ok);
+
+            var written = JsonNode.Parse(File.ReadAllText(svc.ClaudeSettingsPath))!.AsObject();
+            var env = written["env"]!.AsObject();
+            Assert.Equal("1", env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]?.GetValue<string>());
+            Assert.Equal("1", env["DISABLE_TELEMETRY"]?.GetValue<string>());
+            Assert.Equal("1", env["DISABLE_ERROR_REPORTING"]?.GetValue<string>());
+        }
+        finally { TryDeleteDir(tmp); }
+    }
+
+    [Fact]
+    public void ClaudeCodeOfficialAccounts_MultiAccountCaptureImportAndSwitch_IsolatesDeviceUserIdAndStatsig()
+    {
+        var tmp = CreateTempDir();
+        var toolDir = Path.Combine(tmp, "tools", "claude-code");
+        var claudeDir = Path.Combine(tmp, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        try
+        {
+            var svc = new ClaudeCodePluginService(toolDir, claudeDir);
+            string origUserId = new string('a', 64);
+
+            // 1. 账号 Alice 在本机首次捕获：继承本机原始合法 64 位 userID
+            File.WriteAllText(svc.ClaudeGlobalConfigPath,
+                "{\"userID\":\"" + origUserId + "\",\"oauthAccount\":{\"emailAddress\":\"alice@example.com\",\"organizationName\":\"Alice Org\"}}");
+            File.WriteAllText(svc.ClaudeCredentialsPath,
+                """{"claudeAiOauth":{"accessToken":"tok-alice","refreshToken":"ref-alice","subscriptionType":"max"}}""");
+            Directory.CreateDirectory(svc.ClaudeStatsigDirectory);
+            File.WriteAllText(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.alice"), "alice-stable");
+
+            var (okA, _, snapAlice) = svc.CaptureCurrentOfficialAccount("Alice");
+            Assert.True(okA);
+            Assert.NotNull(snapAlice);
+            Assert.Equal(origUserId, snapAlice!.DeviceUserId);
+
+            // 2. 在同台机器登录第二个官方账号 Bob（同目录直接导入）：必须生成不同于 Alice 的 64 位 userID，并归档清空 Alice 的 statsig
+            var bobOauth = new JsonObject
+            {
+                ["emailAddress"] = "bob@example.com",
+                ["organizationName"] = "Bob Org",
+            };
+            var snapBob = svc.ImportOfficialOAuthCredentials(
+                """{"claudeAiOauth":{"accessToken":"tok-bob","refreshToken":"ref-bob","subscriptionType":"pro"}}""",
+                bobOauth, "bob@example.com", "Bob Org", "pro",
+                dedicatedProxyAddress: "socks5://127.0.0.1:10802");
+
+            Assert.True(ClaudeCodePluginService.IsValidClaudeDeviceUserId(snapBob.DeviceUserId));
+            Assert.NotEqual(snapAlice.DeviceUserId, snapBob.DeviceUserId);
+            Assert.NotEqual(snapAlice.AnonymousId, snapBob.AnonymousId);
+            Assert.Equal("socks5://127.0.0.1:10802", snapBob.DedicatedProxyAddress);
+
+            var globalAfterBob = JsonNode.Parse(File.ReadAllText(svc.ClaudeGlobalConfigPath))!.AsObject();
+            Assert.Equal(snapBob.DeviceUserId, globalAfterBob["userID"]?.GetValue<string>());
+            Assert.False(File.Exists(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.alice")));
+
+            // 给 Bob 写入专属 statsig 文件
+            Directory.CreateDirectory(svc.ClaudeStatsigDirectory);
+            File.WriteAllText(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.bob"), "bob-stable");
+
+            // 3. 切回 Alice：~/.claude.json 的 userID 切回 Alice 指纹，statsig 恢复 Alice 且无 Bob 残留
+            var (swA, _) = svc.SwitchOfficialAccount(snapAlice.Id);
+            Assert.True(swA);
+            var globalAfterSwitchA = JsonNode.Parse(File.ReadAllText(svc.ClaudeGlobalConfigPath))!.AsObject();
+            Assert.Equal(snapAlice.DeviceUserId, globalAfterSwitchA["userID"]?.GetValue<string>());
+            Assert.True(File.Exists(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.alice")));
+            Assert.False(File.Exists(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.bob")));
+
+            // 4. 再切到 Bob：~/.claude.json 的 userID 切到 Bob 指纹，statsig 恢复 Bob 且无 Alice 残留
+            var (swB, _) = svc.SwitchOfficialAccount(snapBob.Id);
+            Assert.True(swB);
+            var globalAfterSwitchB = JsonNode.Parse(File.ReadAllText(svc.ClaudeGlobalConfigPath))!.AsObject();
+            Assert.Equal(snapBob.DeviceUserId, globalAfterSwitchB["userID"]?.GetValue<string>());
+            Assert.True(File.Exists(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.bob")));
+            Assert.False(File.Exists(Path.Combine(svc.ClaudeStatsigDirectory, "statsig.stable_id.alice")));
+
+            // 5. 为当前激活账号 Bob 重置设备指纹：立即更新 ~/.claude.json 且清空 statsig
+            var (regenOk, _, newBobId) = svc.RegenerateAccountFingerprint(snapBob.Id);
+            Assert.True(regenOk);
+            Assert.True(ClaudeCodePluginService.IsValidClaudeDeviceUserId(newBobId));
+            Assert.NotEqual(snapBob.DeviceUserId, newBobId);
+            Assert.NotEqual(snapAlice.DeviceUserId, newBobId);
+            var globalAfterRegen = JsonNode.Parse(File.ReadAllText(svc.ClaudeGlobalConfigPath))!.AsObject();
+            Assert.Equal(newBobId, globalAfterRegen["userID"]?.GetValue<string>());
+            Assert.False(Directory.Exists(svc.ClaudeStatsigDirectory));
+        }
+        finally { TryDeleteDir(tmp); }
+    }
+
+    [Fact]
+    public void ClaudeCodeManagedProxyEnv_LocksInOfficialMode_AndRestoresCleanlyOnThirdPartyOrUninstall()
+    {
+        var tmp = CreateTempDir();
+        var toolDir = Path.Combine(tmp, "tools", "claude-code");
+        var claudeDir = Path.Combine(tmp, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        try
+        {
+            var svc = new ClaudeCodePluginService(toolDir, claudeDir);
+            File.WriteAllText(svc.ClaudeSettingsPath, """
+                {
+                  "theme": "dark",
+                  "env": {
+                    "HTTPS_PROXY": "http://127.0.0.1:7890",
+                    "CUSTOM_KEEP": "yes"
+                  }
+                }
+                """);
+
+            // 1. 官方模式下锁定本地混合监控桥代理出口，备份原有 HTTPS_PROXY
+            var (okOff, _) = svc.ApplyProviderProfile(ClaudeProviderProfile.CreateOfficial(), "http://127.0.0.1:27890");
+            Assert.True(okOff);
+            Assert.True(File.Exists(svc.ProxyEnvBackupPath));
+
+            var lockedJson = JsonNode.Parse(File.ReadAllText(svc.ClaudeSettingsPath))!.AsObject();
+            var lockedEnv = lockedJson["env"]!.AsObject();
+            Assert.Equal("http://127.0.0.1:27890", lockedEnv["HTTPS_PROXY"]?.GetValue<string>());
+            Assert.Equal("http://127.0.0.1:27890", lockedEnv["HTTP_PROXY"]?.GetValue<string>());
+            Assert.Equal("localhost,127.0.0.1,::1", lockedEnv["NO_PROXY"]?.GetValue<string>());
+            Assert.Equal("yes", lockedEnv["CUSTOM_KEEP"]?.GetValue<string>());
+
+            // 2. 切到第三方中转站时自动无痕恢复用户原本的 HTTPS_PROXY，并清理托管写入的 HTTP_PROXY/NO_PROXY
+            var (okRelay, _) = svc.ApplyProviderProfile(new ClaudeProviderProfile
+            {
+                Id = "relay-restore",
+                Name = "中转站",
+                IsOfficialSubscription = false,
+                BaseUrl = "https://relay.example.com",
+                AuthToken = "sk-relay",
+            });
+            Assert.True(okRelay);
+            Assert.False(File.Exists(svc.ProxyEnvBackupPath));
+
+            var relayJson = JsonNode.Parse(File.ReadAllText(svc.ClaudeSettingsPath))!.AsObject();
+            var relayEnv = relayJson["env"]!.AsObject();
+            Assert.Equal("http://127.0.0.1:7890", relayEnv["HTTPS_PROXY"]?.GetValue<string>());
+            Assert.Null(relayEnv["HTTP_PROXY"]);
+            Assert.Null(relayEnv["NO_PROXY"]);
+            Assert.Equal("yes", relayEnv["CUSTOM_KEEP"]?.GetValue<string>());
+
+            // 3. 再次锁定官方代理后卸载插件：RestoreStatusLineForUninstall 无痕还原
+            svc.ApplyProviderProfile(ClaudeProviderProfile.CreateOfficial(), "http://127.0.0.1:27890");
+            Assert.True(File.Exists(svc.ProxyEnvBackupPath));
+            svc.RestoreStatusLineForUninstall();
+            Assert.False(File.Exists(svc.ProxyEnvBackupPath));
+
+            var uninstallJson = JsonNode.Parse(File.ReadAllText(svc.ClaudeSettingsPath))!.AsObject();
+            Assert.Equal("http://127.0.0.1:7890", uninstallJson["env"]?["HTTPS_PROXY"]?.GetValue<string>());
+            Assert.Null(uninstallJson["env"]?["HTTP_PROXY"]);
+        }
+        finally { TryDeleteDir(tmp); }
+    }
+
+    [Fact]
+    public async Task ClaudeOAuthAndNetwork_SendsCliUserAgent_AndBlocksOfficialRawApiProbe()
+    {
+        var tmp = CreateTempDir();
+        var toolDir = Path.Combine(tmp, "tools", "claude-code");
+        var claudeDir = Path.Combine(tmp, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        try
+        {
+            int hitCount = 0;
+            string? capturedUserAgent = null;
+            var handler = new StubHttpMessageHandler(req =>
+            {
+                hitCount++;
+                capturedUserAgent = req.Headers.TryGetValues("User-Agent", out var vals) ? string.Join(" ", vals) : null;
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {
+                          "access_token": "at-123",
+                          "refresh_token": "rt-456",
+                          "expires_in": 3600,
+                          "account": { "email_address": "ua-test@example.com", "uuid": "acc-1" },
+                          "organization": { "name": "TestOrg", "uuid": "org-1", "organization_type": "claude_max" }
+                        }
+                        """),
+                };
+            });
+
+            using var http = new HttpClient(handler);
+
+            // 1. 禁止对官方订阅配置档发起 C# API 裸探活（零 HTTP 请求）
+            var officialTest = await ClaudeCodeNetworkService.TestProviderConnectivityAsync(ClaudeProviderProfile.CreateOfficial(), http);
+            Assert.False(officialTest.Success);
+            Assert.Equal(0, hitCount);
+            Assert.Contains("官方订阅模式无需发送", officialTest.Summary);
+
+            // 2. OAuth 换取令牌必须携带原生 CLI 风格 User-Agent（杜绝空 UA）
+            var svc = new ClaudeCodePluginService(toolDir, claudeDir);
+            var session = ClaudeCodeNetworkService.CreateOAuthSession();
+            var res = await ClaudeCodeNetworkService.ExchangeOAuthCodeAsync(session, "code123#" + session.State, svc, http);
+            Assert.True(res.Success);
+            Assert.Equal(1, hitCount);
+            Assert.Equal(ClaudeCodeNetworkService.OfficialCliUserAgent, capturedUserAgent);
+        }
+        finally { TryDeleteDir(tmp); }
+    }
+
+    [Fact]
+    public void ClaudeDedicatedProxyParser_ParsesSocks5HttpAuthAndRejectsInvalid()
+    {
+        Assert.True(ClaudeDedicatedProxyParser.TryParse("", out var empty, out _));
+        Assert.Null(empty);
+
+        Assert.True(ClaudeDedicatedProxyParser.TryParse("socks5://127.0.0.1:10801", out var p1, out _));
+        Assert.NotNull(p1);
+        Assert.Equal("socks5", p1!.Scheme);
+        Assert.Equal("127.0.0.1", p1.Host);
+        Assert.Equal(10801, p1.Port);
+        Assert.Equal("socks5://127.0.0.1:10801", p1.NormalizedEnvUrl);
+
+        Assert.True(ClaudeDedicatedProxyParser.TryParse("http://alice:p%40ss@1.2.3.4:8080", out var p2, out _));
+        Assert.NotNull(p2);
+        Assert.Equal("http", p2!.Scheme);
+        Assert.Equal("alice", p2.Username);
+        Assert.Equal("p@ss", p2.Password);
+        Assert.Equal("HTTP alice@1.2.3.4:8080", p2.DisplaySummary);
+
+        Assert.True(ClaudeDedicatedProxyParser.TryParse("127.0.0.1:7891", out var p3, out _));
+        Assert.Equal("socks5", p3!.Scheme);
+        Assert.Equal(7891, p3.Port);
+
+        Assert.False(ClaudeDedicatedProxyParser.TryParse("ftp://1.2.3.4:21", out _, out var errProto));
+        Assert.Contains("仅支持", errProto);
+
+        Assert.False(ClaudeDedicatedProxyParser.TryParse("http://1.2.3.4", out _, out var errPort));
+        Assert.Contains("端口", errPort);
+    }
+
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

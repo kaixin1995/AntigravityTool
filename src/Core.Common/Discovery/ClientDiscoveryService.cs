@@ -592,8 +592,11 @@ public static partial class ClientDiscoveryService
 
         return norm.Contains(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase)
             || norm.Contains(@"\WindowsApps\Claude", StringComparison.OrdinalIgnoreCase)
+            || norm.Contains(@"\WindowsApps\Anthropic.Claude", StringComparison.OrdinalIgnoreCase)
             || norm.Contains(@"\ClaudeDesktop\", StringComparison.OrdinalIgnoreCase)
             || norm.Contains(@"\claude-desktop\", StringComparison.OrdinalIgnoreCase)
+            || norm.Contains(@"\AppData\Roaming\Claude\", StringComparison.OrdinalIgnoreCase)
+            || norm.Contains(@"\AppData\Local\Claude\", StringComparison.OrdinalIgnoreCase)
             || norm.Contains(@"\Programs\Claude\", StringComparison.OrdinalIgnoreCase)
             || norm.Contains(@"\Program Files\Claude\", StringComparison.OrdinalIgnoreCase);
     }
@@ -801,6 +804,41 @@ public static partial class ClientDiscoveryService
             if (!Directory.Exists(dir)) continue;
             foreach (var exe in ClaudeCliExeNames)
                 TryAddNative(Path.Combine(dir, exe));
+        }
+
+        // 2.5 Windows 官方原生安装器版本目录（~/.local/share/claude/versions/<版本号>.exe）与 Claude Desktop 内置 claude-code
+        if (!string.IsNullOrEmpty(home))
+        {
+            var shareVersionsDir = Path.Combine(home, ".local", "share", "claude", "versions");
+            if (Directory.Exists(shareVersionsDir))
+            {
+                try
+                {
+                    foreach (var file in new DirectoryInfo(shareVersionsDir).EnumerateFiles("*.exe")
+                                 .OrderByDescending(f => f.LastWriteTimeUtc))
+                    {
+                        TryAddNative(file.FullName);
+                    }
+                }
+                catch { /* ignore */ }
+            }
+        }
+        if (!string.IsNullOrEmpty(appData))
+        {
+            var roamingClaudeCodeDir = Path.Combine(appData, "Claude", "claude-code");
+            if (Directory.Exists(roamingClaudeCodeDir))
+            {
+                try
+                {
+                    foreach (var verDir in Directory.EnumerateDirectories(roamingClaudeCodeDir)
+                                 .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+                    {
+                        foreach (var exe in ClaudeCliExeNames)
+                            TryAddNative(Path.Combine(verDir, exe));
+                    }
+                }
+                catch { /* ignore */ }
+            }
         }
 
         // 3. PATH 中的原生 exe

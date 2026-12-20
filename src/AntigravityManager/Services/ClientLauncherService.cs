@@ -6,6 +6,7 @@ using AntigravityManager.App.Views.Dialogs;
 using Core.Accounts.Switching;
 using Core.Common.Discovery;
 using Core.Common.Logging;
+using Core.Enhancement;
 using Core.Proxy.Controller;
 using Core.Proxy.Monitor;
 
@@ -51,6 +52,13 @@ public static class ClientLauncherService
             return false;
         }
 
+        if (target == SwitchTarget.Classic && !closeRunningFirst)
+        {
+            bool? relaunch = await PromptRelaunchIfRunningWithoutDebugPortAsync();
+            if (relaunch is null) return false;
+            closeRunningFirst = relaunch.Value;
+        }
+
         if (!await EnsureProxyReadyIfRequiredAsync(name, requireProxyGuard: true, startProxyAsync, toast))
             return false;
 
@@ -89,8 +97,22 @@ public static class ClientLauncherService
             return false;
         }
 
+        bool closeClassicFirst = false;
+        if (!isCli && ClientDiscoveryService.IsClassicExecutable(exePath))
+        {
+            bool? relaunch = await PromptRelaunchIfRunningWithoutDebugPortAsync();
+            if (relaunch is null) return false;
+            closeClassicFirst = relaunch.Value;
+        }
+
         if (!await EnsureProxyReadyIfRequiredAsync(displayName, requireProxyGuard, startProxyAsync, toast))
             return false;
+
+        if (closeClassicFirst)
+        {
+            toast?.Invoke($"正在关闭 {displayName}…");
+            await Task.Run(() => ProcessKiller.CloseTargetClientAsync(ideTarget: false));
+        }
 
         string debugArgs = !isCli ? DebugPortArgumentsFor(exePath) : "";
         string combinedArgs = string.Join(" ", new[] { debugArgs, customExtraArguments?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
@@ -189,6 +211,38 @@ public static class ClientLauncherService
 
         toast?.Invoke(msg);
         return (restarted, msg);
+    }
+
+    /// <summary>
+    /// 当增强已启用且当前缺失调试端口时，若 Antigravity Desktop 已在后台无调试端口运行（如刚完成客户端自动更新自重启），
+    /// 直接启动新进程只会被 Electron 单实例锁吞掉。此时主动询问用户是否重启客户端以恢复增强。
+    /// 返回：true = 先关闭旧进程再带调试端口重启；false = 不关闭仅唤醒现有窗口；null = 用户取消。
+    /// </summary>
+    private static async Task<bool?> PromptRelaunchIfRunningWithoutDebugPortAsync()
+    {
+        if (AppServices.EnhancementSettings?.Get().Enabled != true)
+            return false;
+        if (AppServices.EnhancementStatus.State != EnhancementConnectionState.MissingDebugPort)
+            return false;
+
+        bool alreadyRunning = await Task.Run(() => ProcessKiller.Detect().ClassicRunning);
+        if (!alreadyRunning)
+            return false;
+
+        var choice = MessageBox.Show(
+            "检测到 Antigravity 正在运行，但未开启本地调试端口（常见于客户端自动更新重启或从外部图标打开），直接打开无法挂载界面增强。\n\n" +
+            "• 选「是」：关闭并重新启动 Antigravity（恢复界面增强与代理接管，进行中的对话会中断）\n" +
+            "• 选「否」：仅唤醒现有窗口（不挂载增强）",
+            "重启 Antigravity 以恢复增强",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Question);
+
+        return choice switch
+        {
+            MessageBoxResult.Yes => true,
+            MessageBoxResult.No => false,
+            _ => null,
+        };
     }
 
     private static async Task<bool> EnsureProxyReadyIfRequiredAsync(

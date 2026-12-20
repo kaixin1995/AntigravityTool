@@ -308,7 +308,7 @@ public static class ToolPluginRegistry
                     IconGeometryData: IconClaude,
                     PathPlaceholder: "留空自动扫描 AnthropicClaude / WindowsApps；可手动指定",
                     FileFilter: "Claude Desktop (claude.exe;*.exe)|*.exe|所有文件 (*.*)|*.*",
-                    DefaultProxyEnabled: false,
+                    DefaultProxyEnabled: true,
                     DesktopExePaths: new[] { @"%LOCALAPPDATA%\AnthropicClaude\claude.exe" },
                     WindowsAppsSpecs: new[] { "Claude_|claude.exe" },
                     CliCommandNames: Array.Empty<string>(),
@@ -316,8 +316,10 @@ public static class ToolPluginRegistry
                     FallbackHandlePatterns: new[]
                     {
                         @"\\[Aa]nthropic[Cc]laude\\",
-                        @"\\[Ww]indows[Aa]pps\\[Cc]laude_[^\\]*\\",
+                        @"\\[Ww]indows[Aa]pps\\([Aa]nthropic\.)?[Cc]laude_[^\\]*\\",
                         @"\\[Cc]laude([\s._-]*[Dd]esktop)\\",
+                        @"\\[Aa]pp[Dd]ata\\([Rr]oaming|[Ll]ocal)\\[Cc]laude\\",
+                        @"\\([Pp]rogram\s*[Ff]iles(\s*\(x86\))?|[Pp]rograms)\\[Cc]laude\\",
                     },
                     BuiltinQuickLaunchKey: "claude-desktop"),
                 new ToolTargetBlueprint(
@@ -333,14 +335,15 @@ public static class ToolPluginRegistry
                     IconGeometryData: IconClaudeCli,
                     PathPlaceholder: "留空自动扫描 ~/.local/bin/claude.exe；支持手动指定",
                     FileFilter: "Claude Code CLI (claude.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*",
-                    DefaultProxyEnabled: false,
+                    DefaultProxyEnabled: true,
                     DesktopExePaths: Array.Empty<string>(),
                     WindowsAppsSpecs: Array.Empty<string>(),
                     CliCommandNames: new[] { "claude.exe", "claude-code.exe", "claude.cmd" },
                     RunningProcessNames: new[] { "claude", "claude-code" },
                     FallbackHandlePatterns: new[]
                     {
-                        @"(\\.local\\bin|\\claude-code|\\.claude\\(local|bin)|\\scoop\\(shims|apps\\claude-code[^\\]*))\\[Cc]laude(\.[Ee][Xx][Ee])?$",
+                        @"(\\.local\\share\\[Cc]laude|\\.[Cc]laude|\\[Cc]laude[-_][Cc]ode|\\scoop\\apps\\claude-code[^\\]*)\\",
+                        @"(\\.local\\bin|\\scoop\\shims)\\[Cc]laude(\.[Ee][Xx][Ee])?$",
                         @"(^|\\)[Cc]laude[-_][Cc]ode(\.[Ee][Xx][Ee])?$",
                     },
                     BuiltinQuickLaunchKey: "claude-cli"),
@@ -351,8 +354,9 @@ public static class ToolPluginRegistry
                 ProbeHost: "claude.ai",
                 ProbePath: "/cdn-cgi/trace",
                 AccentColor: "#D97757",
-                ClashDomainKeywords: new[] { "claude.ai", "anthropic.com" },
-                UseCloudflareTraceFallback: false),
+                ClashDomainKeywords: new[] { "claude.ai", "anthropic.com", "statsig.anthropic.com", "statsigapi.net", "featuregates.org", "datadoghq.com" },
+                UseCloudflareTraceFallback: false,
+                ConsistencyCheckHosts: new[] { "api.anthropic.com", "statsig.anthropic.com" }),
             TelemetryRules: new[]
             {
                 new ToolTelemetryRule("statsig.anthropic.com", "Statsig 特性开关与客户端环境指纹上报"),
@@ -361,9 +365,10 @@ public static class ToolPluginRegistry
             },
             ProcessMatchers: new[]
             {
-                new ToolProcessMatcher("Claude Desktop", new[] { "claude" }, Array.Empty<string>(), new[] { "AnthropicClaude", "WindowsApps\\Claude_" }, Array.Empty<string>()),
-                new ToolProcessMatcher("Claude Code CLI", new[] { "claude", "claude-code" }, Array.Empty<string>(), Array.Empty<string>(), new[] { "AnthropicClaude", "WindowsApps\\Claude_" }),
-                new ToolProcessMatcher("Claude Runtime (Node)", new[] { "node" }, Array.Empty<string>(), new[] { "AnthropicClaude", "\\Claude\\" }, Array.Empty<string>()),
+                new ToolProcessMatcher("Claude Desktop", new[] { "claude", "Update" }, Array.Empty<string>(), new[] { "AnthropicClaude", "WindowsApps\\Claude_", "WindowsApps\\Anthropic.Claude_", "\\AppData\\Roaming\\Claude\\", "\\AppData\\Local\\Claude\\", "\\Programs\\Claude\\", "\\Program Files\\Claude\\" }, new[] { "\\claude-code\\" }),
+                new ToolProcessMatcher("Claude Code CLI", new[] { "claude", "claude-code" }, Array.Empty<string>(), Array.Empty<string>(), new[] { "AnthropicClaude", "WindowsApps\\Claude_", "WindowsApps\\Anthropic.Claude_" }),
+                new ToolProcessMatcher("Claude Code CLI", Array.Empty<string>(), new[] { "0.", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9." }, new[] { "\\.local\\share\\claude\\", "\\.claude\\", "\\claude-code\\" }, Array.Empty<string>()),
+                new ToolProcessMatcher("Claude Runtime", new[] { "node", "bun", "uv", "rg" }, Array.Empty<string>(), new[] { "AnthropicClaude", "\\Claude\\", "\\.claude\\", "\\.local\\share\\claude\\", "\\claude-code\\" }, Array.Empty<string>()),
             }),
 
         // ==================== 3. Codex（可选插件） ====================
@@ -371,13 +376,16 @@ public static class ToolPluginRegistry
             Id: CodexId,
             Name: "Codex",
             Subtitle: "OpenAI Codex Desktop & CLI",
-            Description: "按需添加：自动扫描 OpenAI Codex 桌面端（MSIX）与 Rust 原生 CLI，提供透明进程代理、OpenAI 真实出口探测与连接监控。",
+            Description: "按需添加：自动扫描 OpenAI Codex 桌面端（MSIX）与 Rust 原生 CLI，支持官方 OAuth 多账号切号、CPA JSON 导入导出、设备指纹与专属代理隔离、透明进程代理及 OpenAI 出口监控。",
             Category: "AI 编程助手",
             AccentColor: "#10A37F",
             IconGeometryData: IconHex,
             DefaultInstalled: false,
             IsCustom: false,
-            Capabilities: ToolCapabilities.QuickLaunch | ToolCapabilities.TransparentProxy | ToolCapabilities.ConnectionMonitor,
+            Capabilities: ToolCapabilities.QuickLaunch
+                          | ToolCapabilities.TransparentProxy
+                          | ToolCapabilities.ConnectionMonitor
+                          | ToolCapabilities.AccountManagement,
             FamilyName: "Codex",
             ApiDomainSuffixes: new[] { "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com" },
             Targets: new[]
@@ -455,13 +463,16 @@ public static class ToolPluginRegistry
             Id: CursorId,
             Name: "Cursor",
             Subtitle: "Cursor AI IDE & CLI",
-            Description: "自动发现 Cursor 桌面端与命令行入口，提供透明进程代理、Cursor API 出口探测与连接监控。",
+            Description: "自动发现 Cursor 桌面端与命令行入口，支持 state.vscdb 无损多账号快照切号、JSON 令牌导入、机器指纹与专属代理隔离、透明进程代理与出口监控。",
             Category: "AI IDE",
             AccentColor: "#60A5FA",
             IconGeometryData: IconApp,
             DefaultInstalled: false,
             IsCustom: false,
-            Capabilities: ToolCapabilities.QuickLaunch | ToolCapabilities.TransparentProxy | ToolCapabilities.ConnectionMonitor,
+            Capabilities: ToolCapabilities.QuickLaunch
+                          | ToolCapabilities.TransparentProxy
+                          | ToolCapabilities.ConnectionMonitor
+                          | ToolCapabilities.AccountManagement,
             FamilyName: "Cursor",
             ApiDomainSuffixes: new[] { "cursor.sh", "cursor.com", "cursorapi.com" },
             Targets: new[]
@@ -524,13 +535,16 @@ public static class ToolPluginRegistry
             Id: WindsurfId,
             Name: "Windsurf",
             Subtitle: "Windsurf AI IDE & CLI",
-            Description: "自动发现 Windsurf 及内置 language_server，支持透明代理、Codeium 出口探测与连接归属识别。",
+            Description: "自动发现 Windsurf 及内置 language_server，支持 state.vscdb 多账号登录态快照切号、机器指纹隔离、透明代理、Codeium 出口探测与连接归属识别。",
             Category: "AI IDE",
             AccentColor: "#2DD4BF",
             IconGeometryData: IconApp,
             DefaultInstalled: false,
             IsCustom: false,
-            Capabilities: ToolCapabilities.QuickLaunch | ToolCapabilities.TransparentProxy | ToolCapabilities.ConnectionMonitor,
+            Capabilities: ToolCapabilities.QuickLaunch
+                          | ToolCapabilities.TransparentProxy
+                          | ToolCapabilities.ConnectionMonitor
+                          | ToolCapabilities.AccountManagement,
             FamilyName: "Windsurf",
             ApiDomainSuffixes: new[] { "codeium.com", "windsurf.com", "exa.ai" },
             Targets: new[]
@@ -778,13 +792,16 @@ public static class ToolPluginRegistry
             Id: DevinId,
             Name: "Devin",
             Subtitle: "Devin Desktop & language_server",
-            Description: "支持 Devin 桌面端自动发现、透明代理与连接监控。",
+            Description: "支持 Devin 桌面端自动发现、state.vscdb 无损多账号快照切号与机器指纹隔离、专属静态代理联动、透明代理与连接监控。",
             Category: "AI 编程助手",
             AccentColor: "#38BDF8",
             IconGeometryData: IconApp,
             DefaultInstalled: false,
             IsCustom: false,
-            Capabilities: ToolCapabilities.QuickLaunch | ToolCapabilities.TransparentProxy | ToolCapabilities.ConnectionMonitor,
+            Capabilities: ToolCapabilities.QuickLaunch
+                          | ToolCapabilities.TransparentProxy
+                          | ToolCapabilities.ConnectionMonitor
+                          | ToolCapabilities.AccountManagement,
             FamilyName: "Devin",
             ApiDomainSuffixes: new[] { "devin.ai", "cognition.ai" },
             Targets: new[]

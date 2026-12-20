@@ -68,6 +68,17 @@ public sealed class ClaudeOfficialAccountRowVm
     public string Label => Snapshot.Label;
     public string EmailText => string.IsNullOrWhiteSpace(Snapshot.Email) ? "未记录邮箱" : Snapshot.Email;
     public string SubBadge => string.IsNullOrWhiteSpace(Snapshot.SubscriptionType) ? "OFFICIAL" : Snapshot.SubscriptionType;
+    public string FingerprintBadge => $"指纹 {ClaudeCodePluginService.FormatShortFingerprint(Snapshot.DeviceUserId)}";
+    public bool HasDedicatedProxy => !string.IsNullOrWhiteSpace(Snapshot.DedicatedProxyAddress);
+    public string ProxyBadge
+    {
+        get
+        {
+            if (ClaudeDedicatedProxyParser.TryParse(Snapshot.DedicatedProxyAddress, out var dp, out _) && dp is not null)
+                return $"专属 {dp.DisplaySummary}";
+            return "全局代理出口";
+        }
+    }
     public string MetaSummary => string.IsNullOrWhiteSpace(Snapshot.OrganizationName)
         ? $"保存于 {Snapshot.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
         : $"{Snapshot.OrganizationName} · 保存于 {Snapshot.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
@@ -109,13 +120,24 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _hasOfficialAccounts;
     [ObservableProperty] private string _captureAccountLabel = "";
 
-    // ---- 官方 OAuth PKCE 浏览器认证流程 ----
+    // ---- 官方 OAuth PKCE 浏览器认证流程 & 风控隔离保护 ----
     [ObservableProperty] private bool _showOAuthLoginPanel;
     [ObservableProperty] private string _oauthAuthorizeUrl = "";
     [ObservableProperty] private string _oauthCodeInput = "";
+    [ObservableProperty] private string _oauthDedicatedProxyInput = "";
     [ObservableProperty] private bool _isExchangingOAuth;
     [ObservableProperty] private string _oauthStatusText = "";
     [ObservableProperty] private bool _oauthStatusOk;
+
+    [ObservableProperty] private bool _lockOfficialProxyEnv = true;
+    [ObservableProperty] private bool _isNpmCliWarningVisible;
+    [ObservableProperty] private string _npmCliWarningText = "";
+
+    // ---- 单账号专属静态代理内联编辑器 ----
+    [ObservableProperty] private bool _showAccountProxyEditor;
+    [ObservableProperty] private string _editingAccountProxyId = "";
+    [ObservableProperty] private string _editingAccountProxyLabel = "";
+    [ObservableProperty] private string _editingAccountProxyAddress = "";
 
     // ---- 增强总开关与配置项 ----
     [ObservableProperty] private bool _statusLineEnabled;
@@ -255,6 +277,7 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
             ShowTokensPerSec = cfg.ShowTokensPerSec;
             ShowContextUsage = cfg.ShowContextUsage;
             ShowSessionCost = cfg.ShowSessionCost;
+            LockOfficialProxyEnv = cfg.LockOfficialProxyEnv;
             SelectedTheme = ThemeOptions.FirstOrDefault(t => string.Equals(t.Value, cfg.Theme, StringComparison.OrdinalIgnoreCase))
                 ?? ThemeOptions[0];
 
@@ -278,6 +301,7 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
 
         RefreshLiveTelemetry();
         _ = RefreshRecentSessionsAsync();
+        _ = RefreshNpmCliRiskStatusAsync();
     }
 
     partial void OnStatusLineEnabledChanged(bool value) => PersistSettings(syncStatusLine: true, notify: true);
@@ -286,6 +310,61 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     partial void OnShowContextUsageChanged(bool value) => PersistSettings(syncStatusLine: false, notify: false);
     partial void OnShowSessionCostChanged(bool value) => PersistSettings(syncStatusLine: false, notify: false);
     partial void OnSelectedThemeChanged(ClaudeThemeOption? value) => PersistSettings(syncStatusLine: false, notify: false);
+
+    partial void OnLockOfficialProxyEnvChanged(bool value)
+    {
+        if (_loading || !_activated) return;
+        var svc = AppServices.ClaudeCodePlugin;
+        if (svc is null) return;
+        try
+        {
+            var cfg = svc.LoadSettings();
+            cfg.LockOfficialProxyEnv = value;
+            svc.SaveSettings(cfg, syncStatusLine: false);
+
+            var activeAcc = cfg.OfficialAccounts.FirstOrDefault(a =>
+                string.Equals(a.Id, cfg.ActiveOfficialAccountId, StringComparison.OrdinalIgnoreCase));
+            var managedUrl = value ? AppServices.ResolveClaudeManagedProxyEnvUrl(activeAcc?.DedicatedProxyAddress) : null;
+            svc.SyncOfficialProxyEnv(managedUrl);
+
+            _toast?.Invoke(value
+                ? (string.IsNullOrWhiteSpace(managedUrl)
+                    ? "已开启 settings.json 代理出口锁定（启动进程代理或配置专属出口后自动写入）"
+                    : $"已在 ~/.claude/settings.json 锁定代理出口：{managedUrl}")
+                : "已关闭代理出口锁定并无痕还原 ~/.claude/settings.json 原始代理环境变量");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 切换代理出口锁定失败：{ex.Message}");
+            _toast?.Invoke($"切换代理锁定失败：{ex.Message}");
+        }
+    }
+
+    private async Task RefreshNpmCliRiskStatusAsync()
+    {
+        try
+        {
+            var manual = AppServices.Config?.Proxy?.Targets?.ClaudeCliPath;
+            var disc = await Task.Run(() => ClientDiscoveryService.DiscoverClaudeCli(manual)).ConfigureAwait(true);
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            if (disc.IsNpmWrapperOnly)
+            {
+                IsNpmCliWarningVisible = true;
+                NpmCliWarningText = "检测到本机 Claude Code 为 npm 脚本版（node.exe 运行，内核驱动为避免误拦全局 Node 不直接拦截）。请保持开启「锁定 settings.json 代理出口」以防外部终端直连裸奔，或改用官方原生 claude.exe。";
+            }
+            else
+            {
+                IsNpmCliWarningVisible = false;
+                NpmCliWarningText = "";
+            }
+        }
+        catch
+        {
+            IsNpmCliWarningVisible = false;
+            NpmCliWarningText = "";
+        }
+    }
 
     private void PersistSettings(bool syncStatusLine, bool notify)
     {
@@ -372,7 +451,7 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
         _pendingOAuthSession = ClaudeCodeNetworkService.CreateOAuthSession();
         OauthAuthorizeUrl = _pendingOAuthSession.AuthorizeUrl;
         OauthCodeInput = "";
-        OauthStatusText = "已生成 PKCE 授权链接：请点击「打开浏览器授权」，登录同意后将页面显示的授权码粘贴到下方输入框。";
+        OauthStatusText = "建议优先使用上方「CLI 登录 (推荐)」保留原装 TLS 指纹；若使用浏览器 OAuth，请点击「1. 隔离代理浏览器授权」确保网页授权与换令牌走同一出口且隔离旧号 Cookie。";
         OauthStatusOk = false;
         ShowOAuthLoginPanel = true;
     }
@@ -382,6 +461,7 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         ShowOAuthLoginPanel = false;
         OauthCodeInput = "";
+        OauthDedicatedProxyInput = "";
         OauthStatusText = "";
     }
 
@@ -390,15 +470,91 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         if (_pendingOAuthSession is null)
             BeginOfficialOAuthLogin();
+
+        if (!ClaudeDedicatedProxyParser.TryParse(OauthDedicatedProxyInput, out var parsedDedicated, out var proxyErr))
+        {
+            OauthStatusOk = false;
+            OauthStatusText = $"专属静态代理格式有误：{proxyErr}";
+            return;
+        }
+
         try
         {
+            // 优先使用独立 Profile + 受控代理参数启动 Edge/Chrome，保证网页授权、换 Token 与 CLI 同出口 IP 且不串旧账号 Cookie
+            string? chromiumExe = FindChromiumBrowserExecutable();
+            string? chromiumProxyArg = ResolveChromiumProxyArgument(parsedDedicated);
+            var svc = AppServices.ClaudeCodePlugin;
+
+            if (!string.IsNullOrEmpty(chromiumExe) && !string.IsNullOrEmpty(chromiumProxyArg) && svc is not null && _pendingOAuthSession is not null)
+            {
+                string profileDir = Path.Combine(
+                    svc.ToolDataDirectory,
+                    "oauth-browser",
+                    _pendingOAuthSession.State[..Math.Min(10, _pendingOAuthSession.State.Length)]);
+                Directory.CreateDirectory(profileDir);
+
+                string args = $"--user-data-dir=\"{profileDir}\" --proxy-server=\"{chromiumProxyArg}\" --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\" --no-first-run --no-default-browser-check --new-window \"{OauthAuthorizeUrl}\"";
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = chromiumExe,
+                    Arguments = args,
+                    UseShellExecute = false,
+                });
+                OauthStatusOk = true;
+                OauthStatusText = $"已启动受控代理隔离浏览器（代理：{chromiumProxyArg} · 独立 Cookie 环境）。请完成授权后复制授权码（code#state）粘贴到下方。";
+                return;
+            }
+
             Process.Start(new ProcessStartInfo { FileName = OauthAuthorizeUrl, UseShellExecute = true });
-            OauthStatusText = "已打开系统浏览器，请在页面完成授权后复制授权码（code#state）并粘贴到下方。";
+            OauthStatusOk = false;
+            OauthStatusText = "已打开系统默认浏览器（未启用隔离代理窗口）。请务必确认当前浏览器代理节点与本软件出口完全一致，避免授权与换令牌 IP 跨区跳变。";
         }
         catch (Exception ex)
         {
+            OauthStatusOk = false;
             OauthStatusText = $"打开浏览器失败：{ex.Message}，请点击「复制链接」手动打开。";
         }
+    }
+
+    private static string? FindChromiumBrowserExecutable()
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new[]
+        {
+            Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe"),
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static string? ResolveChromiumProxyArgument(ParsedDedicatedProxy? dedicated)
+    {
+        // Chromium --proxy-server 不支持内联账密：本地混合监控桥本身免账密且能自动代理任意带账密上游，优先选用
+        if (dedicated is not null && string.IsNullOrEmpty(dedicated.Username))
+            return $"{dedicated.Scheme}://{dedicated.Host}:{dedicated.Port}";
+
+        if (AppServices.Proxy?.State == Core.Proxy.Controller.ProxyState.Started
+            && AppServices.Proxy.ActiveRelayPort is int relayPort and > 0)
+        {
+            return $"http://127.0.0.1:{relayPort}";
+        }
+
+        var up = AppServices.Config?.Proxy?.Upstream;
+        if (up is not null && !string.IsNullOrWhiteSpace(up.Host) && up.Port is > 0 and <= 65535 && string.IsNullOrEmpty(up.Username))
+        {
+            string scheme = string.Equals(up.Type?.Trim(), "http", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(up.Type?.Trim(), "https", StringComparison.OrdinalIgnoreCase)
+                ? "http"
+                : "socks5";
+            return $"{scheme}://{up.Host.Trim()}:{up.Port}";
+        }
+
+        return null;
     }
 
     [RelayCommand]
@@ -424,7 +580,7 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
         if (svc is null || IsExchangingOAuth) return;
         if (_pendingOAuthSession is null)
         {
-            OauthStatusText = "授权会话已过期，请重新点击「OAuth 浏览器登录」生成新链接。";
+            OauthStatusText = "授权会话已过期，请重新点击「OAuth 授权」生成新链接。";
             OauthStatusOk = false;
             return;
         }
@@ -434,15 +590,33 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
             OauthStatusOk = false;
             return;
         }
+        if (!ClaudeDedicatedProxyParser.TryParse(OauthDedicatedProxyInput, out _, out var proxyErr))
+        {
+            OauthStatusText = $"专属静态代理格式有误：{proxyErr}";
+            OauthStatusOk = false;
+            return;
+        }
 
         IsExchangingOAuth = true;
-        OauthStatusText = "正在经出站网络向 console.anthropic.com 换取 OAuth 令牌…";
+        var outOpts = AppServices.GetClaudeOfficialOutboundProxyOptions(OauthDedicatedProxyInput);
+        var routeDesc = outOpts.DescribeEffectiveRoute();
+        OauthStatusText = $"正在经受控出站通道（{routeDesc.ShortLabel}）向 console.anthropic.com 换取 OAuth 令牌…";
         OauthStatusOk = false;
         try
         {
-            var http = GoogleApiClientFactory.GetClient(AppServices.GetSelfProxyOptions());
+            if (!string.IsNullOrWhiteSpace(OauthDedicatedProxyInput))
+                AppServices.ApplyClaudeAccountUpstreamIfNeeded(OauthDedicatedProxyInput);
+
+            var managedProxyUrl = AppServices.ResolveClaudeManagedProxyEnvUrl(OauthDedicatedProxyInput);
+            var http = GoogleApiClientFactory.GetClient(outOpts);
             var result = await ClaudeCodeNetworkService
-                .ExchangeOAuthCodeAsync(_pendingOAuthSession, OauthCodeInput, svc, http)
+                .ExchangeOAuthCodeAsync(
+                    _pendingOAuthSession,
+                    OauthCodeInput,
+                    svc,
+                    http,
+                    dedicatedProxyAddress: string.IsNullOrWhiteSpace(OauthDedicatedProxyInput) ? null : OauthDedicatedProxyInput.Trim(),
+                    officialManagedProxyUrl: managedProxyUrl)
                 .ConfigureAwait(true);
 
             OauthStatusOk = result.Success;
@@ -453,6 +627,7 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
             {
                 _pendingOAuthSession = null;
                 OauthCodeInput = "";
+                OauthDedicatedProxyInput = "";
                 ShowOAuthLoginPanel = false;
                 var latest = svc.LoadSettings();
                 RefreshCurrentAccountState();
@@ -697,7 +872,14 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
             // 若保存的是当前正在使用的配置档，立即同步写入 ~/.claude/settings.json
             var currentState = svc.InspectCurrentAccountState();
             if (svc.IsProfileActuallyActive(profile, currentState))
-                svc.ApplyProviderProfile(profile);
+            {
+                var activeAcc = cfg.OfficialAccounts.FirstOrDefault(a =>
+                    string.Equals(a.Id, cfg.ActiveOfficialAccountId, StringComparison.OrdinalIgnoreCase));
+                var managedProxyUrl = profile.IsOfficialSubscription
+                    ? AppServices.ResolveClaudeManagedProxyEnvUrl(activeAcc?.DedicatedProxyAddress)
+                    : null;
+                svc.ApplyProviderProfile(profile, managedProxyUrl);
+            }
 
             RefreshCurrentAccountState();
             RebuildProvidersList(svc.LoadSettings());
@@ -765,7 +947,15 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null || row is null) return;
-        var (ok, msg) = svc.ApplyProviderProfile(row.Profile);
+        string? managedProxyUrl = null;
+        if (row.Profile.IsOfficialSubscription)
+        {
+            var cfg = svc.LoadSettings();
+            var activeAcc = cfg.OfficialAccounts.FirstOrDefault(a =>
+                string.Equals(a.Id, cfg.ActiveOfficialAccountId, StringComparison.OrdinalIgnoreCase));
+            managedProxyUrl = AppServices.ResolveClaudeManagedProxyEnvUrl(activeAcc?.DedicatedProxyAddress);
+        }
+        var (ok, msg) = svc.ApplyProviderProfile(row.Profile, managedProxyUrl);
         _toast?.Invoke(msg);
         if (ok)
         {
@@ -832,7 +1022,16 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
     {
         var svc = AppServices.ClaudeCodePlugin;
         if (svc is null || row is null) return;
-        var (ok, msg) = svc.SwitchOfficialAccount(row.Id);
+
+        // 1. 若进程代理运行中，零内核空窗热切本地中转桥至该账号专属静态代理（或恢复全局上游）
+        var (switchedUpstream, upstreamSummary) = AppServices.ApplyClaudeAccountUpstreamIfNeeded(row.Snapshot.DedicatedProxyAddress);
+
+        // 2. 原子切换凭据 + 独立 64 位 userID 设备指纹 + statsig 遥测目录 + settings.json 托管代理锁定
+        var managedProxyUrl = AppServices.ResolveClaudeManagedProxyEnvUrl(row.Snapshot.DedicatedProxyAddress);
+        var (ok, msg) = svc.SwitchOfficialAccount(row.Id, managedProxyUrl);
+        if (ok && switchedUpstream)
+            msg += $" · 代理已热切至 {upstreamSummary}";
+
         _toast?.Invoke(msg);
         if (ok)
         {
@@ -841,6 +1040,65 @@ public partial class ClaudeCodeViewModel : ObservableObject, IDisposable
             RebuildOfficialAccountsList(cfg);
             RebuildProvidersList(cfg);
         }
+    }
+
+    [RelayCommand]
+    private void RegenerateAccountFingerprint(ClaudeOfficialAccountRowVm? row)
+    {
+        var svc = AppServices.ClaudeCodePlugin;
+        if (svc is null || row is null) return;
+        var (ok, msg, _) = svc.RegenerateAccountFingerprint(row.Id);
+        _toast?.Invoke(msg);
+        if (ok)
+        {
+            var cfg = svc.LoadSettings();
+            RefreshCurrentAccountState();
+            RebuildOfficialAccountsList(cfg);
+        }
+    }
+
+    [RelayCommand]
+    private void BeginEditAccountProxy(ClaudeOfficialAccountRowVm? row)
+    {
+        if (row is null) return;
+        EditingAccountProxyId = row.Id;
+        EditingAccountProxyLabel = row.Label;
+        EditingAccountProxyAddress = row.Snapshot.DedicatedProxyAddress ?? "";
+        ShowAccountProxyEditor = true;
+    }
+
+    [RelayCommand]
+    private void CancelAccountProxy()
+    {
+        ShowAccountProxyEditor = false;
+        EditingAccountProxyId = "";
+        EditingAccountProxyLabel = "";
+        EditingAccountProxyAddress = "";
+    }
+
+    [RelayCommand]
+    private void SaveAccountProxy()
+    {
+        var svc = AppServices.ClaudeCodePlugin;
+        if (svc is null || string.IsNullOrWhiteSpace(EditingAccountProxyId)) return;
+
+        var (ok, msg) = svc.UpdateAccountDedicatedProxy(EditingAccountProxyId, EditingAccountProxyAddress);
+        _toast?.Invoke(msg);
+        if (!ok) return;
+
+        var cfg = svc.LoadSettings();
+        // 若正在编辑的是当前激活账号，立即热切进程代理并同步 settings.json 托管代理出口
+        if (string.Equals(cfg.ActiveOfficialAccountId, EditingAccountProxyId, StringComparison.OrdinalIgnoreCase))
+        {
+            var updatedAcc = cfg.OfficialAccounts.FirstOrDefault(a =>
+                string.Equals(a.Id, EditingAccountProxyId, StringComparison.OrdinalIgnoreCase));
+            AppServices.ApplyClaudeAccountUpstreamIfNeeded(updatedAcc?.DedicatedProxyAddress);
+            var managedUrl = AppServices.ResolveClaudeManagedProxyEnvUrl(updatedAcc?.DedicatedProxyAddress);
+            svc.SyncOfficialProxyEnv(managedUrl);
+        }
+
+        RebuildOfficialAccountsList(cfg);
+        CancelAccountProxy();
     }
 
     [RelayCommand]

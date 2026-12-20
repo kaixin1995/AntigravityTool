@@ -254,6 +254,7 @@ public class ProxyController : IDisposable
     public bool IsHttpRelayActive { get { lock (_engineGate) return _relayBridge?.IsHttpRelay == true; } }
     public bool IsDnsTcpRelayActive { get { lock (_engineGate) return _relayBridge?.IsDnsTcpRelay == true; } }
     public DateTimeOffset? LastStartedAt { get { lock (_gate) return _lastStartedAt; } }
+    public UpstreamSettings? ActiveUpstream { get { lock (_gate) return _activeProfile?.Upstream; } }
 
     public ProxyState State
     {
@@ -421,6 +422,135 @@ public class ProxyController : IDisposable
             }
         }
         SetState(ProxyState.Stopped, "");
+    }
+
+    /// <summary>
+    /// 零内核空窗期无缝切换上游代理（用于“一账号一静态出口”切号联动）：
+    /// 当本地混合中转桥运行中时，原地原子热更新中转桥的上游目标并切断旧存量长连接，
+    /// 全程不卸载 netfilter2 内核驱动（绝不调用 aio_free），彻底杜绝切换瞬间直连漏包。
+    /// </summary>
+    public void SwitchUpstream(UpstreamSettings newUpstream)
+    {
+        if (string.IsNullOrWhiteSpace(newUpstream.Host))
+            throw new ArgumentException("上游代理地址为空", nameof(newUpstream));
+        if (newUpstream.Port is <= 0 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(newUpstream), "上游代理端口必须在 1~65535 之间");
+
+        ActiveProfile? profile;
+        lock (_gate)
+        {
+            if (_state != ProxyState.Started || _activeProfile is null)
+                return;
+            profile = _activeProfile;
+        }
+
+        if (string.Equals(profile.Upstream.Host, newUpstream.Host, StringComparison.OrdinalIgnoreCase)
+            && profile.Upstream.Port == newUpstream.Port
+            && string.Equals(profile.Upstream.Username ?? "", newUpstream.Username ?? "", StringComparison.Ordinal)
+            && string.Equals(profile.Upstream.Password ?? "", newUpstream.Password ?? "", StringComparison.Ordinal)
+            && string.Equals(profile.Upstream.NormalizedScheme, newUpstream.NormalizedScheme, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        string newIp = ResolveUpstream(newUpstream.Host);
+        var resolved = newUpstream with { Host = newIp };
+
+        lock (_engineGate)
+        {
+            if (_relayBridge is { IsAcceptLoopAlive: true })
+            {
+                var filters = profile.Filters;
+                bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy
+                    && (filters.UseLocalDnsBridge || newUpstream.IsHttp || _connectionTracker is not null);
+                string dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
+                int dnsPortInt = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp : 53;
+
+                _relayBridge.UpdateTarget(
+                    resolved,
+                    enableDnsOverTcp: useDnsTcpRelay,
+                    primaryDnsHost: dnsHost,
+                    primaryDnsPort: dnsPortInt,
+                    displayUpstreamHost: newUpstream.Host);
+                // 切断旧账号/旧上游的存量 TCP 连接，防止复用到旧出口 IP；本地监听端口与内核驱动零中断
+                _relayBridge.DisconnectAllActiveConnections();
+            }
+            else
+            {
+                try { _aio.Free(); } catch { /* ignore */ }
+                newIp = InitializeEngineLocked(newUpstream, profile.Filters, profile.Handle, profile.Bypass);
+            }
+        }
+
+        lock (_gate)
+        {
+            if (_activeProfile is not null)
+                _activeProfile = _activeProfile with { Upstream = newUpstream, ResolvedUpstreamIp = newIp };
+        }
+
+        var msg = $"已无缝切换上游 → {newUpstream.NormalizedScheme.ToUpperInvariant()} {newUpstream.Host}:{newUpstream.Port}";
+        SetHealthMessage(msg);
+        AppLog.Info($"[进程代理] {msg}");
+        WakeWatchdog();
+    }
+
+    /// <summary>
+    /// 热重载拦截规则：保留本地混合中转桥监听端口持续存活（不断开已绑定代理环境变量的客户端通道），
+    /// 避免 Stop() + Start() 销毁桥端口导致的连接被拒与更长空窗期。
+    /// </summary>
+    public void ReloadRules(
+        UpstreamSettings upstream,
+        FilterSettings filters,
+        IReadOnlyList<string> handle,
+        IReadOnlyList<string> bypass)
+    {
+        if (!_isAdministrator())
+            throw new UnauthorizedAccessException("进程代理需要管理员权限（拦截系统网络流量必须提权）");
+        if (string.IsNullOrWhiteSpace(upstream.Host))
+            throw new ArgumentException("上游代理地址为空");
+        if (upstream.Port is <= 0 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(upstream), "上游代理端口必须在 1~65535 之间");
+
+        bool autoReconnect;
+        lock (_gate)
+        {
+            if (_state != ProxyState.Started || _activeProfile is null)
+            {
+                autoReconnect = _activeProfile?.AutoReconnect ?? true;
+                goto FallbackFullRestart;
+            }
+            autoReconnect = _activeProfile.AutoReconnect;
+        }
+
+        string resolvedIp;
+        lock (_engineGate)
+        {
+            bool preserveBridge = _relayBridge is { IsAcceptLoopAlive: true };
+            if (preserveBridge)
+                _relayBridge!.DisconnectAllActiveConnections();
+            else
+                DisposeBridgesLocked();
+
+            try { _aio.Free(); } catch { /* ignore */ }
+
+            resolvedIp = InitializeEngineLocked(
+                upstream, filters, handle, bypass,
+                reuseHealthyRelayBridge: preserveBridge);
+        }
+
+        lock (_gate)
+        {
+            _activeProfile = new ActiveProfile(
+                upstream, filters, handle.ToList(), bypass.ToList(), autoReconnect, resolvedIp);
+        }
+
+        AppLog.Info($"[进程代理] 热重载内核规则完成（Handle {handle.Count} 条 / Bypass {bypass.Count} 条，中转桥端口保持 {ActiveRelayPort?.ToString() ?? "直连"}）");
+        WakeWatchdog();
+        return;
+
+    FallbackFullRestart:
+        Stop();
+        Start(upstream, filters, handle, bypass, autoReconnect);
     }
 
     /// <summary>
@@ -599,6 +729,13 @@ public class ProxyController : IDisposable
                 if (ct.IsCancellationRequested) break;
 
                 if (State is ProxyState.Stopped or ProxyState.Stopping) break;
+
+                // 同步外部 SwitchUpstream / ReloadRules 原子更新后的最新活动配置，防止看门狗沿用旧上游引发误重连
+                lock (_gate)
+                {
+                    if (_activeProfile is not null)
+                        currentProfile = _activeProfile;
+                }
 
                 bool forceRecycle = _forceRecycleFlag;
                 _forceRecycleFlag = false;

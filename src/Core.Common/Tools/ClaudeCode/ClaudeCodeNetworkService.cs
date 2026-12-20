@@ -23,6 +23,7 @@ public static class ClaudeCodeNetworkService
     public const string OfficialTokenEndpoint = "https://console.anthropic.com/v1/oauth/token";
     public const string OfficialRedirectUri = "https://console.anthropic.com/oauth/code/callback";
     public const string OfficialScopes = "org:create_api_key user:profile user:inference";
+    public const string OfficialCliUserAgent = "claude-cli/2.1.76 (external, cli)";
 
     /// <summary>生成一组标准的 PKCE (S256) Claude 官方 OAuth 授权链接与校验上下文。</summary>
     public static ClaudeOAuthSession CreateOAuthSession()
@@ -98,7 +99,9 @@ public static class ClaudeCodeNetworkService
         string rawCodeInput,
         ClaudeCodePluginService pluginService,
         HttpClient httpClient,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? dedicatedProxyAddress = null,
+        string? officialManagedProxyUrl = null)
     {
         var (code, state) = ParseAuthorizationCodeInput(rawCodeInput, session.State);
         if (string.IsNullOrWhiteSpace(code))
@@ -121,6 +124,7 @@ public static class ClaudeCodeNetworkService
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
             };
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            req.Headers.TryAddWithoutValidation("User-Agent", OfficialCliUserAgent);
 
             using var resp = await httpClient.SendAsync(req, ct).ConfigureAwait(false);
             var respText = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -178,7 +182,14 @@ public static class ClaudeCodeNetworkService
                 };
             }
 
-            var saved = pluginService.ImportOfficialOAuthCredentials(credentialsDoc.ToJsonString(JsonOpts.Default), oauthAccountNode, email, orgName, subscriptionType);
+            var saved = pluginService.ImportOfficialOAuthCredentials(
+                credentialsDoc.ToJsonString(JsonOpts.Default),
+                oauthAccountNode,
+                email,
+                orgName,
+                subscriptionType,
+                dedicatedProxyAddress,
+                officialManagedProxyUrl);
             return new ClaudeOAuthExchangeResult(
                 true,
                 $"OAuth 认证成功！已登录并保存账号「{saved.Label}」",
@@ -261,9 +272,14 @@ public static class ClaudeCodeNetworkService
         HttpClient httpClient,
         CancellationToken ct = default)
     {
-        var baseUrl = profile.IsOfficialSubscription
-            ? "https://api.anthropic.com"
-            : NormalizeBaseUrl(profile.BaseUrl);
+        if (profile.IsOfficialSubscription)
+        {
+            return new ClaudeProviderTestResult(
+                false, 0, null, null,
+                "官方订阅模式无需发送 API Key 探活请求（为保护原装 CLI TLS 指纹，请在「连接监控」页检测真实代理出口）");
+        }
+
+        var baseUrl = NormalizeBaseUrl(profile.BaseUrl);
 
         if (string.IsNullOrEmpty(baseUrl))
             return new ClaudeProviderTestResult(false, 0, null, null, "✗ 请先填写有效的 Base URL");

@@ -47,7 +47,8 @@ public sealed class ClaudeProviderProfile
         Id = "official",
         Name = "Anthropic 官方订阅 (Pro / Max)",
         IsOfficialSubscription = true,
-        Note = "使用 Claude Code 原生 OAuth 登录与 5H / 周配额池，支持原生余量监控",
+        DisableNonessentialTraffic = true,
+        Note = "使用 Claude Code 原生 OAuth 登录与 5H / 周配额池，默认关闭非必要后台遥测",
     };
 
     /// <summary>按上下文模式返回最终写入 ANTHROPIC_MODEL 的字符串。</summary>
@@ -139,6 +140,9 @@ public sealed class ClaudeCodeEnhancementSettings
     /// <summary>当前激活的官方账号快照 ID（可选）。</summary>
     public string? ActiveOfficialAccountId { get; set; }
 
+    /// <summary>官方订阅模式下自动在 ~/.claude/settings.json 锁定托管代理环境变量（防 npm 版与重连空窗期直连裸奔）。</summary>
+    public bool LockOfficialProxyEnv { get; set; } = true;
+
     public void EnsureDefaults()
     {
         Providers ??= new List<ClaudeProviderProfile>();
@@ -149,6 +153,24 @@ public sealed class ClaudeCodeEnhancementSettings
             || !Providers.Any(p => string.Equals(p.Id, ActiveProviderId, StringComparison.OrdinalIgnoreCase)))
         {
             ActiveProviderId = Providers[0].Id;
+        }
+
+        // 确保每个官方账号都拥有合法且互不重复的 64 位设备指纹 userID 与匿名标识
+        var usedUserIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var acc in OfficialAccounts)
+        {
+            if (!ClaudeCodePluginService.IsValidClaudeDeviceUserId(acc.DeviceUserId)
+                || !usedUserIds.Add(acc.DeviceUserId!))
+            {
+                string fresh;
+                do
+                {
+                    fresh = ClaudeCodePluginService.GenerateClaudeDeviceUserId();
+                } while (!usedUserIds.Add(fresh));
+                acc.DeviceUserId = fresh;
+            }
+            if (string.IsNullOrWhiteSpace(acc.AnonymousId))
+                acc.AnonymousId = ClaudeCodePluginService.GenerateClaudeAnonymousId();
         }
     }
 }
@@ -168,6 +190,136 @@ public sealed class ClaudeOfficialAccountSnapshot
 
     /// <summary>备份自 ~/.claude.json 的 oauthAccount 节点原文。</summary>
     public string? OAuthAccountNodeJson { get; set; }
+
+    /// <summary>该官方账号专属的 64 位小写 hex 设备指纹（对应 ~/.claude.json 根级 userID，防止多号同机连坐）。</summary>
+    public string? DeviceUserId { get; set; }
+
+    /// <summary>该官方账号专属的匿名遥测标识（对应 ~/.claude.json 根级 anonymousId）。</summary>
+    public string? AnonymousId { get; set; }
+
+    /// <summary>该官方账号绑定的专属静态出口代理地址（可选，支持 socks5:// 或 http:// 含可选账密）。</summary>
+    public string? DedicatedProxyAddress { get; set; }
+}
+
+/// <summary>解析后的单账号专属静态代理端点。</summary>
+public sealed record ParsedDedicatedProxy(
+    string Scheme,
+    string Host,
+    int Port,
+    string Username,
+    string Password)
+{
+    public bool IsHttp => string.Equals(Scheme, "http", StringComparison.OrdinalIgnoreCase);
+
+    public string NormalizedEnvUrl
+    {
+        get
+        {
+            string formattedHost = Host.Contains(':') && !Host.StartsWith('[') ? $"[{Host}]" : Host;
+            if (string.IsNullOrEmpty(Username))
+                return $"{Scheme}://{formattedHost}:{Port}";
+            return $"{Scheme}://{Uri.EscapeDataString(Username)}:{Uri.EscapeDataString(Password)}@{formattedHost}:{Port}";
+        }
+    }
+
+    public string DisplaySummary
+    {
+        get
+        {
+            string proto = Scheme.ToUpperInvariant();
+            return string.IsNullOrEmpty(Username)
+                ? $"{proto} {Host}:{Port}"
+                : $"{proto} {Username}@{Host}:{Port}";
+        }
+    }
+}
+
+/// <summary>账号专属静态代理地址解析与规范化校验器。</summary>
+public static class ClaudeDedicatedProxyParser
+{
+    public static bool TryParse(string? raw, out ParsedDedicatedProxy? proxy, out string? error)
+    {
+        proxy = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        var trimmed = raw.Trim();
+        var candidate = trimmed.Contains("://", StringComparison.Ordinal)
+            ? trimmed
+            : "socks5://" + trimmed;
+
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+        {
+            error = "代理地址格式无效，请使用 socks5://host:port 或 http://host:port";
+            return false;
+        }
+
+        string normalizedScheme;
+        switch (uri.Scheme.ToLowerInvariant())
+        {
+            case "socks5":
+            case "socks5h":
+            case "socks":
+                normalizedScheme = "socks5";
+                break;
+            case "http":
+            case "https":
+                normalizedScheme = "http";
+                break;
+            default:
+                error = "仅支持 socks5:// 或 http:// 代理协议";
+                return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(uri.Host))
+        {
+            error = "代理主机地址不能为空";
+            return false;
+        }
+
+        if (uri.Port is <= 0 or > 65535 || uri.IsDefaultPort && !HasExplicitPort(candidate))
+        {
+            error = "请显式指定 1~65535 范围内的代理端口";
+            return false;
+        }
+
+        string user = "";
+        string pass = "";
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            int colon = uri.UserInfo.IndexOf(':');
+            if (colon >= 0)
+            {
+                user = Uri.UnescapeDataString(uri.UserInfo[..colon]);
+                pass = Uri.UnescapeDataString(uri.UserInfo[(colon + 1)..]);
+            }
+            else
+            {
+                user = Uri.UnescapeDataString(uri.UserInfo);
+            }
+        }
+
+        var cleanHost = uri.Host.Trim('[', ']');
+        proxy = new ParsedDedicatedProxy(normalizedScheme, cleanHost, uri.Port, user, pass);
+        return true;
+    }
+
+    private static bool HasExplicitPort(string candidate)
+    {
+        int schemeEnd = candidate.IndexOf("://", StringComparison.Ordinal);
+        string authority = schemeEnd >= 0 ? candidate[(schemeEnd + 3)..] : candidate;
+        int slash = authority.IndexOf('/');
+        if (slash >= 0) authority = authority[..slash];
+        int at = authority.LastIndexOf('@');
+        if (at >= 0) authority = authority[(at + 1)..];
+        if (authority.StartsWith('['))
+        {
+            int close = authority.IndexOf(']');
+            return close > 0 && close + 1 < authority.Length && authority[close + 1] == ':';
+        }
+        return authority.Contains(':');
+    }
 }
 
 /// <summary>当前本机 Claude Code 实际登录与配置状态探测结果。</summary>
@@ -182,7 +334,8 @@ public sealed record ClaudeCurrentAccountInfo(
     string? OfficialOrg,
     string? SubscriptionType,
     string? ActiveBaseUrl,
-    string? ActiveModel);
+    string? ActiveModel,
+    string? ActiveDeviceUserId = null);
 
 /// <summary>由 Claude Code statusLine 助手原子回传的实时遥测与配额快照。</summary>
 public sealed class ClaudeLiveTelemetrySnapshot

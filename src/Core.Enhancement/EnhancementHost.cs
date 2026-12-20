@@ -110,6 +110,8 @@ public sealed class EnhancementHost : IAsyncDisposable
     private bool _settingsHooked;
     private bool _portReachable;
     private bool _everReached;
+    private bool _everConnectedWindow;
+    private bool _notifiedLostAfterConnect;
     private string _lastMissingPortReason = "";
     private string _lastUnavailableLogReason = "";
     private IReadOnlyList<PageTargetInfo> _pageTargets = Array.Empty<PageTargetInfo>();
@@ -131,6 +133,9 @@ public sealed class EnhancementHost : IAsyncDisposable
 
     /// <summary>调试端口不可用（客户端未带调试端口运行）时触发，message 为原因。</summary>
     public event Action<string>? DebugPortMissing;
+
+    /// <summary>曾成功接入过客户端主窗口，但随后调试端口文件消失（常见于客户端自动更新自重启丢失调试参数）时触发一次。</summary>
+    public event Action<string>? DebugPortLostAfterConnect;
 
     public EnhancementStatus Status { get { lock (_gate) return _status; } }
 
@@ -372,7 +377,8 @@ public sealed class EnhancementHost : IAsyncDisposable
             if (Volatile.Read(ref _stopped) != 0) return;
             if (!TryReadDebugPort(out int port, out string portError))
             {
-                HandleDebugPortUnavailable(portError);
+                await DropAllSessionsAsync().ConfigureAwait(false);
+                HandleDebugPortUnavailable(portError, portFileMissing: true);
                 return;
             }
             var targets = await ListTargetsAsync(port, ct).ConfigureAwait(false);
@@ -411,6 +417,15 @@ public sealed class EnhancementHost : IAsyncDisposable
                 }
                 catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
+                    if (session is not null
+                        && session.Client.IsConnected
+                        && error is CdpException
+                        && error.Message.Contains("超时", StringComparison.Ordinal)
+                        && ++session.ConsecutiveMaintainTimeouts < 2)
+                    {
+                        AppLog.Debug($"[enhancement] 窗口健康检查瞬时超时（{session.ConsecutiveMaintainTimeouts}/2），保留连接待下轮复检：{error.Message}");
+                        continue;
+                    }
                     await DropClientAsync(target.Id, FindClient(target.Id)).ConfigureAwait(false);
                     Report(error.Message);
                 }
@@ -456,7 +471,7 @@ public sealed class EnhancementHost : IAsyncDisposable
         }
     }
 
-    private void HandleDebugPortUnavailable(string reason)
+    private void HandleDebugPortUnavailable(string reason, bool portFileMissing = false)
     {
         _portReachable = false;
         Report("等待 Antigravity 本地调试接口");
@@ -472,6 +487,20 @@ public sealed class EnhancementHost : IAsyncDisposable
             _lastMissingPortReason = reason;
             DebugPortMissing?.Invoke(reason);
         }
+        if (_everConnectedWindow && portFileMissing && !_notifiedLostAfterConnect)
+        {
+            _notifiedLostAfterConnect = true;
+            DebugPortLostAfterConnect?.Invoke(reason);
+        }
+    }
+
+    private async Task DropAllSessionsAsync()
+    {
+        foreach (var client in ClientsWhere(_ => true))
+            await DropClientAsync(client.TargetId, client).ConfigureAwait(false);
+        foreach (var swarm in SwarmsWhere(_ => true))
+            await DropSwarmAsync(swarm.TargetId, swarm).ConfigureAwait(false);
+        _pageTargets = Array.Empty<PageTargetInfo>();
     }
 
     private async Task AttachAsync(TargetInfo target, CancellationToken ct)
@@ -523,6 +552,8 @@ public sealed class EnhancementHost : IAsyncDisposable
             var result = await client.EvaluateAsync(source, ct: ct).ConfigureAwait(false);
             if (result.ExceptionText is { Length: > 0 } exception) throw new CdpException(exception);
             session.LastInjectAt = Now;
+            _everConnectedWindow = true;
+            _notifiedLostAfterConnect = false;
             Report("已接入原生输入框");
         }
         catch
@@ -539,6 +570,7 @@ public sealed class EnhancementHost : IAsyncDisposable
         if (session.ScopeBridgeGate.CurrentCount == 0) return;
 
         var info = await EvaluateHealthAsync(session, ct).ConfigureAwait(false);
+        session.ConsecutiveMaintainTimeouts = 0;
         session.LastHealthy = info.Healthy;
         if (info.CompatibilityError.Length > 0) session.CompatibilityError = info.CompatibilityError;
         else if (info.Healthy) session.CompatibilityError = "";
@@ -984,6 +1016,7 @@ public sealed class EnhancementHost : IAsyncDisposable
         public string CompatibilityError { get; set; } = "";
         public bool LastHealthy { get; set; }
         public int FailedBoots { get; set; }
+        public int ConsecutiveMaintainTimeouts { get; set; }
         public DateTimeOffset LastInjectAt { get; set; } = DateTimeOffset.MinValue;
     }
 

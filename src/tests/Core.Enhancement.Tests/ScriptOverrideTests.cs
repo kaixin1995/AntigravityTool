@@ -90,16 +90,19 @@ public class ScriptOverrideTests
             var result = await syncer.SyncAsync(dir);
             Assert.Equal("2.88.1", result.Version);
             Assert.Equal("v2.88.1", result.Tag);
-            Assert.Equal(11, result.FileCount);
+            Assert.Equal(8, result.FileCount);
             Assert.True(File.Exists(Path.Combine(dir, "override-meta.json")));
 
             var info = InjectionBundle.GetOverrideInfo(dir);
             Assert.True(info.IsActive);
             Assert.Equal("2.88.1", info.EffectiveVersion);
-            Assert.Equal(11, info.OverriddenFiles.Count);
+            Assert.Equal(8, info.OverriddenFiles.Count);
 
+            // 模拟旧版本热覆盖目录残留的已废弃文件，验证一键清除会一并清理
+            File.WriteAllText(Path.Combine(dir, "native-panels.js"), "// legacy\n", Encoding.UTF8);
             int cleared = UpstreamScriptSyncer.ClearOverrides(dir);
-            Assert.Equal(12, cleared); // 11 scripts + override-meta.json
+            Assert.Equal(10, cleared); // 8 scripts + 1 legacy deprecated + override-meta.json
+            Assert.False(File.Exists(Path.Combine(dir, "native-panels.js")));
             Assert.False(InjectionBundle.GetOverrideInfo(dir).IsActive);
         }
         finally { TestSupport.DeleteDirectory(dir); }

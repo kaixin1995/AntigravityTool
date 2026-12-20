@@ -21,10 +21,11 @@ public sealed record ResolvedScriptBundle(
     IReadOnlyDictionary<string, string> Sources);
 
 /// <summary>
-/// 内嵌注入脚本：上游 agy-powertools 的 lib/ 脚本原样内嵌（见同目录 README.md）。
-/// 这里只按上游 native-host.mjs 的 nativeSource() / swarmI18nSource() 规则拼接，并把换行统一成 LF；
-/// 不改动任何脚本内容，升级时整文件覆盖即可。
-/// 同时支持可选的外部热覆盖目录（scripts-override），便于客户端升级后免重新编译快速适配。
+/// 内嵌注入脚本：精简去脆弱化版（8 个核心脚本，见同目录 README.md）。
+/// 拼接策略采用两级解耦启动：第一级零依赖独立启动界面汉化（native-i18n.js），
+/// 第二级在 React 就绪后以纯原生 React 组件启动底栏圆环/速度/限额/360° 流光与侧边栏运行态着色，
+/// 彻底摆脱客户端内部混淆符号硬绑定与 createFileRoute 死锁。
+/// 同时支持可选的外部热覆盖目录（scripts-override），便于免重新编译快速调试。
 /// </summary>
 public static class InjectionBundle
 {
@@ -32,25 +33,21 @@ public static class InjectionBundle
     /// 内嵌脚本版本。必须与 native-client.js / native-ui.js 开头写死的 version 字面量相同，
     /// 否则页面永远不会报告 healthy，宿主会不停重注入。更新脚本后由测试提醒同步此值。
     /// </summary>
-    public const string Version = "2.17.0";
+    public const string Version = "2.18.0";
 
-    /// <summary>上游脚本通过解构参数拿到内部绑定时使用的别名，顺序不能变。</summary>
-    private static readonly string[] Aliases =
-    {
-        "B", "HC", "IC", "JC", "KC", "GC", "Uy", "XP", "UP", "TP", "VP", "dq", "k0", "Sy", "kT", "lT",
-        "mT", "nT", "um", "HU", "I", "tc", "Wb", "IJ", "LN", "VD", "Wz", "YF", "MUa", "Gy", "Shd",
-    };
+    /// <summary>注入脚本通过解构参数接收的可选绑定别名（核心功能已零混淆符号硬依赖，仅保留 React 引用 B）。</summary>
+    private static readonly string[] Aliases = { "B" };
 
-    /// <summary>原样内嵌的脚本（按注入顺序）。</summary>
+    /// <summary>核心运行时脚本（native-i18n.js 独立前置启动，native-client.js 与 native-ui.js 在 React 就绪后启动）。</summary>
     public static readonly string[] ScriptFiles =
     {
-        "native-ssh-paste.mjs", "native-client.js", "native-i18n.js", "calendar-vendor.js", "native-panels.js", "native-ui.js",
+        "native-i18n.js", "native-client.js", "native-ui.js",
     };
 
-    /// <summary>只在脚本头部内联、或需要把 "export function" 换成 "function" 的模块。</summary>
+    /// <summary>只在脚本头部内联、需要把 "export function" 换成 "function" 的纯函数工具模块。</summary>
     private static readonly string[] InlinedModuleFiles = { "dashboard.mjs", "cache.mjs", "account-helpers.mjs", "zh-tw.mjs" };
 
-    private static readonly string[] ExportStrippedFiles = { "dashboard.mjs", "cache.mjs", "account-helpers.mjs", "zh-tw.mjs", "native-ssh-paste.mjs" };
+    private static readonly string[] ExportStrippedFiles = { "dashboard.mjs", "cache.mjs", "account-helpers.mjs", "zh-tw.mjs" };
 
     private const string ResourcePrefix = "Core.Enhancement.Injection.";
 
@@ -134,7 +131,7 @@ public static class InjectionBundle
         var sources = bundle.Sources;
         string namesJson = JsonSerializer.Serialize(declaredNames ?? Array.Empty<string>(), Json);
 
-        var sb = new StringBuilder(1_100_000);
+        var sb = new StringBuilder(260_000);
         sb.Append("if(location.origin===").Append(Quote(origin))
           .Append(" && window===window.top && (globalThis.__agyPowertools?.version!==").Append(Quote(bundle.EffectiveVersion))
           .Append("||globalThis.__agyPowertools?.status?.healthy===false) && !globalThis.__agyNativeBootPending){\n")
@@ -147,18 +144,22 @@ public static class InjectionBundle
           .Append("\nglobalThis.__agyToZhTw=toZhTw;\n")
           .Append("globalThis.__agyDashboard={modelIdentity,timestampToMs,resolveWeeklyQuotaWindow,dateRange,summarizeRequests,subscriptionIdentity,cacheObservation,distributionModels,annotateCacheAnomalies};\n")
           .Append("globalThis.__agyAccounts={quotaGroupMeta,accountBucketStatus,summarizeAccountQuota,formatRelativeTime,formatResetCountdown,formatCompactCountdown,accountInitials,selectAutoSwitchCandidate};})();\n")
+          .Append("globalThis.__agyPowertools?.dispose?.();\n")
+          .Append("let __agyBootCancelled=false,__agyI18nTimer=0,__agyBootTimer=0;\n")
+          .Append("globalThis.__agyNativeBootPending=true;\n")
+          .Append("globalThis.__agyPowertools={booting:true,dispose(){__agyBootCancelled=true;clearTimeout(__agyI18nTimer);clearTimeout(__agyBootTimer);delete globalThis.__agyNativeBootPending;globalThis.__agyLocalization?.dispose?.();delete globalThis.__agyPowertools;}};\n")
+          .Append("(function bootI18n(){if(__agyBootCancelled)return;if(!document.body){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bootI18n,{once:true});else __agyI18nTimer=setTimeout(bootI18n,50);return;}try{\n")
+          .Append(sources["native-i18n.js"])
+          .Append("\n}catch(i18nErr){console.error('[agy-powertools] i18n boot error:',i18nErr);}})();\n")
           .Append(sources["native-bindings.js"])
-          .Append("\nglobalThis.__agyNativeBootPending=true;\n")
-          .Append("(function boot(){if(!document.head||!document.body||!globalThis.ReactDOM?.createRoot||!globalThis.createFileRoute){setTimeout(boot,100);return;}const finish=resolved=>{globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;try{delete globalThis.__agyScopeExports;}catch{}(function({")
-          .Append(string.Join(",", Aliases))
-          .Append("}){\n");
-        foreach (var name in ScriptFiles)
-        {
-            sb.Append(sources[name]).Append('\n');
-        }
-        sb.Append("})(resolved.bindings);};const tryResolve=()=>{globalThis.__agyPowertools?.dispose();return globalThis.__agyResolveNativeBindings(")
+          .Append("\n(function boot(){if(__agyBootCancelled)return;if(!document.head||!document.body||!globalThis.React?.createElement||!globalThis.ReactDOM?.createRoot){__agyBootTimer=setTimeout(boot,100);return;}try{const resolved=globalThis.__agyResolveNativeBindings(")
           .Append(namesJson)
-          .Append(");};const callBootHost=(method,extra={})=>new Promise((resolve,reject)=>{if(typeof globalThis.__agyPowertoolsHost!=='function'){reject(new Error('host unavailable'));return;}const reqId=-Math.floor(Math.random()*1e9+1);const prevRecv=globalThis.__agyPowertoolsReceive;let done=false;const cleanup=()=>{clearTimeout(timer);if(globalThis.__agyPowertoolsReceive===bootRecv)globalThis.__agyPowertoolsReceive=prevRecv;};const bootRecv=(id,payload)=>{if(id===reqId){if(done)return;done=true;cleanup();if(payload?.error)reject(new Error(payload.error));else resolve(payload);return;}if(typeof prevRecv==='function')return prevRecv(id,payload);};const timer=setTimeout(()=>{if(!done){done=true;cleanup();reject(new Error(method+' timeout'));}},15000);globalThis.__agyPowertoolsReceive=bootRecv;try{globalThis.__agyPowertoolsHost(JSON.stringify({id:reqId,method,...extra}));}catch(err){if(!done){done=true;cleanup();reject(err);}}});try{finish(tryResolve());delete globalThis.__agyNativeBootPending;}catch(firstError){if(typeof globalThis.__agyPowertoolsHost!=='function'){globalThis.__agyCompatibilityError=firstError.message;console.error(firstError);delete globalThis.__agyNativeBootPending;return;}callBootHost('native.bridgeScope').then(async()=>{const resolved=tryResolve();const hookVars=[resolved.names.resolve,resolved.names.segment,resolved.names.menu,resolved.names.sidebarItems].filter(Boolean);if(hookVars.length){try{await callBootHost('native.installScopeHooks',{names:hookVars});}catch(hookErr){console.warn('[agy-powertools] scope hook install skipped:',hookErr?.message||hookErr);}}finish(resolved);}).catch(err=>{try{delete globalThis.__agyScopeExports;}catch{}globalThis.__agyCompatibilityError=(err&&String(err.message||'').startsWith('Antigravity compatibility:'))?err.message:firstError.message;console.error(firstError,err);}).finally(()=>{delete globalThis.__agyNativeBootPending;});}})();\n")
+          .Append(");globalThis.__agyNativeBindings=resolved.bindings;globalThis.__agyNativeBindingNames=resolved.names;delete globalThis.__agyCompatibilityError;(function({")
+          .Append(string.Join(",", Aliases))
+          .Append("}){\n")
+          .Append(sources["native-client.js"]).Append('\n')
+          .Append(sources["native-ui.js"]).Append('\n')
+          .Append("})(resolved.bindings||{});}catch(err){globalThis.__agyCompatibilityError=err?.message||String(err);console.error('[agy-powertools] boot error:',err);}finally{delete globalThis.__agyNativeBootPending;}})();\n")
           .Append('}');
         return sb.ToString();
     }

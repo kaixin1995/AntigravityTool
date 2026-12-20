@@ -370,6 +370,55 @@ public class ConnectionMonitorTests
         Assert.Contains(composed.Handle, r => r.Source == "Devin (桌面版)" && r.Pattern.Contains("Devin", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void EvaluateClashRouteConsistency_DetectsDirectLeakSplitNodesAndDynamicGroups()
+    {
+        var consistencyHosts = new[] { "api.anthropic.com", "statsig.anthropic.com" };
+
+        // 1. 全部命中同一固定静态节点：零告警
+        var cleanRoutes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude.ai"] = "Claude专线 → 美国静态01 [DOMAIN-SUFFIX:claude.ai]",
+            ["api.anthropic.com"] = "Claude专线 → 美国静态01 [DOMAIN-SUFFIX:anthropic.com]",
+            ["statsig.anthropic.com"] = "Claude专线 → 美国静态01 [DOMAIN-SUFFIX:anthropic.com]",
+        };
+        var (okWarn, _) = AiExitRouteProber.EvaluateClashRouteConsistency("claude.ai", consistencyHosts, cleanRoutes);
+        Assert.False(okWarn);
+
+        // 2. 遥测域名走了 DIRECT 直连：立刻触发直连泄漏告警
+        var directLeakRoutes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude.ai"] = "Claude专线 → 美国静态01",
+            ["api.anthropic.com"] = "Claude专线 → 美国静态01",
+            ["statsig.anthropic.com"] = "DIRECT [Match]",
+        };
+        var (directWarn, directMsg) = AiExitRouteProber.EvaluateClashRouteConsistency("claude.ai", consistencyHosts, directLeakRoutes);
+        Assert.True(directWarn);
+        Assert.Contains("DIRECT", directMsg);
+
+        // 3. 推理域名与遥测域名落到了不同国家节点：触发分流分裂告警
+        var splitRoutes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude.ai"] = "Claude专线 → 美国静态01",
+            ["api.anthropic.com"] = "Claude专线 → 美国静态01",
+            ["statsig.anthropic.com"] = "默认出口 → 香港节点02",
+        };
+        var (splitWarn, splitMsg) = AiExitRouteProber.EvaluateClashRouteConsistency("claude.ai", consistencyHosts, splitRoutes);
+        Assert.True(splitWarn);
+        Assert.Contains("分流不一致", splitMsg);
+
+        // 4. 命中自动测速 / URLTest 动态跳 IP 策略组：触发动态组告警
+        var dynamicRoutes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude.ai"] = "自动选择 (URLTest) → 美国03",
+            ["api.anthropic.com"] = "自动选择 (URLTest) → 美国03",
+            ["statsig.anthropic.com"] = "自动选择 (URLTest) → 美国03",
+        };
+        var (dynWarn, dynMsg) = AiExitRouteProber.EvaluateClashRouteConsistency("claude.ai", consistencyHosts, dynamicRoutes);
+        Assert.True(dynWarn);
+        Assert.Contains("动态跳 IP", dynMsg);
+    }
+
     private static byte[] BuildMinimalTlsClientHello(string serverName)
     {
         byte[] hostBytes = Encoding.ASCII.GetBytes(serverName);

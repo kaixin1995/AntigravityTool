@@ -137,6 +137,11 @@
                                         <TextBlock Text="{Binding StatusBadgeText}" Style="{DynamicResource BadgeText}"
                                                    Foreground="{DynamicResource Brush.Success}"/>
                                     </Border>
+                                    <Border Style="{DynamicResource BadgeWarning}"
+                                            Visibility="{Binding StatusKind, Converter={StaticResource KindWarning}}">
+                                        <TextBlock Text="{Binding StatusBadgeText}" Style="{DynamicResource BadgeText}"
+                                                   Foreground="{DynamicResource Brush.Warning}"/>
+                                    </Border>
                                     <Border Style="{DynamicResource BadgeError}"
                                             Visibility="{Binding StatusKind, Converter={StaticResource KindError}}">
                                         <TextBlock Text="{Binding StatusBadgeText}" Style="{DynamicResource BadgeText}"

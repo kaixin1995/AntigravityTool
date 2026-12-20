@@ -48,8 +48,16 @@ public sealed partial class PlatformExitCardVm : ObservableObject
     {
         if (r.Success)
         {
-            StatusBadgeText = $"{r.LatencyMs} ms";
-            StatusKind = "success";
+            if (r.HasRouteSplitWarning)
+            {
+                StatusBadgeText = "分流告警";
+                StatusKind = "warning";
+            }
+            else
+            {
+                StatusBadgeText = $"{r.LatencyMs} ms";
+                StatusKind = "success";
+            }
             ExitIpDisplay = !string.IsNullOrWhiteSpace(r.ExitIp) ? r.ExitIp : "隧道已连通";
             RegionDisplay = !string.IsNullOrWhiteSpace(r.CountryDisplay)
                 ? (!string.IsNullOrWhiteSpace(r.EdgeColo) ? $"{r.CountryDisplay} · {r.EdgeColo}" : r.CountryDisplay)
@@ -81,6 +89,8 @@ public sealed partial class PlatformExitCardVm : ObservableObject
             tipLines.Add($"公网出口 IP：{r.ExitIp}");
         if (!string.IsNullOrWhiteSpace(r.CountryDisplay))
             tipLines.Add($"出口国家/地区：{r.CountryDisplay}" + (string.IsNullOrWhiteSpace(r.EdgeColo) ? "" : $"（边缘机房 {r.EdgeColo}）"));
+        if (r.HasRouteSplitWarning && !string.IsNullOrWhiteSpace(r.RouteSplitWarning))
+            tipLines.Add($"风控告警：{r.RouteSplitWarning}");
         tipLines.Add($"耗时：{r.LatencyMs} ms");
         tipLines.Add($"状态：{r.StatusMessage}");
         DetailTooltip = string.Join('\n', tipLines);

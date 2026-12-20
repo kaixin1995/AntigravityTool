@@ -157,6 +157,11 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         }
     }
 
+    partial void OnClientRunningChanged(bool value)
+    {
+        if (!_disposed) RefreshStatus();
+    }
+
     partial void OnIsEnabledChanged(bool value)
     {
         if (_suppressWrites) return;
@@ -208,6 +213,13 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
 
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => Tick(), Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
         _timer.Start();
+
+        // 真实运行环境（非单元测试隔离端口文件）下立即探测一次客户端进程状态，消除打开增强页前 10 秒看不到「重启以启用」按钮的盲区
+        if (AppServices.EnhancementPortFileOverride is null
+            && AppServices.EnhancementStatus.State == EnhancementConnectionState.MissingDebugPort)
+        {
+            _ = RefreshClientRunningAsync();
+        }
     }
 
     [RelayCommand]
@@ -250,7 +262,13 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
 
     private void OnHostStatusChanged(EnhancementStatus status) => _ = Application.Current?.Dispatcher.InvokeAsync(() =>
     {
-        if (!_disposed) RefreshStatus();
+        if (_disposed) return;
+        RefreshStatus();
+        if (AppServices.EnhancementPortFileOverride is null
+            && status.State == EnhancementConnectionState.MissingDebugPort)
+        {
+            _ = RefreshClientRunningAsync();
+        }
     });
 
     private void Tick()
@@ -260,6 +278,8 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         RefreshStatus();
         if (_tick % 5 == 0) _ = RefreshClientRunningAsync();
     }
+
+    public Task RefreshClientRunningNowAsync() => RefreshClientRunningAsync();
 
     private async Task RefreshClientRunningAsync()
     {
@@ -304,7 +324,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
                 StatusTitle = "等待 Antigravity";
                 if (ClientRunning)
                 {
-                    StatusDetail = "Antigravity 正在运行，但不是带调试端口启动的。点「重启以启用」会关闭并重新打开它，进行中的对话会中断。";
+                    StatusDetail = "Antigravity 正在运行，但未开启调试端口（常见于客户端自动更新重启或从外部图标打开）。点「重启以启用」即可重新挂载增强（进行中的对话会中断）。";
                     ShowRestartButton = true;
                 }
                 else

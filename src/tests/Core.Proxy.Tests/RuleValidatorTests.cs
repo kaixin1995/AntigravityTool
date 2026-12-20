@@ -358,4 +358,94 @@ public class ProxyRuleComposerTests
         Assert.False(parsed.ProxyCodexCli);
         Assert.Equal(1, parsed.CountEnabled());
     }
+
+    [Fact]
+    public void ClaudeFolderRules_CoversAllDedicatedDirectoriesAndVersionBinaries_WithoutTouchingSharedBinSiblings()
+    {
+        // 1. 校验 ToolPluginRegistry 与 ProxyRuleComposer 的兜底常量集合完全一致且均通过 C++ std::wregex 校验
+        var claudeManifest = Core.Common.Tools.ToolPluginRegistry.FindBuiltin(Core.Common.Tools.ToolPluginRegistry.ClaudeCodeId)!;
+        var desktopTarget = Assert.Single(claudeManifest.Targets, t => t.TargetKey == "claude-desktop");
+        var cliTarget = Assert.Single(claudeManifest.Targets, t => t.TargetKey == "claude-cli");
+
+        var expectedDesktopPatterns = new[]
+        {
+            ProxyRuleComposer.ClaudeDesktopFallbackDirPattern,
+            ProxyRuleComposer.ClaudeDesktopFallbackMsixPattern,
+            ProxyRuleComposer.ClaudeDesktopFallbackFolderPattern,
+            ProxyRuleComposer.ClaudeDesktopFallbackAppDataPattern,
+            ProxyRuleComposer.ClaudeDesktopFallbackProgramDirPattern,
+        };
+        var expectedCliPatterns = new[]
+        {
+            ProxyRuleComposer.ClaudeCliFallbackDirPattern,
+            ProxyRuleComposer.ClaudeCliFallbackPathPattern,
+            ProxyRuleComposer.ClaudeCliFallbackExePattern,
+        };
+
+        Assert.Equal(expectedDesktopPatterns, desktopTarget.FallbackHandlePatterns);
+        Assert.Equal(expectedCliPatterns, cliTarget.FallbackHandlePatterns);
+        Assert.All(expectedDesktopPatterns.Concat(expectedCliPatterns),
+            p => Assert.True(RuleValidator.ValidatePattern(p).Valid, p));
+
+        // 2. 开启 Claude Desktop + Claude CLI 后，所有专属文件夹下任意进程（含版本号二进制）均 100% 命中
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = false;
+        cfg.Proxy.Targets.ProxyCli = false;
+        cfg.Proxy.Targets.ProxyClaudeDesktop = true;
+        cfg.Proxy.Targets.ProxyClaudeCli = true;
+
+        var composed = ProxyRuleComposer.Compose(
+            cfg.Proxy,
+            new Core.Common.Discovery.ClientDiscoveryResult(
+                Core.Common.Discovery.ClientTargetDiscovery.Empty(),
+                Core.Common.Discovery.ClientTargetDiscovery.Empty()),
+            @"D:\Apps\AntigravityManager.exe");
+
+        bool MatchesAny(string path) =>
+            composed.Handle.Any(r => System.Text.RegularExpressions.Regex.IsMatch(path, r.Pattern));
+
+        var mustMatchPaths = new[]
+        {
+            @"C:\Users\me\AppData\Local\AnthropicClaude\app-1.2.0\claude.exe",
+            @"C:\Users\me\AppData\Local\AnthropicClaude\Update.exe",
+            @"C:\Users\me\AppData\Roaming\Claude\claude-code\2.1.76\claude.exe",
+            @"C:\Users\me\AppData\Roaming\Claude\Claude Extensions\helper.exe",
+            @"C:\Users\me\AppData\Local\Claude\helper.exe",
+            @"C:\Program Files\WindowsApps\Anthropic.Claude_1.0.0_x64__abc\app\Claude.exe",
+            @"C:\Program Files\Claude\Claude.exe",
+            @"C:\Users\me\.local\share\claude\versions\2.1.76.exe",
+            @"\Device\HarddiskVolume3\Users\me\.local\share\claude\versions\2.1.76.exe",
+            @"C:\Users\me\.claude\local\claude.exe",
+            @"C:\Users\me\.claude\plugins\tool.exe",
+            @"C:\Users\me\AppData\Local\Programs\claude-code\ripgrep.exe",
+            @"C:\Users\me\scoop\apps\claude-code\current\helper.exe",
+            @"C:\Users\me\.local\bin\claude.exe",
+        };
+        foreach (var path in mustMatchPaths)
+            Assert.True(MatchesAny(path), $"应命中 Claude 文件夹代理规则但未命中：{path}");
+
+        // 3. 公共共享目录中的非 Claude 程序绝不被误拦
+        Assert.False(MatchesAny(@"C:\Users\me\.local\bin\python.exe"));
+        Assert.False(MatchesAny(@"C:\Users\me\scoop\shims\git.exe"));
+
+        // 4. BuildRuleForClientPath 自动将子目录路径提升为最外层专属根文件夹
+        var customCliRule = ProxyRuleComposer.BuildRuleForClientPath(@"D:\MyTools\ClaudeCode\bin\claude.exe", isCli: true);
+        Assert.True(RuleValidator.ValidatePattern(customCliRule).Valid);
+        Assert.Matches(customCliRule, @"D:\MyTools\ClaudeCode\bin\claude.exe");
+        Assert.Matches(customCliRule, @"D:\MyTools\ClaudeCode\other\helper.exe");
+        Assert.DoesNotMatch(customCliRule, @"D:\MyTools\OtherApp\app.exe");
+
+        var versionRule = ProxyRuleComposer.BuildRuleForClientPath(@"C:\Users\me\.local\share\claude\versions\2.1.76.exe", isCli: true);
+        Assert.Matches(versionRule, @"C:\Users\me\.local\share\claude\versions\2.2.0.exe");
+
+        var squirrelRule = ProxyRuleComposer.BuildRuleForClientPath(@"C:\Users\me\AppData\Local\AnthropicClaude\app-1.2.0\claude.exe", isCli: false);
+        Assert.Matches(squirrelRule, @"C:\Users\me\AppData\Local\AnthropicClaude\Update.exe");
+        Assert.Matches(squirrelRule, @"C:\Users\me\AppData\Local\AnthropicClaude\app-1.3.0\claude.exe");
+
+        // 用户名恰巧叫 claude 时绝不整目录拦截 C:\Users\claude
+        var userClaudeBin = ProxyRuleComposer.BuildRuleForClientPath(@"C:\Users\claude\.local\bin\claude.exe", isCli: true);
+        Assert.Matches(userClaudeBin, @"C:\Users\claude\.local\bin\claude.exe");
+        Assert.DoesNotMatch(userClaudeBin, @"C:\Users\claude\Desktop\other.exe");
+    }
 }

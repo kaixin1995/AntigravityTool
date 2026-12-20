@@ -44,16 +44,18 @@ if ([string]::IsNullOrWhiteSpace($OverrideDir)) {
 
 $AllScripts = @(
     "native-bindings.js",
-    "native-ssh-paste.mjs",
     "native-client.js",
     "native-i18n.js",
-    "calendar-vendor.js",
-    "native-panels.js",
     "native-ui.js",
     "dashboard.mjs",
     "cache.mjs",
     "account-helpers.mjs",
     "zh-tw.mjs"
+)
+$LegacyScripts = @(
+    "native-ssh-paste.mjs",
+    "calendar-vendor.js",
+    "native-panels.js"
 )
 
 function Get-InstalledAntigravityVersion {
@@ -114,7 +116,7 @@ if ($HotDeploy) {
 if ($ClearHotDeploy) {
     if (Test-Path $OverrideDir) {
         $removed = 0
-        foreach ($name in ($AllScripts + @("override-meta.json"))) {
+        foreach ($name in ($AllScripts + $LegacyScripts + @("override-meta.json"))) {
             $p = Join-Path $OverrideDir $name
             if (Test-Path $p) { Remove-Item $p -Force; $removed++ }
         }

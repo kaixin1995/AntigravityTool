@@ -21,8 +21,10 @@ public sealed class TrayService : IDisposable
     private readonly WinForms.ToolStripMenuItem _enhancementItem;
     private int _disposed;
     private int _balloonShown;
+    private int _lastBalloonMode; // 0 = 最小化提示；1 = 增强端口丢失恢复提示
 
     public event Action? ExitRequested;
+    public event Action? EnhancementRecoveryRequested;
 
     public TrayService(
         Window mainWindow,
@@ -42,6 +44,13 @@ public sealed class TrayService : IDisposable
             Visible = true,
         };
         _icon.DoubleClick += (_, _) => ShowMain();
+        _icon.BalloonTipClicked += (_, _) =>
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            ShowMain();
+            if (Volatile.Read(ref _lastBalloonMode) == 1)
+                _mainWindow.Dispatcher.BeginInvoke(() => EnhancementRecoveryRequested?.Invoke());
+        };
 
         _menu = new WinForms.ContextMenuStrip();
         _menu.Items.Add("显示主窗口", null, (_, _) => ShowMain());
@@ -99,6 +108,7 @@ public sealed class TrayService : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         if (Interlocked.Exchange(ref _balloonShown, 1) != 0) return;
+        Interlocked.Exchange(ref _lastBalloonMode, 0);
         try
         {
             _icon.ShowBalloonTip(
@@ -106,6 +116,22 @@ public sealed class TrayService : IDisposable
                 "Antigravity Account Manager",
                 "已最小化到系统托盘，后台自动刷新与进程代理继续运行；双击图标恢复窗口，右键可彻底退出。",
                 WinForms.ToolTipIcon.Info);
+        }
+        catch { /* ignore */ }
+    }
+
+    /// <summary>客户端在运行中自更新重启丢失调试端口时弹出托盘提示，点击气泡可直接打开功能增强页。</summary>
+    public void ShowEnhancementPortLostHint()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        Interlocked.Exchange(ref _lastBalloonMode, 1);
+        try
+        {
+            _icon.ShowBalloonTip(
+                4500,
+                "Antigravity 增强已暂停（客户端刚更新或重启）",
+                "客户端自重启后未带调试端口。点击此通知或侧栏「桌面版」可一键重挂恢复。",
+                WinForms.ToolTipIcon.Warning);
         }
         catch { /* ignore */ }
     }
@@ -228,6 +254,7 @@ public sealed class TrayService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         ExitRequested = null;
+        EnhancementRecoveryRequested = null;
         try { _icon.Visible = false; } catch { }
         try { _icon.ContextMenuStrip = null; } catch { }
         try { _menu.Close(); } catch { }

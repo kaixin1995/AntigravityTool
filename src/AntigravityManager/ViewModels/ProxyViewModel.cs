@@ -369,8 +369,15 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                         AppServices.TrafficStats.Stop();
                         await Task.Run(() =>
                         {
-                            AppServices.Proxy.Stop();
-                            AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect);
+                            if (AppServices.Proxy.State == ProxyState.Started)
+                            {
+                                AppServices.Proxy.ReloadRules(upstream, filters, handle, bypass);
+                            }
+                            else
+                            {
+                                AppServices.Proxy.Stop();
+                                AppServices.Proxy.Start(upstream, filters, handle, bypass, autoReconnect: c.AutoReconnect);
+                            }
                         });
                         AppServices.TrafficStats.Start();
                         Toast?.Invoke($"已{(enabled ? "纳入" : "移出")} {changedName}，并已热重载内核分流规则");

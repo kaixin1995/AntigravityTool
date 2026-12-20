@@ -1,13 +1,31 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Windows;
+using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
+using Core.Accounts.Tools;
 using Core.Common.Logging;
 using Core.Common.Tools;
 
 namespace AntigravityManager.App.ViewModels;
+
+/// <summary>账号管理页顶部动态插件切换胶囊项（按已安装且具备 AccountManagement 能力的插件生成）。</summary>
+public sealed partial class AccountToolTabVm : ObservableObject
+{
+    public string ToolId { get; init; } = "";
+    public string Title { get; init; } = "";
+    public Brush AccentBrush { get; init; } = Brushes.MediumSlateBlue;
+
+    [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private int _accountCount;
+
+    public bool HasCountBadge => AccountCount > 0;
+
+    partial void OnAccountCountChanged(int value) => OnPropertyChanged(nameof(HasCountBadge));
+}
 
 /// <summary>账号行视图模型（含模型能力徽章、双桶+Argon 独立配额、重置倒计时与当前激活高亮）。</summary>
 public partial class AccountRowVm : ObservableObject
@@ -393,6 +411,8 @@ public partial class AccountsViewModel : ObservableObject
 {
     private int _refreshingAll;
     private readonly Action? _pluginsChangedHandler;
+    private Func<Task>? _startProxyAsync;
+    private readonly Dictionary<string, VscDbToolAccountViewModel> _vscDbTools = new(StringComparer.OrdinalIgnoreCase);
 
     private ClaudeCodeViewModel? _claudeCode;
     public ClaudeCodeViewModel? ClaudeCode
@@ -400,56 +420,226 @@ public partial class AccountsViewModel : ObservableObject
         get => _claudeCode;
         set
         {
+            if (_claudeCode is not null)
+                _claudeCode.OfficialAccounts.CollectionChanged -= OnClaudeAccountsCollectionChanged;
             _claudeCode = value;
+            if (_claudeCode is not null)
+                _claudeCode.OfficialAccounts.CollectionChanged += OnClaudeAccountsCollectionChanged;
             if (IsClaudeCodeTab)
                 _claudeCode?.EnsureActivated();
+            RefreshTabBadges();
         }
     }
+
+    public CodexViewModel Codex { get; private set; }
+
+    public ObservableCollection<AccountToolTabVm> InstalledAccountTabs { get; } = new();
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAntigravityTab))]
     [NotifyPropertyChangedFor(nameof(IsClaudeCodeTab))]
+    [NotifyPropertyChangedFor(nameof(IsCodexTab))]
+    [NotifyPropertyChangedFor(nameof(IsVscDbToolTab))]
     private string _activeAccountToolId = ToolPluginRegistry.AntigravityId;
 
+    [ObservableProperty] private VscDbToolAccountViewModel? _activeVscDbToolVm;
     [ObservableProperty] private bool _isAntigravityInstalled = true;
-    [ObservableProperty] private bool _isClaudeCodeInstalled = true;
+    [ObservableProperty] private bool _isClaudeCodeInstalled;
+    [ObservableProperty] private bool _isCodexInstalled;
     [ObservableProperty] private bool _showToolSwitcher = true;
+    [ObservableProperty] private bool _hasAnyAccountPlugin = true;
 
     public bool IsAntigravityTab => IsAntigravityInstalled && string.Equals(ActiveAccountToolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase);
     public bool IsClaudeCodeTab => IsClaudeCodeInstalled && string.Equals(ActiveAccountToolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase);
+    public bool IsCodexTab => IsCodexInstalled && string.Equals(ActiveAccountToolId, ToolPluginRegistry.CodexId, StringComparison.OrdinalIgnoreCase);
+    public bool IsVscDbToolTab => ActiveVscDbToolVm is not null && string.Equals(ActiveAccountToolId, ActiveVscDbToolVm.ToolId, StringComparison.OrdinalIgnoreCase);
+
+    public event Action? NavigateToPluginsRequested;
 
     public AccountsViewModel()
     {
+        Codex = new CodexViewModel(msg => Toast?.Invoke(msg), () => _startProxyAsync?.Invoke() ?? Task.CompletedTask);
+        Codex.AccountsChanged += RefreshTabBadges;
+
         SyncInstalledAccountPlugins();
         _pluginsChangedHandler = () => Application.Current?.Dispatcher.BeginInvoke(SyncInstalledAccountPlugins);
         AppServices.PluginsChanged += _pluginsChangedHandler;
     }
 
+    public void ConfigureProxyStarter(Func<Task> startProxyAsync)
+    {
+        _startProxyAsync = startProxyAsync;
+    }
+
+    private void OnClaudeAccountsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => RefreshTabBadges();
+
+    [RelayCommand]
+    public void NavigateToPlugins() => NavigateToPluginsRequested?.Invoke();
+
     [RelayCommand]
     public void SelectAccountTool(string? toolId)
     {
         if (string.IsNullOrWhiteSpace(toolId)) return;
-        ActiveAccountToolId = toolId.Trim().ToLowerInvariant();
-        if (IsClaudeCodeTab)
-            ClaudeCode?.EnsureActivated(refreshAccountIfAlreadyActive: true);
+        var targetId = toolId.Trim().ToLowerInvariant();
+        if (!InstalledAccountTabs.Any(t => string.Equals(t.ToolId, targetId, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        ActiveAccountToolId = targetId;
+        UpdateActiveToolState(refreshIfAlreadyActive: true);
     }
 
     public void SyncInstalledAccountPlugins()
     {
-        IsAntigravityInstalled = ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.AntigravityId);
-        IsClaudeCodeInstalled = ToolPluginRegistry.IsInstalled(AppServices.Config, ToolPluginRegistry.ClaudeCodeId);
-        ShowToolSwitcher = IsAntigravityInstalled || IsClaudeCodeInstalled;
+        var installedManifests = ToolPluginRegistry.GetInstalledManifests(AppServices.Config)
+            .Where(m => m.HasCapability(ToolCapabilities.AccountManagement) && IsSupportedAccountPlugin(m.Id))
+            .ToList();
 
-        if (string.Equals(ActiveAccountToolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase) && !IsAntigravityInstalled && IsClaudeCodeInstalled)
-            ActiveAccountToolId = ToolPluginRegistry.ClaudeCodeId;
-        else if (string.Equals(ActiveAccountToolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase) && !IsClaudeCodeInstalled && IsAntigravityInstalled)
-            ActiveAccountToolId = ToolPluginRegistry.AntigravityId;
+        var installedIdSet = new HashSet<string>(installedManifests.Select(m => m.Id), StringComparer.OrdinalIgnoreCase);
+
+        IsAntigravityInstalled = installedIdSet.Contains(ToolPluginRegistry.AntigravityId);
+        IsClaudeCodeInstalled = installedIdSet.Contains(ToolPluginRegistry.ClaudeCodeId);
+        IsCodexInstalled = installedIdSet.Contains(ToolPluginRegistry.CodexId);
+
+        // 对已被卸载的插件及时停用后台资源
+        if (!IsCodexInstalled)
+            Codex.Deactivate();
+        foreach (var (id, vm) in _vscDbTools)
+        {
+            if (!installedIdSet.Contains(id))
+                vm.Deactivate();
+        }
+
+        // 动态按已安装顺序重建顶部插件胶囊列表
+        InstalledAccountTabs.Clear();
+        foreach (var m in installedManifests)
+        {
+            InstalledAccountTabs.Add(new AccountToolTabVm
+            {
+                ToolId = m.Id,
+                Title = BuildTabTitle(m),
+                AccentBrush = ParseFrozenBrushSafe(m.AccentColor),
+                AccountCount = ReadAccountCountForTool(m.Id),
+            });
+        }
+
+        HasAnyAccountPlugin = InstalledAccountTabs.Count > 0;
+        ShowToolSwitcher = InstalledAccountTabs.Count > 0;
+
+        if (InstalledAccountTabs.Count == 0)
+        {
+            ActiveAccountToolId = "";
+            ActiveVscDbToolVm = null;
+        }
+        else if (!InstalledAccountTabs.Any(t => string.Equals(t.ToolId, ActiveAccountToolId, StringComparison.OrdinalIgnoreCase)))
+        {
+            ActiveAccountToolId = InstalledAccountTabs[0].ToolId;
+        }
+
+        UpdateActiveToolState(refreshIfAlreadyActive: false);
+    }
+
+    public void RefreshTabBadges()
+    {
+        foreach (var tab in InstalledAccountTabs)
+            tab.AccountCount = ReadAccountCountForTool(tab.ToolId);
+    }
+
+    private void UpdateActiveToolState(bool refreshIfAlreadyActive)
+    {
+        foreach (var tab in InstalledAccountTabs)
+            tab.IsSelected = string.Equals(tab.ToolId, ActiveAccountToolId, StringComparison.OrdinalIgnoreCase);
+
+        if (VscDbToolAccountService.IsSupportedTool(ActiveAccountToolId)
+            && InstalledAccountTabs.Any(t => string.Equals(t.ToolId, ActiveAccountToolId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var vm = GetOrCreateVscDbToolVm(ActiveAccountToolId);
+            ActiveVscDbToolVm = vm;
+            vm.EnsureActivated(refreshIfAlreadyActive);
+        }
+        else
+        {
+            ActiveVscDbToolVm = null;
+        }
 
         OnPropertyChanged(nameof(IsAntigravityTab));
         OnPropertyChanged(nameof(IsClaudeCodeTab));
+        OnPropertyChanged(nameof(IsCodexTab));
+        OnPropertyChanged(nameof(IsVscDbToolTab));
 
         if (IsClaudeCodeTab)
-            ClaudeCode?.EnsureActivated();
+            ClaudeCode?.EnsureActivated(refreshAccountIfAlreadyActive: refreshIfAlreadyActive);
+        else if (IsCodexTab)
+            Codex.EnsureActivated(refreshIfAlreadyActive: refreshIfAlreadyActive);
+
+        RefreshTabBadges();
+    }
+
+    private VscDbToolAccountViewModel GetOrCreateVscDbToolVm(string toolId)
+    {
+        var key = toolId.Trim().ToLowerInvariant();
+        if (!_vscDbTools.TryGetValue(key, out var vm))
+        {
+            vm = new VscDbToolAccountViewModel(key, msg => Toast?.Invoke(msg), () => _startProxyAsync?.Invoke() ?? Task.CompletedTask);
+            vm.AccountsChanged += RefreshTabBadges;
+            _vscDbTools[key] = vm;
+        }
+        return vm;
+    }
+
+    private int ReadAccountCountForTool(string toolId)
+    {
+        try
+        {
+            if (string.Equals(toolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase))
+                return Accounts?.Count ?? 0;
+            if (string.Equals(toolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (ClaudeCode?.IsActivated == true)
+                    return ClaudeCode.OfficialAccounts.Count;
+                return AppServices.ClaudeCodePlugin?.LoadSettings().OfficialAccounts.Count ?? 0;
+            }
+            if (string.Equals(toolId, ToolPluginRegistry.CodexId, StringComparison.OrdinalIgnoreCase))
+                return Codex.GetSavedAccountCount();
+            if (VscDbToolAccountService.IsSupportedTool(toolId))
+                return AppServices.GetVscDbAccountService(toolId)?.LoadSettings().Accounts.Count ?? 0;
+        }
+        catch { /* ignore */ }
+        return 0;
+    }
+
+    private static bool IsSupportedAccountPlugin(string toolId)
+        => string.Equals(toolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase)
+           || string.Equals(toolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase)
+           || string.Equals(toolId, ToolPluginRegistry.CodexId, StringComparison.OrdinalIgnoreCase)
+           || VscDbToolAccountService.IsSupportedTool(toolId);
+
+    private static string BuildTabTitle(ToolManifest manifest) => manifest.Id.ToLowerInvariant() switch
+    {
+        ToolPluginRegistry.AntigravityId => "Antigravity",
+        ToolPluginRegistry.ClaudeCodeId => "Claude Code",
+        ToolPluginRegistry.CodexId => "Codex",
+        ToolPluginRegistry.CursorId => "Cursor",
+        ToolPluginRegistry.DevinId => "Devin",
+        ToolPluginRegistry.WindsurfId => "Windsurf",
+        _ => manifest.Name,
+    };
+
+    private static Brush ParseFrozenBrushSafe(string? hex)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(hex))
+            {
+                var b = (SolidColorBrush)new BrushConverter().ConvertFromInvariantString(hex.Trim())!;
+                b.Freeze();
+                return b;
+            }
+        }
+        catch { }
+        var fallback = (SolidColorBrush)new BrushConverter().ConvertFromInvariantString("#7C6CFF")!;
+        fallback.Freeze();
+        return fallback;
     }
 
     [ObservableProperty]
@@ -625,6 +815,10 @@ public partial class AccountsViewModel : ObservableObject
             ActiveAccountDetected?.Invoke(primaryAcc, primaryClients);
 
             SyncAutoRefreshPresetFromConfig();
+            RefreshTabBadges();
+            if (IsCodexTab) Codex.EnsureActivated(refreshIfAlreadyActive: true);
+            else if (IsVscDbToolTab) ActiveVscDbToolVm?.EnsureActivated(refreshIfAlreadyActive: true);
+            else if (IsClaudeCodeTab) ClaudeCode?.EnsureActivated(refreshAccountIfAlreadyActive: true);
             OnPropertyChanged(nameof(TotalCount));
             OnPropertyChanged(nameof(HealthyCount));
             OnPropertyChanged(nameof(NextGenCount));

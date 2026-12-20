@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -8,10 +9,12 @@ using Core.Accounts.OAuth;
 using Core.Accounts.Quota;
 using Core.Accounts.Storage;
 using Core.Accounts.Switching;
+using Core.Accounts.Tools;
 using Core.Common.Config;
 using Core.Common.Logging;
 using Core.Common.Tools;
 using Core.Common.Tools.ClaudeCode;
+using Core.Common.Tools.Codex;
 using Core.Common.Utils;
 using Core.Enhancement;
 using Core.Enhancement.Injection;
@@ -32,6 +35,8 @@ public static class AppServices
     public static ConfigStore ConfigStore { get; private set; } = null!;
     public static ToolPluginSettingsStore ToolPlugins { get; private set; } = null!;
     public static ClaudeCodePluginService ClaudeCodePlugin { get; private set; } = null!;
+    public static CodexPluginService CodexPlugin { get; private set; } = null!;
+    private static readonly ConcurrentDictionary<string, VscDbToolAccountService> VscDbAccountServices = new(StringComparer.OrdinalIgnoreCase);
     public static AccountStore AccountStore { get; private set; } = null!;
     public static QuotaRefresher QuotaRefresher { get; private set; } = null!;
     public static SwitchService SwitchService { get; private set; } = null!;
@@ -55,6 +60,8 @@ public static class AppServices
         new(EnhancementConnectionState.Disabled, "增强未启动", 0, "", "", InjectionBundle.Version);
     /// <summary>连接状态变化（在工作线程触发，界面需自行切回界面线程）。</summary>
     public static event Action<EnhancementStatus>? EnhancementStatusChanged;
+    /// <summary>已连接的客户端调试端口随后丢失（常见于客户端自动更新自重启后丢失启动参数）。</summary>
+    public static event Action<string>? EnhancementDebugPortLost;
     /// <summary>增强设置变化（无论来自本软件界面还是 Antigravity 内的设置页；可能在工作线程触发）。</summary>
     public static event Action<EnhancementSettings>? EnhancementSettingsChanged;
 
@@ -82,6 +89,8 @@ public static class AppServices
         ToolPlugins = new ToolPluginSettingsStore(AppPaths.DataDirectory);
         ToolPlugins.EnsureInitializedAndMigrate(Config);
         ClaudeCodePlugin = new ClaudeCodePluginService(ToolPlugins.GetToolDirectory(ToolPluginRegistry.ClaudeCodeId));
+        CodexPlugin = new CodexPluginService(ToolPlugins.GetToolDirectory(ToolPluginRegistry.CodexId));
+        VscDbAccountServices.Clear();
         Config.QuickLaunch ??= new QuickLaunchConfig();
         Config.QuickLaunch.EnsureInitialized();
         if (!pluginsWasInitialized)
@@ -127,6 +136,15 @@ public static class AppServices
     public static IReadOnlyList<ToolManifest> GetInstalledTools()
         => ToolPluginRegistry.GetInstalledManifests(Config);
 
+    /// <summary>按工具 ID 获取（或按需创建）VS Code / Electron 系账号快照服务（Cursor / Devin / Windsurf）。</summary>
+    public static VscDbToolAccountService? GetVscDbAccountService(string toolId)
+    {
+        if (ToolPlugins is null || !VscDbToolAccountService.IsSupportedTool(toolId))
+            return null;
+        return VscDbAccountServices.GetOrAdd(toolId.Trim().ToLowerInvariant(), id =>
+            VscDbToolAccountService.CreateForTool(id, ToolPlugins.GetToolDirectory(id))!);
+    }
+
     public static Dictionary<string, ToolPluginLocalSettings> LoadInstalledToolSettingsMap()
     {
         var map = new Dictionary<string, ToolPluginLocalSettings>(StringComparer.OrdinalIgnoreCase);
@@ -152,18 +170,29 @@ public static class AppServices
     {
         if (ToolPlugins is null || Config is null) return false;
 
-        // 卸载前执行各插件环境无痕还原钩子（仅在确实写入过托管状态栏或保存过配置时才触碰外部 ~/.claude）
+        // 卸载前执行各插件环境无痕还原钩子（仅在确实写入过托管状态栏或保存过配置时才触碰外部目录）
         if (string.Equals(toolId, ToolPluginRegistry.ClaudeCodeId, StringComparison.OrdinalIgnoreCase)
             && ClaudeCodePlugin is not null
-            && (File.Exists(ClaudeCodePlugin.StatusLineBackupPath) || File.Exists(ClaudeCodePlugin.EnhancementConfigPath)))
+            && (File.Exists(ClaudeCodePlugin.StatusLineBackupPath)
+                || File.Exists(ClaudeCodePlugin.ProxyEnvBackupPath)
+                || File.Exists(ClaudeCodePlugin.EnhancementConfigPath)))
         {
             try { ClaudeCodePlugin.RestoreStatusLineForUninstall(); }
-            catch (Exception ex) { AppLog.Warn($"[claude-code] 卸载还原 statusLine 失败：{ex.Message}"); }
+            catch (Exception ex) { AppLog.Warn($"[claude-code] 卸载还原 statusLine/代理环境变量失败：{ex.Message}"); }
+        }
+        if (string.Equals(toolId, ToolPluginRegistry.CodexId, StringComparison.OrdinalIgnoreCase)
+            && CodexPlugin is not null
+            && File.Exists(CodexPlugin.ProxyEnvBackupPath))
+        {
+            try { CodexPlugin.RestoreProxyEnvForUninstall(); }
+            catch (Exception ex) { AppLog.Warn($"[codex] 卸载还原 ~/.codex/.env 代理环境变量失败：{ex.Message}"); }
         }
         if (string.Equals(toolId, ToolPluginRegistry.AntigravityId, StringComparison.OrdinalIgnoreCase))
             _ = SetEnhancementSettingsAsync([("enabled", JsonValue.Create(false))]);
 
         if (!ToolPlugins.UninstallTool(Config, toolId, deleteLocalData)) return false;
+        if (deleteLocalData)
+            VscDbAccountServices.TryRemove(toolId, out _);
         SaveConfig();
         SyncInstalledToolsToMonitors();
         NotifyPluginsChanged();
@@ -302,6 +331,12 @@ public static class AppServices
                 ScriptOverrideDirectory = EnhancementScriptOverrideDirectory,
             });
             host.StatusChanged += SetEnhancementStatus;
+            host.DebugPortLostAfterConnect += reason =>
+            {
+                AppLog.Warn($"[enhancement] 检测到已连接的 Antigravity 调试端口丢失（{reason}），常见于客户端自动更新自重启后未携带调试端口参数");
+                try { EnhancementDebugPortLost?.Invoke(reason); }
+                catch (Exception ex) { AppLog.Debug($"[enhancement] 通知调试端口丢失失败：{ex.Message}"); }
+            };
             EnhancementHost = host;
             host.Start();
             AppLog.Info($"[enhancement] 注入宿主已启动，脚本版本 {effectiveVersion}");
@@ -424,6 +459,224 @@ public static class AppServices
     /// <summary>获取当前本程序自身（OAuth 登录与配额刷新）的出站代理选项。</summary>
     public static OutboundProxyOptions GetSelfProxyOptions() =>
         OutboundProxyOptions.FromConfig(Config?.Proxy);
+
+    /// <summary>
+    /// 获取 Claude 官方 OAuth 认证与换令牌专用的受控出站代理选项：
+    /// 1) 优先使用该账号绑定的专属静态出口；
+    /// 2) 其次复用当前运行中的本地混合监控桥（与 claude.exe 100% 同隧道同出口 IP）；
+    /// 3) 再次复用已配置的进程代理上游（避免默认 SelfProxyMode=System 且未开系统代理时意外回退国内宽带直连）；
+    /// 4) 最后才回退全局 SelfProxyMode。
+    /// </summary>
+    public static OutboundProxyOptions GetClaudeOfficialOutboundProxyOptions(string? dedicatedProxyOverride = null)
+    {
+        string? rawDedicated = dedicatedProxyOverride;
+        if (string.IsNullOrWhiteSpace(rawDedicated) && ClaudeCodePlugin is not null)
+        {
+            try
+            {
+                var cfg = ClaudeCodePlugin.LoadSettings();
+                var activeAcc = cfg.OfficialAccounts.FirstOrDefault(a =>
+                    string.Equals(a.Id, cfg.ActiveOfficialAccountId, StringComparison.OrdinalIgnoreCase));
+                rawDedicated = activeAcc?.DedicatedProxyAddress;
+            }
+            catch { /* ignore */ }
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawDedicated)
+            && ClaudeDedicatedProxyParser.TryParse(rawDedicated, out var parsedDedicated, out _)
+            && parsedDedicated is not null)
+        {
+            return new OutboundProxyOptions(
+                OutboundProxyMode.Upstream,
+                parsedDedicated.Host,
+                parsedDedicated.Port,
+                parsedDedicated.Username,
+                parsedDedicated.Password,
+                parsedDedicated.Scheme);
+        }
+
+        if (Proxy?.State == ProxyState.Started && Proxy.ActiveRelayPort is int relayPort and > 0)
+        {
+            return new OutboundProxyOptions(
+                OutboundProxyMode.Upstream,
+                "127.0.0.1",
+                relayPort,
+                null,
+                null,
+                "http");
+        }
+
+        var proxyCfg = Config?.Proxy;
+        if (proxyCfg is not null
+            && !string.Equals(proxyCfg.EffectiveSelfProxyMode, SelfProxyModes.Direct, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(proxyCfg.Upstream?.Host)
+            && proxyCfg.Upstream.Port is > 0 and <= 65535)
+        {
+            return new OutboundProxyOptions(
+                OutboundProxyMode.Upstream,
+                proxyCfg.Upstream.Host.Trim(),
+                proxyCfg.Upstream.Port,
+                proxyCfg.Upstream.Username,
+                proxyCfg.Upstream.Password,
+                string.IsNullOrWhiteSpace(proxyCfg.Upstream.Type) ? "socks5" : proxyCfg.Upstream.Type.Trim().ToLowerInvariant());
+        }
+
+        return GetSelfProxyOptions();
+    }
+
+    /// <summary>
+    /// 解析官方订阅模式下应锁定写入 ~/.claude/settings.json 的代理地址：
+    /// - 进程代理启用中或已配置启用时，锁定本机固定混合监控桥端口（免账密、兼容 npm 版与外部终端、天然 Fail-Closed 防裸奔）；
+    /// - 进程代理未启用但账号绑定了专属静态代理时，直接写入该账号专属代理 URL。
+    /// </summary>
+    public static string? ResolveClaudeManagedProxyEnvUrl(string? dedicatedProxyAddress = null)
+    {
+        if (Proxy?.State == ProxyState.Started && Proxy.ActiveRelayPort is int runningPort and > 0)
+            return $"http://127.0.0.1:{runningPort}";
+
+        if (Config?.Proxy?.Enabled == true)
+            return $"http://127.0.0.1:{Config.Proxy.EffectiveLocalRelayPort}";
+
+        if (!string.IsNullOrWhiteSpace(dedicatedProxyAddress)
+            && ClaudeDedicatedProxyParser.TryParse(dedicatedProxyAddress, out var parsed, out _)
+            && parsed is not null)
+        {
+            return parsed.NormalizedEnvUrl;
+        }
+
+        // 若本机配置了有效上游端口且检测到 npm 版 claude.cmd，同样锁定到固定本地监控桥端口防裸奔
+        if (Config?.Proxy?.Upstream is { Port: > 0 and <= 65535 } up && !string.IsNullOrWhiteSpace(up.Host))
+        {
+            try
+            {
+                var disc = Core.Common.Discovery.ClientDiscoveryService.DiscoverClaudeCli(Config.Proxy.Targets?.ClaudeCliPath);
+                if (disc.IsNpmWrapperOnly)
+                    return $"http://127.0.0.1:{Config.Proxy.EffectiveLocalRelayPort}";
+            }
+            catch { /* ignore */ }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 通用官方认证与刷新令牌专用受控出站代理选项：
+    /// 1) 优先使用该账号绑定的专属静态出口；
+    /// 2) 其次复用运行中的本地混合监控桥；
+    /// 3) 再次复用已配置的进程代理上游；
+    /// 4) 最后回退全局 SelfProxyMode。
+    /// </summary>
+    public static OutboundProxyOptions GetManagedOutboundProxyOptions(string? dedicatedProxyAddress = null)
+    {
+        if (!string.IsNullOrWhiteSpace(dedicatedProxyAddress)
+            && ClaudeDedicatedProxyParser.TryParse(dedicatedProxyAddress, out var parsedDedicated, out _)
+            && parsedDedicated is not null)
+        {
+            return new OutboundProxyOptions(
+                OutboundProxyMode.Upstream,
+                parsedDedicated.Host,
+                parsedDedicated.Port,
+                parsedDedicated.Username,
+                parsedDedicated.Password,
+                parsedDedicated.Scheme);
+        }
+
+        if (Proxy?.State == ProxyState.Started && Proxy.ActiveRelayPort is int relayPort and > 0)
+        {
+            return new OutboundProxyOptions(
+                OutboundProxyMode.Upstream,
+                "127.0.0.1",
+                relayPort,
+                null,
+                null,
+                "http");
+        }
+
+        var proxyCfg = Config?.Proxy;
+        if (proxyCfg is not null
+            && !string.Equals(proxyCfg.EffectiveSelfProxyMode, SelfProxyModes.Direct, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(proxyCfg.Upstream?.Host)
+            && proxyCfg.Upstream.Port is > 0 and <= 65535)
+        {
+            return new OutboundProxyOptions(
+                OutboundProxyMode.Upstream,
+                proxyCfg.Upstream.Host.Trim(),
+                proxyCfg.Upstream.Port,
+                proxyCfg.Upstream.Username,
+                proxyCfg.Upstream.Password,
+                string.IsNullOrWhiteSpace(proxyCfg.Upstream.Type) ? "socks5" : proxyCfg.Upstream.Type.Trim().ToLowerInvariant());
+        }
+
+        return GetSelfProxyOptions();
+    }
+
+    /// <summary>通用解析应锁定写入工具 .env / settings.json 的受控代理地址（优先本地监控桥端口，其次账号专属静态代理）。</summary>
+    public static string? ResolveManagedProxyEnvUrl(string? dedicatedProxyAddress = null)
+    {
+        if (Proxy?.State == ProxyState.Started && Proxy.ActiveRelayPort is int runningPort and > 0)
+            return $"http://127.0.0.1:{runningPort}";
+
+        if (Config?.Proxy?.Enabled == true)
+            return $"http://127.0.0.1:{Config.Proxy.EffectiveLocalRelayPort}";
+
+        if (!string.IsNullOrWhiteSpace(dedicatedProxyAddress)
+            && ClaudeDedicatedProxyParser.TryParse(dedicatedProxyAddress, out var parsed, out _)
+            && parsed is not null)
+        {
+            return parsed.NormalizedEnvUrl;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 通用切号联动热切进程代理上游（一账号一静态出口，供 Claude Code / Codex / Cursor / Devin 共享）：
+    /// 若进程代理运行中，调用 ProxyController.SwitchUpstream 零内核空窗原地切换本地中转桥目标并断开旧长连接。
+    /// </summary>
+    public static (bool Switched, string Summary) ApplyAccountDedicatedUpstreamIfNeeded(
+        string? dedicatedProxyAddress,
+        string logTag = "accounts")
+    {
+        if (Proxy is null || Proxy.State != ProxyState.Started)
+            return (false, "进程代理未运行");
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(dedicatedProxyAddress)
+                && ClaudeDedicatedProxyParser.TryParse(dedicatedProxyAddress, out var dp, out _)
+                && dp is not null)
+            {
+                var target = new UpstreamSettings(dp.Host, dp.Port, dp.Username, dp.Password, dp.Scheme);
+                Proxy.SwitchUpstream(target);
+                return (true, $"专属出口 {dp.DisplaySummary}");
+            }
+
+            var globalCfg = Config?.Proxy?.Upstream;
+            if (globalCfg is not null && !string.IsNullOrWhiteSpace(globalCfg.Host) && globalCfg.Port is > 0 and <= 65535)
+            {
+                var globalUp = new UpstreamSettings(
+                    globalCfg.Host.Trim(), globalCfg.Port,
+                    globalCfg.Username ?? "", globalCfg.Password ?? "",
+                    string.IsNullOrWhiteSpace(globalCfg.Type) ? "socks5" : globalCfg.Type);
+                Proxy.SwitchUpstream(globalUp);
+                return (true, $"全局出口 {globalUp.NormalizedScheme.ToUpperInvariant()} {globalUp.Host}:{globalUp.Port}");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[{logTag}] 切号联动热切上游出口失败：{ex.Message}");
+            return (false, $"切换出口失败：{ex.Message}");
+        }
+
+        return (false, "保持当前出口");
+    }
+
+    /// <summary>
+    /// 切号联动热切进程代理上游（一账号一静态出口）：
+    /// 若进程代理运行中，调用 ProxyController.SwitchUpstream 零内核空窗原地切换本地中转桥目标并断开旧长连接。
+    /// </summary>
+    public static (bool Switched, string Summary) ApplyClaudeAccountUpstreamIfNeeded(string? dedicatedProxyAddress)
+        => ApplyAccountDedicatedUpstreamIfNeeded(dedicatedProxyAddress, "claude-code");
 
     /// <summary>切换本程序自身出站代理模式（system | upstream | direct）并立即持久化与热生效。</summary>
     public static void SetSelfProxyMode(string mode)

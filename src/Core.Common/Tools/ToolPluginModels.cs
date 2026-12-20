@@ -45,7 +45,8 @@ public sealed record ToolExitProbeBlueprint(
     string ProbePath,
     string AccentColor,
     string[] ClashDomainKeywords,
-    bool UseCloudflareTraceFallback = false);
+    bool UseCloudflareTraceFallback = false,
+    string[]? ConsistencyCheckHosts = null);
 
 /// <summary>插件专属遥测域名识别规则。</summary>
 public sealed record ToolTelemetryRule(

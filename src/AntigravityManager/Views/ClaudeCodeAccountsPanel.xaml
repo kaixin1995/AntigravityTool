@@ -44,18 +44,18 @@
                                    TextWrapping="Wrap"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Style="{DynamicResource BtnPrimary}" Content="OAuth 浏览器登录" Margin="0,0,8,0"
-                                ToolTip="使用 Anthropic 官方 OAuth 2.0 PKCE 流程在浏览器完成官方订阅账号登录并自动保存"
-                                Command="{Binding BeginOfficialOAuthLoginCommand}"/>
-                        <Button Style="{DynamicResource BtnSecondary}" Content="CLI 登录" Margin="0,0,6,0"
-                                ToolTip="经代理监控桥打开 Claude Code CLI 终端执行 /login"
+                    <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <Button Style="{DynamicResource BtnPrimary}" Content="CLI 登录 (推荐)" Margin="0,2,8,2"
+                                ToolTip="经本地代理监控桥拉起原装 claude.exe 执行登录，100% 保留原生 TLS 指纹"
                                 Command="{Binding LaunchClaudeCliLoginCommand}"/>
-                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" Margin="0,0,4,0"
+                        <Button Style="{DynamicResource BtnSecondary}" Content="OAuth 授权" Margin="0,2,6,2"
+                                ToolTip="使用受控代理隔离浏览器完成 Anthropic 官方 OAuth 2.0 PKCE 授权并自动入库"
+                                Command="{Binding BeginOfficialOAuthLoginCommand}"/>
+                        <Button Style="{DynamicResource BtnGhost}" Content="刷新" Margin="0,2,4,2"
                                 Command="{Binding RefreshAccountStateCommand}"/>
-                        <Button Style="{DynamicResource BtnGhost}" Content="~/.claude"
+                        <Button Style="{DynamicResource BtnGhost}" Content="~/.claude" Margin="0,2,0,2"
                                 Command="{Binding OpenClaudeSettingsFolderCommand}"/>
-                    </StackPanel>
+                    </WrapPanel>
                 </Grid>
             </Border>
 
@@ -68,18 +68,31 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                            <TextBlock Text="Anthropic 官方 OAuth 账号认证与多账号切换" Style="{DynamicResource TextSection}"/>
-                            <TextBlock Text="支持软件内直接进行 Anthropic 官方 OAuth PKCE 登录，也可保存当前 ~/.claude/.credentials.json 登录态用于多官方账号一键切号。"
+                            <TextBlock Text="Anthropic 官方 OAuth 账号与多号风控隔离" Style="{DynamicResource TextSection}" TextWrapping="Wrap"/>
+                            <TextBlock Text="切号时自动隔离 64 位设备指纹 userID、statsig 遥测缓存与专属静态出口，避免同机多号连坐。"
                                        Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBox Style="{DynamicResource Input}" Width="160" Margin="0,0,8,0"
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <TextBox Style="{DynamicResource Input}" Width="150" Margin="0,2,8,2"
                                      Text="{Binding CaptureAccountLabel, UpdateSourceTrigger=PropertyChanged}"
                                      Tag="可选备注（默认用邮箱）"/>
-                            <Button Style="{DynamicResource BtnSecondary}" Content="保存当前登录态"
+                            <Button Style="{DynamicResource BtnSecondary}" Content="保存当前登录态" Margin="0,2,0,2"
                                     Command="{Binding CaptureOfficialAccountCommand}"/>
-                        </StackPanel>
+                        </WrapPanel>
                     </Grid>
+
+                    <!-- 防直连裸奔保护开关 & npm 版风险提示 -->
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Margin="0,0,0,10"
+                              IsChecked="{Binding LockOfficialProxyEnv}">
+                        <TextBlock Text="官方模式下锁定 ~/.claude/settings.json 代理出口（防 npm 版与重连空窗期直连裸奔）"
+                                   TextWrapping="Wrap"/>
+                    </CheckBox>
+
+                    <Border Style="{DynamicResource CardInset}" Padding="12,9" Margin="0,0,0,10"
+                            Visibility="{Binding IsNpmCliWarningVisible, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="{Binding NpmCliWarningText}" FontSize="11.5" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource Brush.Warning}"/>
+                    </Border>
 
                     <!-- 内联 OAuth 2.0 PKCE 浏览器认证工作流 -->
                     <Border Style="{DynamicResource CardInset}" Padding="14,12" Margin="0,0,0,12"
@@ -90,14 +103,25 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Anthropic 官方 OAuth 2.0 PKCE 授权登录" FontSize="13" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="Anthropic 官方 OAuth 2.0 PKCE 隔离授权" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                 <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="收起" Padding="8,2" FontSize="11"
                                         Command="{Binding CloseOAuthLoginPanelCommand}"/>
                             </Grid>
 
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="84"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="专属代理" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <TextBox Grid.Column="1" Style="{DynamicResource InputMono}"
+                                         Text="{Binding OauthDedicatedProxyInput, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="可选：为此账号绑定固定静态出口，如 socks5://127.0.0.1:10801"/>
+                            </Grid>
+
                             <WrapPanel Margin="0,0,0,10">
-                                <Button Style="{DynamicResource BtnPrimary}" Content="1. 打开浏览器授权" Margin="0,0,8,4"
+                                <Button Style="{DynamicResource BtnPrimary}" Content="1. 隔离代理浏览器授权" Margin="0,0,8,4"
                                         Command="{Binding OpenOAuthBrowserCommand}"/>
                                 <Button Style="{DynamicResource BtnSecondary}" Content="复制授权链接" Margin="0,0,8,4"
                                         Command="{Binding CopyOAuthUrlCommand}"/>
@@ -111,8 +135,8 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
                                          Text="{Binding OauthCodeInput, UpdateSourceTrigger=PropertyChanged}"
-                                         Tag="2. 粘贴 Anthropic 页面返回的授权码（code#state 或完整回调网址）"/>
-                                <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="3. 完成认证并保存"
+                                         Tag="2. 粘贴授权回调码（code#state 或回调 URL）"/>
+                                <Button Grid.Column="2" Style="{DynamicResource BtnPrimary}" Content="3. 完成认证"
                                         IsEnabled="{Binding IsExchangingOAuth, Converter={StaticResource InverseBool}}"
                                         Command="{Binding CompleteOfficialOAuthCommand}"/>
                             </Grid>
@@ -133,7 +157,34 @@
                         </StackPanel>
                     </Border>
 
-                    <TextBlock Text="暂无已保存的 Claude 官方账号快照。点击上方「OAuth 浏览器登录」完成认证后将自动入库，也可点击「保存当前登录态」抓取本机已有官方账号。"
+                    <!-- 单账号专属静态代理内联编辑条 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="13,10" Margin="0,0,0,10"
+                            Visibility="{Binding ShowAccountProxyEditor, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <TextBlock FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Content}" TextWrapping="Wrap" Margin="0,0,0,6">
+                                <Run Text="配置专属静态出口："/>
+                                <Run Text="{Binding EditingAccountProxyLabel, Mode=OneWay}"/>
+                            </TextBlock>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0" Style="{DynamicResource InputMono}"
+                                         Text="{Binding EditingAccountProxyAddress, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="如 socks5://127.0.0.1:10801 或 http://user:pass@ip:port（留空=跟随全局）"/>
+                                <Button Grid.Column="2" Style="{DynamicResource BtnPrimaryCompact}" Content="保存" Padding="12,5"
+                                        Command="{Binding SaveAccountProxyCommand}"/>
+                                <Button Grid.Column="4" Style="{DynamicResource BtnGhost}" Content="取消" Padding="10,5"
+                                        Command="{Binding CancelAccountProxyCommand}"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="暂无已保存的 Claude 官方账号快照。推荐使用上方「CLI 登录 (推荐)」登录后点击「保存当前登录态」，或使用「OAuth 授权」直接入库。"
                                Style="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"
                                Visibility="{Binding HasOfficialAccounts, Converter={StaticResource BoolToVis}, ConverterParameter=invert}"/>
 
@@ -150,28 +201,48 @@
                                         <StackPanel Grid.Column="0" Margin="0,0,12,0">
                                             <WrapPanel VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding Label}" FontSize="13.5" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource Brush.Content}" Margin="0,0,8,0"/>
-                                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1" Margin="0,0,6,0">
+                                                           Foreground="{DynamicResource Brush.Content}" Margin="0,0,8,2"/>
+                                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1" Margin="0,0,6,2">
                                                     <TextBlock Text="{Binding SubBadge}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Brush.Primary}"/>
                                                 </Border>
-                                                <Border Style="{DynamicResource BadgeSuccess}" Padding="6,1"
+                                                <Border Style="{DynamicResource BadgeSuccess}" Padding="6,1" Margin="0,0,6,2"
                                                         Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}">
                                                     <TextBlock Text="当前使用" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Success}"/>
                                                 </Border>
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="6,1" Margin="0,0,6,2"
+                                                        ToolTip="该账号独立的 64 位设备指纹 userID，切换账号时同步替换 ~/.claude.json">
+                                                    <TextBlock Text="{Binding FingerprintBadge}" FontSize="10" FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeInfo}" Padding="6,1" Margin="0,0,6,2"
+                                                        Visibility="{Binding HasDedicatedProxy, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="{Binding ProxyBadge}" FontSize="10" FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Primary}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="6,1" Margin="0,0,6,2"
+                                                        Visibility="{Binding HasDedicatedProxy, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+                                                    <TextBlock Text="{Binding ProxyBadge}" FontSize="10" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </Border>
                                             </WrapPanel>
                                             <TextBlock Text="{Binding EmailText}" FontSize="11.5" FontFamily="{StaticResource Font.Mono}"
-                                                       Foreground="{DynamicResource Brush.ContentSub}" Margin="0,3,0,0"/>
-                                            <TextBlock Text="{Binding MetaSummary}" FontSize="11" Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                                                       Foreground="{DynamicResource Brush.ContentSub}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                            <TextBlock Text="{Binding MetaSummary}" FontSize="11" Style="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切换账号" Padding="11,5" Margin="0,0,6,0"
+                                        <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="切换账号" Padding="10,5" Margin="0,2,6,2"
                                                     Command="{Binding DataContext.SwitchOfficialAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                     CommandParameter="{Binding}"/>
-                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" Padding="8,5" FontSize="11.5"
+                                            <Button Style="{DynamicResource BtnSecondary}" Content="专属代理" Padding="9,5" FontSize="11" Margin="0,2,6,2"
+                                                    ToolTip="为该账号绑定固定静态代理出口（切号时零空窗自动热切）"
+                                                    Command="{Binding DataContext.BeginEditAccountProxyCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="重置指纹" Padding="8,5" FontSize="11" Margin="0,2,4,2"
+                                                    ToolTip="重新生成全新 64 位设备指纹 userID 并清理该账号的 statsig 缓存"
+                                                    Command="{Binding DataContext.RegenerateAccountFingerprintCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnGhost}" Content="删除" Padding="8,5" FontSize="11" Margin="0,2,0,2"
                                                     Foreground="{DynamicResource Brush.Error}"
                                                     Command="{Binding DataContext.DeleteOfficialAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                     CommandParameter="{Binding}"/>
-                                        </StackPanel>
+                                        </WrapPanel>
                                     </Grid>
                                 </Border>
                             </DataTemplate>

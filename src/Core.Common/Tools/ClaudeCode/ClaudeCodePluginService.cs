@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -47,13 +48,38 @@ public sealed class ClaudeCodePluginService
         Directory.GetParent(_claudeUserDir)?.FullName ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".claude.json");
     public string ClaudeProjectsDirectory => Path.Combine(_claudeUserDir, "projects");
+    public string ClaudeStatsigDirectory => Path.Combine(_claudeUserDir, "statsig");
+    public string AccountProfilesDirectory => Path.Combine(_toolDataDir, "account-profiles");
     public string EnhancementConfigPath => Path.Combine(_toolDataDir, "claude-enhancement.json");
     public string StatusLineOptionsPath => Path.Combine(_toolDataDir, "statusline-options.json");
     public string StatusLineBackupPath => Path.Combine(_toolDataDir, "statusline-backup.json");
+    public string ProxyEnvBackupPath => Path.Combine(_toolDataDir, "proxy-env-backup.json");
     public string LiveTelemetryPath => Path.Combine(_toolDataDir, "live-telemetry.json");
     public string SpeedStatePath => Path.Combine(_toolDataDir, "speed-state.json");
     public string NodeScriptPath => Path.Combine(_toolDataDir, $"{ManagedMarker}.mjs");
     public string PowerShellScriptPath => Path.Combine(_toolDataDir, $"{ManagedMarker}.ps1");
+
+    private static readonly string[] ManagedProxyEnvKeys =
+    [
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    ];
+
+    public static string GenerateClaudeDeviceUserId()
+        => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+
+    public static string GenerateClaudeAnonymousId()
+        => $"claudecode.v1.{Guid.NewGuid():D}";
+
+    public static bool IsValidClaudeDeviceUserId(string? value)
+        => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    public static string FormatShortFingerprint(string? userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return "未生成";
+        var s = userId.Trim();
+        return s.Length >= 12 ? $"{s[..6]}…{s[^4..]}" : s;
+    }
 
     public event Action<ClaudeCodeEnhancementSettings>? SettingsChanged;
 
@@ -95,12 +121,51 @@ public sealed class ClaudeCodePluginService
         try { SettingsChanged?.Invoke(settings); } catch { /* ignore */ }
     }
 
-    /// <summary>插件卸载或禁用增强时的无痕环境清理：还原 ~/.claude/settings.json 中的原始 statusLine。</summary>
+    /// <summary>插件卸载或禁用增强时的无痕环境清理：还原 ~/.claude/settings.json 中的原始 statusLine 与托管代理环境变量。</summary>
     public void RestoreStatusLineForUninstall()
     {
         lock (_gate)
         {
-            RestoreOriginalStatusLineLocked();
+            RestoreOriginalStatusLineLocked(restoreManagedProxyEnv: true);
+        }
+    }
+
+    /// <summary>
+    /// 按当前 LockOfficialProxyEnv 开关与受控代理地址，同步或无痕还原 ~/.claude/settings.json 的代理环境变量。
+    /// 仅在当前为官方订阅模式且 settings.json 可正常解析时操作。
+    /// </summary>
+    public void SyncOfficialProxyEnv(string? officialManagedProxyUrl)
+    {
+        lock (_gate)
+        {
+            var cfg = LoadSettings();
+            var current = InspectCurrentAccountState();
+            if (current.IsThirdPartyApiMode)
+            {
+                if (File.Exists(ProxyEnvBackupPath))
+                    RestoreManagedProxyEnvInSettingsFileLocked();
+                return;
+            }
+
+            if (!cfg.LockOfficialProxyEnv || string.IsNullOrWhiteSpace(officialManagedProxyUrl))
+            {
+                if (File.Exists(ProxyEnvBackupPath))
+                    RestoreManagedProxyEnvInSettingsFileLocked();
+                return;
+            }
+
+            if (!File.Exists(ClaudeSettingsPath))
+            {
+                Directory.CreateDirectory(_claudeUserDir);
+            }
+            var (root, parseError) = TryReadJsonObject(ClaudeSettingsPath);
+            if (parseError is not null)
+                return;
+
+            var env = root["env"] as JsonObject ?? new JsonObject();
+            ApplyManagedProxyEnvLocked(env, officialManagedProxyUrl.Trim());
+            root["env"] = env;
+            AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
         }
     }
 
@@ -135,13 +200,17 @@ public sealed class ClaudeCodePluginService
     }
 
     /// <summary>一键切换 Claude Code 的账号/API Provider（原子更新 ~/.claude/settings.json 的全套模型槽位与上下文参数）。</summary>
-    public (bool Success, string Message) ApplyProviderProfile(ClaudeProviderProfile profile)
+    public (bool Success, string Message) ApplyProviderProfile(
+        ClaudeProviderProfile profile,
+        string? officialManagedProxyUrl = null,
+        bool preserveExistingTelemetryDisable = false)
     {
         if (profile is null) return (false, "配置档无效");
         lock (_gate)
         {
             try
             {
+                var settings = LoadSettings();
                 Directory.CreateDirectory(_claudeUserDir);
                 var root = PrepareWritableJsonObject(ClaudeSettingsPath);
                 var env = root["env"] as JsonObject ?? new JsonObject();
@@ -153,6 +222,8 @@ public sealed class ClaudeCodePluginService
                     else
                         target.Remove(key);
                 }
+
+                bool existingDisableNonessential = SafeString(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]) == "1";
 
                 if (profile.IsOfficialSubscription)
                 {
@@ -191,8 +262,31 @@ public sealed class ClaudeCodePluginService
                 SetOrRemove(env, "API_TIMEOUT_MS",
                     profile.ApiTimeoutMs is > 0 ? profile.ApiTimeoutMs.Value.ToString() : null);
 
-                SetOrRemove(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", profile.DisableNonessentialTraffic ? "1" : null);
+                bool effectiveDisableTraffic = profile.DisableNonessentialTraffic
+                    || (preserveExistingTelemetryDisable && profile.IsOfficialSubscription && existingDisableNonessential);
+                if (effectiveDisableTraffic)
+                {
+                    SetOrRemove(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+                    SetOrRemove(env, "DISABLE_TELEMETRY", "1");
+                    SetOrRemove(env, "DISABLE_ERROR_REPORTING", "1");
+                }
+                else
+                {
+                    env.Remove("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC");
+                    env.Remove("DISABLE_TELEMETRY");
+                    env.Remove("DISABLE_ERROR_REPORTING");
+                }
                 SetOrRemove(env, "DISABLE_PROMPT_CACHING", profile.DisablePromptCaching ? "1" : null);
+
+                // 官方订阅模式下的应用层代理出口锁定（堵死 npm 版外部终端与重启空窗直连裸奔）；切第三方中转站或关闭开关时无痕还原
+                if (profile.IsOfficialSubscription && settings.LockOfficialProxyEnv && !string.IsNullOrWhiteSpace(officialManagedProxyUrl))
+                {
+                    ApplyManagedProxyEnvLocked(env, officialManagedProxyUrl.Trim());
+                }
+                else if (!profile.IsOfficialSubscription || !settings.LockOfficialProxyEnv)
+                {
+                    RestoreManagedProxyEnvLocked(env);
+                }
 
                 if (env.Count > 0)
                     root["env"] = env;
@@ -207,7 +301,6 @@ public sealed class ClaudeCodePluginService
 
                 AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
 
-                var settings = LoadSettings();
                 int idx = settings.Providers.FindIndex(p => string.Equals(p.Id, profile.Id, StringComparison.OrdinalIgnoreCase));
                 if (idx >= 0) settings.Providers[idx] = profile;
                 else settings.Providers.Add(profile);
@@ -293,33 +386,44 @@ public sealed class ClaudeCodePluginService
         }
     }
 
-    /// <summary>将 OAuth PKCE 换取到的官方凭据直接写入 ~/.claude/.credentials.json 并保存为官方账号快照。</summary>
+    /// <summary>将 OAuth PKCE 换取到的官方凭据直接写入 ~/.claude/.credentials.json，分配独立设备指纹并保存为官方账号快照。</summary>
     public ClaudeOfficialAccountSnapshot ImportOfficialOAuthCredentials(
         string credentialsFileJson,
         JsonObject? oauthAccountNode,
         string? email,
         string? orgName,
-        string? subscriptionType)
+        string? subscriptionType,
+        string? dedicatedProxyAddress = null,
+        string? officialManagedProxyUrl = null)
     {
         lock (_gate)
         {
+            var preCfg = LoadSettings();
+            var previousActiveId = preCfg.ActiveOfficialAccountId;
+
             Directory.CreateDirectory(_claudeUserDir);
             AtomicFile.WriteText(ClaudeCredentialsPath, credentialsFileJson);
 
+            var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
             if (oauthAccountNode is not null)
-            {
-                var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
                 globalRoot["oauthAccount"] = oauthAccountNode.DeepClone();
-                AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+            else
+                globalRoot.Remove("oauthAccount");
+            AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+
+            string? cleanDedicatedProxy = null;
+            if (!string.IsNullOrWhiteSpace(dedicatedProxyAddress)
+                && ClaudeDedicatedProxyParser.TryParse(dedicatedProxyAddress, out var parsedDedicated, out _)
+                && parsedDedicated is not null)
+            {
+                cleanDedicatedProxy = dedicatedProxyAddress.Trim();
             }
 
-            // 切回官方订阅模式（清空自定义 BaseUrl / Token）
-            var cfg = LoadSettings();
-            var official = cfg.Providers.FirstOrDefault(p => p.IsOfficialSubscription) ?? ClaudeProviderProfile.CreateOfficial();
-            ApplyProviderProfile(official);
+            var (_, _, snap) = CaptureCurrentOfficialAccount(
+                string.IsNullOrWhiteSpace(email) ? null : email,
+                cleanDedicatedProxy);
 
-            var (_, _, snap) = CaptureCurrentOfficialAccount(string.IsNullOrWhiteSpace(email) ? null : email);
-            return snap ?? new ClaudeOfficialAccountSnapshot
+            var saved = snap ?? new ClaudeOfficialAccountSnapshot
             {
                 Label = email ?? "Claude 官方账号",
                 Email = email ?? "",
@@ -327,7 +431,30 @@ public sealed class ClaudeCodePluginService
                 SubscriptionType = (subscriptionType ?? "PRO").ToUpperInvariant(),
                 CredentialsFileJson = credentialsFileJson,
                 OAuthAccountNodeJson = oauthAccountNode?.ToJsonString(),
+                DeviceUserId = GenerateClaudeDeviceUserId(),
+                AnonymousId = GenerateClaudeAnonymousId(),
+                DedicatedProxyAddress = cleanDedicatedProxy,
             };
+
+            // 同步将该账号独立的 64 位设备指纹 userID / anonymousId 落盘至 ~/.claude.json，并轮换隔离 statsig 缓存
+            globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
+            globalRoot["userID"] = saved.DeviceUserId!;
+            globalRoot["anonymousId"] = saved.AnonymousId!;
+            globalRoot["hasCompletedOnboarding"] = true;
+            AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+
+            if (!string.Equals(previousActiveId, saved.Id, StringComparison.OrdinalIgnoreCase))
+                RotateStatsigDirectoryLocked(previousActiveId, saved.Id);
+
+            // 切回官方订阅模式（清空自定义 BaseUrl / Token，并按需锁定代理出口）
+            var cfg = LoadSettings();
+            var official = cfg.Providers.FirstOrDefault(p => p.IsOfficialSubscription) ?? ClaudeProviderProfile.CreateOfficial();
+            string? effectiveProxyUrl = !string.IsNullOrWhiteSpace(officialManagedProxyUrl)
+                ? officialManagedProxyUrl
+                : (ClaudeDedicatedProxyParser.TryParse(saved.DedicatedProxyAddress, out var dp, out _) && dp is not null ? dp.NormalizedEnvUrl : null);
+            ApplyProviderProfile(official, effectiveProxyUrl, preserveExistingTelemetryDisable: true);
+
+            return saved;
         }
     }
 
@@ -363,11 +490,13 @@ public sealed class ClaudeCodePluginService
                 string? email = null;
                 string? org = null;
                 string? subType = null;
+                string? activeDeviceUserId = null;
                 bool hasCredFile = false;
 
                 if (File.Exists(ClaudeGlobalConfigPath))
                 {
                     var (globalRoot, _) = TryReadJsonObject(ClaudeGlobalConfigPath);
+                    activeDeviceUserId = SafeString(globalRoot["userID"]);
                     if (globalRoot["oauthAccount"] is JsonObject oa)
                     {
                         email = SafeString(oa["emailAddress"]);
@@ -406,16 +535,21 @@ public sealed class ClaudeCodePluginService
                         OfficialOrg: org,
                         SubscriptionType: subType,
                         ActiveBaseUrl: baseUrl,
-                        ActiveModel: model);
+                        ActiveModel: model,
+                        ActiveDeviceUserId: activeDeviceUserId);
                 }
 
                 if (hasOfficial)
                 {
                     string tier = string.IsNullOrWhiteSpace(subType) ? "官方订阅" : subType.ToUpperInvariant();
                     string identity = !string.IsNullOrWhiteSpace(email) ? email : "已登录 Anthropic 官方账号";
+                    string fpSummary = IsValidClaudeDeviceUserId(activeDeviceUserId)
+                        ? $" · 指纹：{FormatShortFingerprint(activeDeviceUserId)}"
+                        : " · 指纹：待隔离";
                     string detail = $"套餐：{tier}"
                                     + (string.IsNullOrWhiteSpace(org) ? "" : $" · 组织：{org}")
-                                    + (hasCredFile ? " · 本机 OAuth 凭据已就绪" : " · 已识别账号记录");
+                                    + (hasCredFile ? " · 本机 OAuth 凭据已就绪" : " · 已识别账号记录")
+                                    + fpSummary;
                     return new ClaudeCurrentAccountInfo(
                         IsThirdPartyApiMode: false,
                         ModeDisplay: $"官方订阅 ({tier})",
@@ -427,7 +561,8 @@ public sealed class ClaudeCodePluginService
                         OfficialOrg: org,
                         SubscriptionType: subType,
                         ActiveBaseUrl: null,
-                        ActiveModel: model);
+                        ActiveModel: model,
+                        ActiveDeviceUserId: activeDeviceUserId);
                 }
 
                 if (settingsError is not null)
@@ -478,8 +613,10 @@ public sealed class ClaudeCodePluginService
         }
     }
 
-    /// <summary>捕获当前本机 Claude Code 官方 OAuth 登录态并保存为可一键切换的账号快照。</summary>
-    public (bool Success, string Message, ClaudeOfficialAccountSnapshot? Snapshot) CaptureCurrentOfficialAccount(string? customLabel = null)
+    /// <summary>捕获当前本机 Claude Code 官方 OAuth 登录态并分配/保留独立设备指纹，保存为可一键切换的账号快照。</summary>
+    public (bool Success, string Message, ClaudeOfficialAccountSnapshot? Snapshot) CaptureCurrentOfficialAccount(
+        string? customLabel = null,
+        string? dedicatedProxyAddress = null)
     {
         lock (_gate)
         {
@@ -497,11 +634,17 @@ public sealed class ClaudeCodePluginService
             }
 
             string? oauthNodeJson = null;
+            string? currentDeviceUserId = null;
+            string? currentAnonymousId = null;
             if (File.Exists(ClaudeGlobalConfigPath))
             {
                 var (globalRoot, globalError) = TryReadJsonObject(ClaudeGlobalConfigPath);
                 if (globalError is null)
+                {
                     oauthNodeJson = globalRoot["oauthAccount"]?.ToJsonString();
+                    currentDeviceUserId = SafeString(globalRoot["userID"]);
+                    currentAnonymousId = SafeString(globalRoot["anonymousId"]);
+                }
             }
 
             if (string.IsNullOrWhiteSpace(credJson) && string.IsNullOrWhiteSpace(oauthNodeJson))
@@ -517,6 +660,37 @@ public sealed class ClaudeCodePluginService
                 ? cfg.OfficialAccounts.FirstOrDefault(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase))
                 : null;
 
+            // 收集其他账号已占用的设备指纹，确保绝不跨号共用同一个 64 位 userID
+            var otherUsedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var acc in cfg.OfficialAccounts)
+            {
+                if (existing is not null && ReferenceEquals(acc, existing)) continue;
+                if (IsValidClaudeDeviceUserId(acc.DeviceUserId))
+                    otherUsedIds.Add(acc.DeviceUserId!);
+            }
+
+            string ResolveUniqueUserId(string? preferred)
+            {
+                if (IsValidClaudeDeviceUserId(preferred) && !otherUsedIds.Contains(preferred!))
+                    return preferred!.ToLowerInvariant();
+                if (IsValidClaudeDeviceUserId(currentDeviceUserId) && !otherUsedIds.Contains(currentDeviceUserId!))
+                    return currentDeviceUserId!.ToLowerInvariant();
+                string fresh;
+                do
+                {
+                    fresh = GenerateClaudeDeviceUserId();
+                } while (otherUsedIds.Contains(fresh));
+                return fresh;
+            }
+
+            string ResolveAnonymousId(string? preferred)
+            {
+                if (!string.IsNullOrWhiteSpace(preferred)) return preferred.Trim();
+                if (!string.IsNullOrWhiteSpace(currentAnonymousId) && otherUsedIds.Count == 0)
+                    return currentAnonymousId.Trim();
+                return GenerateClaudeAnonymousId();
+            }
+
             ClaudeOfficialAccountSnapshot snap;
             if (existing is not null)
             {
@@ -525,6 +699,10 @@ public sealed class ClaudeCodePluginService
                 existing.SubscriptionType = string.IsNullOrWhiteSpace(current.SubscriptionType) ? existing.SubscriptionType : current.SubscriptionType.ToUpperInvariant();
                 existing.CredentialsFileJson = credJson;
                 existing.OAuthAccountNodeJson = oauthNodeJson;
+                existing.DeviceUserId = ResolveUniqueUserId(existing.DeviceUserId);
+                existing.AnonymousId = ResolveAnonymousId(existing.AnonymousId);
+                if (dedicatedProxyAddress is not null)
+                    existing.DedicatedProxyAddress = string.IsNullOrWhiteSpace(dedicatedProxyAddress) ? null : dedicatedProxyAddress.Trim();
                 existing.SavedAt = DateTimeOffset.UtcNow;
                 snap = existing;
             }
@@ -539,6 +717,9 @@ public sealed class ClaudeCodePluginService
                     SubscriptionType = string.IsNullOrWhiteSpace(current.SubscriptionType) ? "PRO/MAX" : current.SubscriptionType.ToUpperInvariant(),
                     CredentialsFileJson = credJson,
                     OAuthAccountNodeJson = oauthNodeJson,
+                    DeviceUserId = ResolveUniqueUserId(null),
+                    AnonymousId = ResolveAnonymousId(null),
+                    DedicatedProxyAddress = string.IsNullOrWhiteSpace(dedicatedProxyAddress) ? null : dedicatedProxyAddress.Trim(),
                     SavedAt = DateTimeOffset.UtcNow,
                 };
                 cfg.OfficialAccounts.Add(snap);
@@ -547,12 +728,12 @@ public sealed class ClaudeCodePluginService
             cfg.ActiveOfficialAccountId = snap.Id;
             Directory.CreateDirectory(_toolDataDir);
             AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
-            return (true, $"已保存 Claude 官方账号快照「{snap.Label}」", snap);
+            return (true, $"已保存 Claude 官方账号快照「{snap.Label}」（独立指纹 {FormatShortFingerprint(snap.DeviceUserId)}）", snap);
         }
     }
 
-    /// <summary>一键切换到已保存的 Claude 官方账号快照，并自动切回官方订阅模式。</summary>
-    public (bool Success, string Message) SwitchOfficialAccount(string snapshotId)
+    /// <summary>一键切换到已保存的 Claude 官方账号快照：同时隔离设备指纹 userID、anonymousId、statsig 遥测缓存与托管代理出口。</summary>
+    public (bool Success, string Message) SwitchOfficialAccount(string snapshotId, string? activeRelayOrFallbackProxyUrl = null)
     {
         lock (_gate)
         {
@@ -562,34 +743,132 @@ public sealed class ClaudeCodePluginService
 
             try
             {
+                var previousActiveId = cfg.ActiveOfficialAccountId;
                 Directory.CreateDirectory(_claudeUserDir);
+
+                // 1. 按账号归档并切换 ~/.claude/statsig 遥测缓存，彻底切断跨号 stableID 关联
+                RotateStatsigDirectoryLocked(previousActiveId, snap.Id);
+
+                // 2. 写入 OAuth 凭据文件
                 if (!string.IsNullOrWhiteSpace(snap.CredentialsFileJson))
                     AtomicFile.WriteText(ClaudeCredentialsPath, snap.CredentialsFileJson);
 
+                // 3. 更新 ~/.claude.json：oauthAccount + 该账号专属 64 位 userID + anonymousId
+                var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
                 if (!string.IsNullOrWhiteSpace(snap.OAuthAccountNodeJson))
                 {
-                    var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
                     var parsedNode = JsonNode.Parse(snap.OAuthAccountNodeJson);
                     if (parsedNode is not null)
-                    {
                         globalRoot["oauthAccount"] = parsedNode;
-                        AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
-                    }
+                }
+                else
+                {
+                    globalRoot.Remove("oauthAccount");
                 }
 
-                // 清除第三方 API Key/BaseUrl 环境变量，切回官方模式
+                if (!IsValidClaudeDeviceUserId(snap.DeviceUserId))
+                    snap.DeviceUserId = GenerateClaudeDeviceUserId();
+                if (string.IsNullOrWhiteSpace(snap.AnonymousId))
+                    snap.AnonymousId = GenerateClaudeAnonymousId();
+
+                globalRoot["userID"] = snap.DeviceUserId!;
+                globalRoot["anonymousId"] = snap.AnonymousId!;
+                globalRoot["hasCompletedOnboarding"] = true;
+                AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+
+                // 4. 清除第三方 API Key/BaseUrl，切回官方订阅模式并按需锁定代理环境变量（同时保护既有防遥测设置）
+                string? effectiveProxyUrl = !string.IsNullOrWhiteSpace(activeRelayOrFallbackProxyUrl)
+                    ? activeRelayOrFallbackProxyUrl.Trim()
+                    : (ClaudeDedicatedProxyParser.TryParse(snap.DedicatedProxyAddress, out var dp, out _) && dp is not null
+                        ? dp.NormalizedEnvUrl
+                        : null);
+
                 var official = cfg.Providers.FirstOrDefault(p => p.IsOfficialSubscription) ?? ClaudeProviderProfile.CreateOfficial();
-                ApplyProviderProfile(official);
+                ApplyProviderProfile(official, effectiveProxyUrl, preserveExistingTelemetryDisable: true);
 
                 cfg = LoadSettings();
+                var savedSnap = cfg.OfficialAccounts.FirstOrDefault(a => string.Equals(a.Id, snap.Id, StringComparison.OrdinalIgnoreCase));
+                if (savedSnap is not null)
+                {
+                    savedSnap.DeviceUserId = snap.DeviceUserId;
+                    savedSnap.AnonymousId = snap.AnonymousId;
+                }
                 cfg.ActiveOfficialAccountId = snap.Id;
                 AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
-                return (true, $"已切换 Claude Code 官方账号为「{snap.Label}」（重开 Claude CLI 会话即生效）");
+
+                return (true, $"已切换为「{snap.Label}」（独立指纹 {FormatShortFingerprint(snap.DeviceUserId)}；建议新开 CLI 会话，勿用 --continue 续接旧账号会话）");
             }
             catch (Exception ex)
             {
                 return (false, $"切换官方账号失败：{ex.Message}");
             }
+        }
+    }
+
+    /// <summary>为指定官方账号重新生成全新的 64 位设备指纹 userID 与 anonymousId（若当前正激活则立即落盘并清空 statsig 缓存）。</summary>
+    public (bool Success, string Message, string? NewUserId) RegenerateAccountFingerprint(string snapshotId)
+    {
+        lock (_gate)
+        {
+            var cfg = LoadSettings();
+            var snap = cfg.OfficialAccounts.FirstOrDefault(a => string.Equals(a.Id, snapshotId, StringComparison.OrdinalIgnoreCase));
+            if (snap is null) return (false, "未找到该官方账号快照", null);
+
+            var existingIds = new HashSet<string>(
+                cfg.OfficialAccounts.Select(a => a.DeviceUserId).Where(IsValidClaudeDeviceUserId)!,
+                StringComparer.OrdinalIgnoreCase);
+
+            string newUserId;
+            do
+            {
+                newUserId = GenerateClaudeDeviceUserId();
+            } while (existingIds.Contains(newUserId));
+
+            snap.DeviceUserId = newUserId;
+            snap.AnonymousId = GenerateClaudeAnonymousId();
+            Directory.CreateDirectory(_toolDataDir);
+            AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
+
+            // 清理该账号归档的旧 statsig 目录
+            TryDeleteDirectorySafe(GetAccountStatsigArchiveDir(snap.Id));
+
+            // 若该账号正是当前激活账号，立刻同步写入 ~/.claude.json 并清理活动 statsig 缓存
+            var current = InspectCurrentAccountState();
+            bool isCurrentActive = string.Equals(cfg.ActiveOfficialAccountId, snap.Id, StringComparison.OrdinalIgnoreCase)
+                || (!current.IsThirdPartyApiMode && !string.IsNullOrWhiteSpace(snap.Email)
+                    && string.Equals(snap.Email, current.OfficialEmail, StringComparison.OrdinalIgnoreCase));
+            if (isCurrentActive)
+            {
+                var globalRoot = PrepareWritableJsonObject(ClaudeGlobalConfigPath);
+                globalRoot["userID"] = snap.DeviceUserId;
+                globalRoot["anonymousId"] = snap.AnonymousId;
+                AtomicFile.WriteText(ClaudeGlobalConfigPath, globalRoot.ToJsonString(JsonOptions));
+                TryDeleteDirectorySafe(ClaudeStatsigDirectory);
+            }
+
+            return (true, $"已为「{snap.Label}」重置独立设备指纹：{FormatShortFingerprint(newUserId)}", newUserId);
+        }
+    }
+
+    /// <summary>更新指定官方账号绑定的专属静态代理出口（传空字符串则解除绑定、恢复跟随全局代理）。</summary>
+    public (bool Success, string Message) UpdateAccountDedicatedProxy(string snapshotId, string? rawProxyAddress)
+    {
+        if (!ClaudeDedicatedProxyParser.TryParse(rawProxyAddress, out var parsed, out var error))
+            return (false, error ?? "代理地址格式无效");
+
+        lock (_gate)
+        {
+            var cfg = LoadSettings();
+            var snap = cfg.OfficialAccounts.FirstOrDefault(a => string.Equals(a.Id, snapshotId, StringComparison.OrdinalIgnoreCase));
+            if (snap is null) return (false, "未找到该官方账号快照");
+
+            snap.DedicatedProxyAddress = parsed is null ? null : rawProxyAddress!.Trim();
+            Directory.CreateDirectory(_toolDataDir);
+            AtomicFile.WriteText(EnhancementConfigPath, JsonSerializer.Serialize(cfg, JsonOptions));
+
+            return parsed is null
+                ? (true, $"已解除「{snap.Label}」的专属静态代理，将跟随全局代理出口")
+                : (true, $"已为「{snap.Label}」绑定专属静态出口：{parsed.DisplaySummary}");
         }
     }
 
@@ -921,7 +1200,7 @@ public sealed class ClaudeCodePluginService
         }
     }
 
-    private void RestoreOriginalStatusLineLocked()
+    private void RestoreOriginalStatusLineLocked(bool restoreManagedProxyEnv = false)
     {
         if (!File.Exists(ClaudeSettingsPath)) return;
         try
@@ -933,35 +1212,188 @@ public sealed class ClaudeCodePluginService
                 return;
             }
 
+            bool modified = false;
             var existingCmd = SafeString((root["statusLine"] as JsonObject)?["command"]) ?? "";
-            if (!existingCmd.Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            bool restored = false;
-            if (File.Exists(StatusLineBackupPath))
+            if (existingCmd.Contains(ManagedMarker, StringComparison.OrdinalIgnoreCase))
             {
-                try
+                bool restored = false;
+                if (File.Exists(StatusLineBackupPath))
                 {
-                    var backup = JsonNode.Parse(File.ReadAllText(StatusLineBackupPath)) as JsonObject;
-                    if (backup is not null && backup["hadOriginal"]?.GetValue<bool>() == true && backup["original"] is not null)
+                    try
                     {
-                        root["statusLine"] = backup["original"]!.DeepClone();
-                        restored = true;
+                        var backup = JsonNode.Parse(File.ReadAllText(StatusLineBackupPath)) as JsonObject;
+                        if (backup is not null && backup["hadOriginal"]?.GetValue<bool>() == true && backup["original"] is not null)
+                        {
+                            root["statusLine"] = backup["original"]!.DeepClone();
+                            restored = true;
+                        }
                     }
+                    catch { /* ignore corrupted backup */ }
                 }
-                catch { /* ignore corrupted backup */ }
+
+                if (!restored)
+                    root.Remove("statusLine");
+
+                try { if (File.Exists(StatusLineBackupPath)) File.Delete(StatusLineBackupPath); } catch { }
+                modified = true;
             }
 
-            if (!restored)
-                root.Remove("statusLine");
+            if (restoreManagedProxyEnv && File.Exists(ProxyEnvBackupPath))
+            {
+                var env = root["env"] as JsonObject ?? new JsonObject();
+                RestoreManagedProxyEnvLocked(env);
+                if (env.Count > 0) root["env"] = env;
+                else root.Remove("env");
+                modified = true;
+            }
 
-            AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
-            try { if (File.Exists(StatusLineBackupPath)) File.Delete(StatusLineBackupPath); } catch { }
+            if (modified)
+                AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
         }
         catch (Exception ex)
         {
-            AppLog.Warn($"[claude-code] 还原 ~/.claude/settings.json statusLine 失败：{ex.Message}");
+            AppLog.Warn($"[claude-code] 还原 ~/.claude/settings.json 托管配置失败：{ex.Message}");
         }
+    }
+
+    private void ApplyManagedProxyEnvLocked(JsonObject env, string proxyUrl)
+    {
+        try
+        {
+            if (!File.Exists(ProxyEnvBackupPath))
+            {
+                Directory.CreateDirectory(_toolDataDir);
+                var originalValues = new JsonObject();
+                foreach (var k in ManagedProxyEnvKeys)
+                {
+                    if (env.ContainsKey(k))
+                        originalValues[k] = env[k]?.DeepClone();
+                }
+                var backup = new JsonObject
+                {
+                    ["originalValues"] = originalValues,
+                };
+                AtomicFile.WriteText(ProxyEnvBackupPath, backup.ToJsonString(JsonOptions));
+            }
+
+            env["HTTPS_PROXY"] = proxyUrl;
+            env["HTTP_PROXY"] = proxyUrl;
+            env["NO_PROXY"] = "localhost,127.0.0.1,::1";
+            if (proxyUrl.StartsWith("socks5", StringComparison.OrdinalIgnoreCase))
+                env["ALL_PROXY"] = proxyUrl;
+            else
+                env.Remove("ALL_PROXY");
+
+            // 清理可能与大写冲突的小写残留键，防止代理库优先级混乱
+            env.Remove("http_proxy");
+            env.Remove("https_proxy");
+            env.Remove("all_proxy");
+            env.Remove("no_proxy");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 写入托管代理环境变量失败：{ex.Message}");
+        }
+    }
+
+    private void RestoreManagedProxyEnvLocked(JsonObject env)
+    {
+        if (!File.Exists(ProxyEnvBackupPath)) return;
+        try
+        {
+            var backup = JsonNode.Parse(File.ReadAllText(ProxyEnvBackupPath)) as JsonObject;
+            var originals = backup?["originalValues"] as JsonObject;
+            foreach (var k in ManagedProxyEnvKeys)
+                env.Remove(k);
+
+            if (originals is not null)
+            {
+                foreach (var kv in originals)
+                {
+                    if (kv.Value is not null)
+                        env[kv.Key] = kv.Value.DeepClone();
+                }
+            }
+            try { File.Delete(ProxyEnvBackupPath); } catch { }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 还原托管代理环境变量失败：{ex.Message}");
+        }
+    }
+
+    private void RestoreManagedProxyEnvInSettingsFileLocked()
+    {
+        if (!File.Exists(ClaudeSettingsPath) || !File.Exists(ProxyEnvBackupPath)) return;
+        var (root, parseError) = TryReadJsonObject(ClaudeSettingsPath);
+        if (parseError is not null) return;
+        var env = root["env"] as JsonObject ?? new JsonObject();
+        RestoreManagedProxyEnvLocked(env);
+        if (env.Count > 0) root["env"] = env;
+        else root.Remove("env");
+        AtomicFile.WriteText(ClaudeSettingsPath, root.ToJsonString(JsonOptions));
+    }
+
+    private string GetAccountStatsigArchiveDir(string accountId)
+    {
+        var safe = new string(accountId.Trim().Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' ? ch : '_').ToArray());
+        if (string.IsNullOrEmpty(safe)) safe = "default";
+        return Path.Combine(AccountProfilesDirectory, safe, "statsig");
+    }
+
+    private void RotateStatsigDirectoryLocked(string? previousAccountId, string targetAccountId)
+    {
+        if (string.Equals(previousAccountId, targetAccountId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        try
+        {
+            // 1. 将当前活动 statsig 目录备份到旧账号隔离目录
+            if (!string.IsNullOrWhiteSpace(previousAccountId) && Directory.Exists(ClaudeStatsigDirectory))
+            {
+                var prevArchive = GetAccountStatsigArchiveDir(previousAccountId);
+                TryDeleteDirectorySafe(prevArchive);
+                CopyDirectoryRecursive(ClaudeStatsigDirectory, prevArchive);
+            }
+
+            // 2. 清空活动 ~/.claude/statsig
+            TryDeleteDirectorySafe(ClaudeStatsigDirectory);
+
+            // 3. 若目标账号存在历史隔离 statsig 目录，恢复回来；否则保持干净空目录
+            var targetArchive = GetAccountStatsigArchiveDir(targetAccountId);
+            if (Directory.Exists(targetArchive))
+                CopyDirectoryRecursive(targetArchive, ClaudeStatsigDirectory);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"[claude-code] 轮换 statsig 遥测缓存目录失败：{ex.Message}");
+        }
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destDir)
+    {
+        if (!Directory.Exists(sourceDir)) return;
+        Directory.CreateDirectory(destDir);
+        foreach (var file in Directory.EnumerateFiles(sourceDir))
+        {
+            var destFile = Path.Combine(destDir, Path.GetFileName(file));
+            File.Copy(file, destFile, overwrite: true);
+        }
+        foreach (var sub in Directory.EnumerateDirectories(sourceDir))
+        {
+            var destSub = Path.Combine(destDir, Path.GetFileName(sub));
+            CopyDirectoryRecursive(sub, destSub);
+        }
+    }
+
+    private static void TryDeleteDirectorySafe(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch { /* ignore locked file */ }
     }
 
     private string BuildBestStatusLineCommand()

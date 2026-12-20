@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private TrayService? _tray;
     private Action<string>? _quotaObservedHandler;
     private Action<Core.Enhancement.EnhancementStatus>? _enhancementTrayHandler;
+    private Action<string>? _enhancementPortLostHandler;
     private System.Timers.Timer? _autoRefreshTimer;
     private CancellationTokenSource _lifetimeCts = new();
     private DateTimeOffset? _lastAutoRefreshAt;
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
         var dashboard = new DashboardViewModel();
         var accounts = new AccountsViewModel();
         var proxy = new ProxyViewModel();
+        accounts.ConfigureProxyStarter(() => proxy.StartAsync());
         var connections = new ConnectionsViewModel();
         var enhancement = new EnhancementViewModel(() => proxy.StartAsync(), ShowToast);
         accounts.ClaudeCode = enhancement.ClaudeCode;
@@ -55,6 +57,7 @@ public partial class MainWindow : Window
         var logs = new LogsViewModel();
         var settings = new SettingsViewModel();
         _vm = new MainViewModel(dashboard, accounts, proxy, connections, enhancement, pricing, plugins, logs, settings);
+        accounts.NavigateToPluginsRequested += () => _vm.Navigate("plugins");
         DataContext = _vm;
 
         // 按需懒加载各页面 XAML 视觉树，降低冷启动耗时与静默托盘启动初始内存占用
@@ -175,6 +178,7 @@ public partial class MainWindow : Window
                     else
                     {
                         _vm.Navigate("enhancement");
+                        _ = _vm.Enhancement.RefreshClientRunningNowAsync();
                         Show();
                         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                         Activate();
@@ -193,6 +197,12 @@ public partial class MainWindow : Window
                 Application.Current?.Shutdown(0);
             }
         };
+        _tray.EnhancementRecoveryRequested += () =>
+        {
+            if (_preparedForExit) return;
+            _vm.Navigate("enhancement");
+            _ = _vm.Enhancement.RefreshClientRunningNowAsync();
+        };
         _tray.UpdateProxyState(AppServices.Proxy.State);
         _tray.UpdateEnhancementState(AppServices.EnhancementStatus);
         _enhancementTrayHandler = st =>
@@ -201,6 +211,18 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() => _tray?.UpdateEnhancementState(st));
         };
         AppServices.EnhancementStatusChanged += _enhancementTrayHandler;
+        _enhancementPortLostHandler = _reason =>
+        {
+            if (_preparedForExit) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_preparedForExit) return;
+                _ = _vm.Enhancement.RefreshClientRunningNowAsync();
+                ShowToast("检测到 Antigravity 更新/自重启后丢失调试端口，点击侧栏「桌面版」或增强页可一键重挂");
+                _tray?.ShowEnhancementPortLostHint();
+            });
+        };
+        AppServices.EnhancementDebugPortLost += _enhancementPortLostHandler;
 
         AppServices.Proxy.StateChanged += OnProxyStateChanged;
         AppServices.AccountStore.Changed += OnAccountsChanged;
@@ -423,6 +445,8 @@ public partial class MainWindow : Window
             AppServices.EnhancementRpc.QuotaObserved -= _quotaObservedHandler;
         if (_enhancementTrayHandler is not null)
             AppServices.EnhancementStatusChanged -= _enhancementTrayHandler;
+        if (_enhancementPortLostHandler is not null)
+            AppServices.EnhancementDebugPortLost -= _enhancementPortLostHandler;
         AppServices.ConfigSaved -= OnConfigSaved;
 
         try { _toastTimer.Stop(); } catch { }

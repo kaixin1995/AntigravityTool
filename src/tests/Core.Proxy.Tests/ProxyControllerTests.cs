@@ -577,4 +577,70 @@ public class ProxyControllerTests
             controller.Stop();
         }
     }
+
+    [Fact]
+    public void SwitchUpstream_WithActiveRelayBridge_HotSwapsWithoutAioFree()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(
+            aio, driver,
+            isAdministrator: () => true);
+
+        controller.Start(Upstream, relayFilters, new[] { "claude\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        try
+        {
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(1, aio.InitCount);
+            Assert.Equal(0, aio.FreeCount);
+            int initialRelayPort = controller.ActiveRelayPort!.Value;
+
+            // 切号联动切换至新静态代理：本地中转桥原地热更新，内核驱动零卸载（aio_free 次数恒为 0）
+            var nextUpstream = new UpstreamSettings("5.6.7.8", 1081, "u1", "p1", "http");
+            controller.SwitchUpstream(nextUpstream);
+
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(0, aio.FreeCount);
+            Assert.Equal(1, aio.InitCount);
+            Assert.Equal(initialRelayPort, controller.ActiveRelayPort);
+            Assert.True(controller.IsHttpRelayActive);
+            Assert.Equal("5.6.7.8", controller.ActiveUpstream?.Host);
+            Assert.Equal(1081, controller.ActiveUpstream?.Port);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public void ReloadRules_WithActiveRelayBridge_PreservesRelayListenPort()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(
+            aio, driver,
+            isAdministrator: () => true);
+
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        try
+        {
+            int initialRelayPort = controller.ActiveRelayPort!.Value;
+
+            controller.ReloadRules(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "claude\\.exe$" }, Array.Empty<string>());
+
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(initialRelayPort, controller.ActiveRelayPort);
+            Assert.Equal(2, aio.InitCount);
+            Assert.Contains(aio.Dials, d => d.Type == AioType.AddName && d.Value == "claude\\.exe$");
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
 }
