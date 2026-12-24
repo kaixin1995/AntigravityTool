@@ -27,26 +27,25 @@
 
 ## 文件与作用
 
+自 `v2.18.0` 起，本目录已完成**去脆弱化解耦与闲置功能彻底清理**：删除了页面内设置大面板（`native-panels.js`）、日历库（`calendar-vendor.js`）、SSH 粘贴拦截（`native-ssh-paste.mjs`）以及多账号/代理/更新横幅/消息编辑/会话分支/右键菜单等闲置代码，仅保留全部在用核心能力（共 8 个脚本文件）。
+
 | 文件 | 作用 |
 | --- | --- |
-| `native-bindings.js` | 在页面里按函数源码特征找到 React / Redux 等内部对象（随 Antigravity 版本最容易失效的部分） |
-| `native-client.js` | 适配层：把这些内部对象包装成统一接口，并读取客户端的实时执行状态 |
-| `native-i18n.js` | 界面汉化（按英文原文替换文本） |
+| `native-i18n.js` | **零依赖独立前置启动**的界面全量汉化层（按英文原文 DOM 替换，不依赖 React 或内部混淆符号） |
 | `zh-tw.mjs` | 简体 → 繁体转换 |
-| `native-panels.js` | 各面板：阶段汇报、任务清单、轮次大纲、Powertools 管理页 |
-| `native-ui.js` | 界面主体：输入框旁的圆环与速度、额度光环、流光、会话分支、与宿主的通信 |
-| `calendar-vendor.js` | 管理页里选日期范围用的日历组件 |
-| `native-ssh-paste.mjs` | 识别剪贴板里的 SSH 命令并一键填入 |
-| `dashboard.mjs` `cache.mjs` `account-helpers.mjs` | 页面内用到的纯函数（用量汇总、缓存观察、账号额度展示） |
+| `native-bindings.js` | 全可选、零抛错轻量探测器（仅可选探测 `React`，绝不因客户端混淆变量变化抛出 `Antigravity compatibility` 异常） |
+| `native-client.js` | 极简状态适配层（零混淆变量依赖）：通过 React Fiber Context 读取配额、当前会话与子代理活跃执行态、运行中会话 ID、输入框 `cascadeId` |
+| `native-ui.js` | 纯原生 React 增强界面层（内置 `AgyPopover` / `AgyTriggerButton` / `AgyCollapsible`，零客户端内部 UI 组件依赖）：输入框底栏上下文圆环、400ms 实时 `tok/s` 速度、Gemini 5H/周限额胶囊、360° 流光边框（6 套配色）、左侧运行中任务高亮，以及与宿主的 `settings.get`/`state`/`quota.observe` 通信 |
+| `dashboard.mjs` `cache.mjs` `account-helpers.mjs` | 页面内用到的纯函数（缓存观察窗口、倒计时格式化、订阅身份解析） |
 
-`InjectionBundle.cs` 负责把这些文件拼成一段可注入的脚本，拼接规则照搬上游 `lib/native-host.mjs` 的 `nativeSource()`，别名表与脚本顺序不能改。
+`InjectionBundle.cs` 采用**两级解耦启动**：第一级仅需 `document.body` 即独立启动界面汉化；第二级在 `React` / `ReactDOM.createRoot` 就绪后启动核心增强控件（已彻底移除 `createFileRoute` 阻塞与客户端混淆组件硬绑定）。
 
 ## 内嵌版本
 
 `InjectionBundle.Version`（当前见该文件顶部）必须和 `native-client.js`、`native-ui.js` 第 2 行写死的版本号一致，否则页面永远不会报告"健康"，宿主会不停重注入。
 测试 `InjectionBundleTests.Version_matches_literal_written_inside_scripts` 会在不一致时失败。
 
-实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 实机验证通过（2026-11-27：注入健康，汉化、Powertools 入口、上下文圆环、速度统计、额度光环、计时与进度、改动摘要都出现，页面依赖的全部调用在真实数据上正常）。
+实测记录：2.34.0 实机验证通过（2026-11-26）；2.35.2 实机验证通过（2026-11-27）；`v2.17.0` 适配 Antigravity `2.39.0`（2026-12-09）；适配 Antigravity `2.40.0`（2026-12-12）；`2.40.1` 补齐调试端口丢失恢复闭环（2026-12-15）；`v2.17.1` 适配 Antigravity `2.41.1`（2026-12-15）；`v2.18.0` **彻底去脆弱化解耦与闲置清理**（2026-12-15：物理删除 `native-panels.js`、`calendar-vendor.js`、`native-ssh-paste.mjs` 及所有闲置功能死代码，脚本由 11 个精简为 8 个；废除 31 个客户端内部混淆绑定硬校验与 `createFileRoute` 阻塞；汉化层提至最前零依赖独立启动；底栏弹层/按钮/折叠面板全部改用自有纯原生 React 实现，核心功能实现零混淆符号硬依赖与组件级 `Boundary` 隔离）。
 
 ## Antigravity 升级后怎么重新适配
 

@@ -101,7 +101,7 @@ public sealed class CdpClient : ICdpConnection
         var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = completion;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
-            timeout.CancelAfter(method is "Page.captureScreenshot" or "Runtime.evaluate"
+            timeout.CancelAfter(method is "Page.captureScreenshot" or "Runtime.evaluate" or "Debugger.evaluateOnCallFrame" or "Runtime.callFunctionOn" or "Runtime.getProperties"
                 ? TimeSpan.FromMilliseconds(15000)
                 : TimeSpan.FromMilliseconds(5000));
         try

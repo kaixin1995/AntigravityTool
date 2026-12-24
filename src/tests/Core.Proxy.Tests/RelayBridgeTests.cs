@@ -541,6 +541,96 @@ public class RelayBridgeTests
         Assert.DoesNotMatch(rx, @"D:\Code\AntigravityTool\readme.txt");
     }
 
+    [Fact]
+    public void LocalSocks5RelayBridge_PreferredPort_BindsRequestedPortAndFallsBackWhenOccupied()
+    {
+        int freePort;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            freePort = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+        }
+
+        var upstream = new UpstreamSettings("127.0.0.1", 10808, "", "", "socks5");
+        using var bridge1 = new LocalSocks5RelayBridge(upstream, enableDnsOverTcp: false, preferredPort: freePort);
+        Assert.Equal(freePort, bridge1.ListenPort);
+
+        // 同一期望端口被占用时，应安全回退至其他随机空闲端口而不抛异常
+        using var bridge2 = new LocalSocks5RelayBridge(upstream, enableDnsOverTcp: false, preferredPort: freePort);
+        Assert.InRange(bridge2.ListenPort, 1, 65535);
+        Assert.NotEqual(freePort, bridge2.ListenPort);
+    }
+
+    [Fact]
+    public async Task LocalSocks5RelayBridge_UpdateTarget_KeepsListenPortAndRoutesToNewUpstream()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var echoListener = new TcpListener(IPAddress.Loopback, 0);
+        echoListener.Start();
+        int echoPort = ((IPEndPoint)echoListener.LocalEndpoint).Port;
+        var echoTask = RunEchoServerAsync(echoListener, cts.Token);
+
+        using var socksListener = new TcpListener(IPAddress.Loopback, 0);
+        socksListener.Start();
+        int socksPort = ((IPEndPoint)socksListener.LocalEndpoint).Port;
+        var socksTask = RunMockSocks5ProxyAsync(socksListener, allowUdpAssociate: false, "u1", "p1", cts.Token);
+
+        using var httpListener = new TcpListener(IPAddress.Loopback, 0);
+        httpListener.Start();
+        int httpPort = ((IPEndPoint)httpListener.LocalEndpoint).Port;
+        int httpHits = 0;
+        var httpTask = RunMockHttpConnectProxyAsync(httpListener, expectedAuth: null, (_, _) => Interlocked.Increment(ref httpHits), cts.Token);
+
+        var initialUpstream = new UpstreamSettings("127.0.0.1", socksPort, "u1", "p1", "socks5");
+        using var bridge = new LocalSocks5RelayBridge(initialUpstream, enableDnsOverTcp: false);
+        int originalPort = bridge.ListenPort;
+        Assert.False(bridge.IsHttpRelay);
+
+        // 1. 初始走 SOCKS5 上游连通
+        using (var c1 = new TcpClient())
+        {
+            await c1.ConnectAsync(IPAddress.Loopback, originalPort, cts.Token);
+            await using var s1 = c1.GetStream();
+            await Socks5ClientConnectAsync(s1, echoPort, cts.Token);
+            var payload = Encoding.UTF8.GetBytes("before-update");
+            await s1.WriteAsync(payload, cts.Token);
+            var resp = new byte[payload.Length];
+            await ReadExactAsync(s1, resp, cts.Token);
+            Assert.Equal("before-update", Encoding.UTF8.GetString(resp));
+        }
+        Assert.Equal(0, Volatile.Read(ref httpHits));
+
+        // 2. 断开旧连接并原地热更新至新 HTTP 上游（不关闭监听端口、不换号）
+        bridge.DisconnectAllActiveConnections();
+        var nextUpstream = new UpstreamSettings("127.0.0.1", httpPort, "", "", "http");
+        bridge.UpdateTarget(nextUpstream, enableDnsOverTcp: false);
+
+        Assert.Equal(originalPort, bridge.ListenPort);
+        Assert.True(bridge.IsAcceptLoopAlive);
+        Assert.True(bridge.IsHttpRelay);
+
+        // 3. 客户端继续连接同一个旧端口，应无缝经新上游转发
+        using (var c2 = new TcpClient())
+        {
+            await c2.ConnectAsync(IPAddress.Loopback, originalPort, cts.Token);
+            await using var s2 = c2.GetStream();
+            await Socks5ClientConnectAsync(s2, echoPort, cts.Token);
+            var payload = Encoding.UTF8.GetBytes("after-update");
+            await s2.WriteAsync(payload, cts.Token);
+            var resp = new byte[payload.Length];
+            await ReadExactAsync(s2, resp, cts.Token);
+            Assert.Equal("after-update", Encoding.UTF8.GetString(resp));
+        }
+        Assert.Equal(1, Volatile.Read(ref httpHits));
+
+        cts.Cancel();
+        echoListener.Stop();
+        socksListener.Stop();
+        httpListener.Stop();
+        await Task.WhenAll(IgnoreCancel(echoTask), IgnoreCancel(socksTask), IgnoreCancel(httpTask));
+    }
+
     // ---------- 测试辅助：SOCKS5 客户端协议与 Mock 服务端 ----------
 
     private static async Task Socks5ClientConnectAsync(Stream stream, int targetLoopbackPort, CancellationToken ct)

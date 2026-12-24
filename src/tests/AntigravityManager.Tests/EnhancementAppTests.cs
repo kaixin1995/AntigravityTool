@@ -435,7 +435,7 @@ public class EnhancementAppTests
 
                         var main = (MainViewModel)window.DataContext;
                         FillCurrentSessionCard(main.Enhancement);   // 会话卡片没有数据时整个不显示，先把它填满
-                        foreach (string page in new[] { "enhancement", "pricing" })
+                        foreach (string page in new[] { "proxy", "connections", "enhancement", "pricing" })
                         {
                             main.Navigate(page);
                             if (page == "pricing")
@@ -450,6 +450,22 @@ public class EnhancementAppTests
                                     CheckPage(pricingView, size, $"pricing/{tab}", problems);
                                 }
                                 main.Pricing.SetActiveTab("overview");
+                            }
+                            else if (page == "connections")
+                            {
+                                main.Connections.SetActive(false);
+                                FillSampleConnections(main.Connections);
+                                window.UpdateLayout();
+                                var connView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                Assert.Equal(typeof(ConnectionsView), connView.GetType());
+                                CheckPage(connView, size, page, problems);
+                            }
+                            else if (page == "proxy")
+                            {
+                                window.UpdateLayout();
+                                var proxyView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                                Assert.Equal(typeof(ProxyView), proxyView.GetType());
+                                CheckPage(proxyView, size, page, problems);
                             }
                             else
                             {
@@ -501,6 +517,138 @@ public class EnhancementAppTests
         {
             await AppServices.SetEnhancementSettingsAsync([("enabled", JsonValue.Create(false))]);
         }
+    }
+
+    [Fact]
+    public async Task Account_detail_dialog_renders_quota_window_cards_and_fits_without_clipping()
+    {
+        _ = Host;
+        string appData = Host.NewTempDirectory();
+        PointEnhancementRpcAt(appData);
+
+        var now = DateTimeOffset.UtcNow;
+        var account = new Account
+        {
+            Email = "quota-window-test@example.com",
+            Name = "Window Tester",
+            SubscriptionTier = SubscriptionTier.Pro,
+            RawTier = "pro-tier",
+            Token = new TokenData { Email = "quota-window-test@example.com", ProjectId = "proj-window-test" },
+            QuotaGroups =
+            [
+                new QuotaGroup
+                {
+                    DisplayName = "Gemini Models",
+                    Buckets =
+                    [
+                        new QuotaBucket
+                        {
+                            BucketId = "gemini-5h",
+                            Window = "5h",
+                            RemainingFraction = 0.59,
+                            ResetTime = now.AddMinutes(-15).ToString("O"), // 已过期快照
+                            ObservedAt = now.AddMinutes(-35).ToUnixTimeSeconds(),
+                        },
+                        new QuotaBucket
+                        {
+                            BucketId = "gemini-weekly",
+                            Window = "weekly",
+                            RemainingFraction = 0.59,
+                            ResetTime = now.AddDays(1).ToString("O"),
+                            ObservedAt = now.AddMinutes(-5).ToUnixTimeSeconds(),
+                        },
+                    ],
+                },
+                new QuotaGroup
+                {
+                    DisplayName = "Claude & GPT",
+                    Buckets =
+                    [
+                        new QuotaBucket
+                        {
+                            BucketId = "claude-5h",
+                            Window = "5h",
+                            RemainingFraction = 0.88,
+                            ResetTime = now.AddHours(3).ToString("O"),
+                            ObservedAt = now.AddMinutes(-5).ToUnixTimeSeconds(),
+                        },
+                        new QuotaBucket
+                        {
+                            BucketId = "claude-weekly",
+                            Window = "weekly",
+                            RemainingFraction = 0.92,
+                            ResetTime = now.AddDays(5).ToString("O"),
+                            ObservedAt = now.AddMinutes(-5).ToUnixTimeSeconds(),
+                        },
+                    ],
+                },
+            ],
+            Models =
+            [
+                new ModelQuota { Name = "gemini-4-argon", DisplayName = "Gemini 4 Argon", Percentage = 59, ResetTime = now.AddDays(1).ToString("O") },
+                new ModelQuota { Name = "claude-sonnet-5-5", DisplayName = "Claude Sonnet 5.5", Percentage = 88, ResetTime = now.AddHours(3).ToString("O") },
+            ],
+        };
+
+        var problems = new List<string>();
+        var dialog = AppTestHost.RunOnUi(() =>
+        {
+            var dlg = new AntigravityManager.App.Views.Dialogs.AccountDetailDialog(account, isCurrentAccount: true)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+            };
+            dlg.Show();
+            return dlg;
+        });
+
+        try
+        {
+            await AppTestHost.RunOnUi(() => dialog.LoadQuotaWindowsAsync(forceRefreshTelemetry: true));
+
+            AppTestHost.RunOnUi(() =>
+            {
+                dialog.UpdateLayout();
+                var allTexts = Descendants(dialog).OfType<TextBlock>().Where(t => t.IsVisible).Select(TextOf).ToList();
+                Assert.Contains("5 小时限额", allTexts);
+                Assert.Contains("7 天限额", allTexts);
+                Assert.Contains("上个窗口用量", allTexts);
+                Assert.Contains("当前窗口已用", allTexts);
+                Assert.Contains("当前窗口预测", allTexts);
+                Assert.Contains("额度快照已过期，请刷新后再参考", allTexts);
+
+                foreach (var (width, height) in new[] { (880.0, 740.0), (760.0, 560.0) })
+                {
+                    string size = $"{width:0}×{height:0}";
+                    dialog.Width = width;
+                    dialog.Height = height;
+
+                    dialog.SelectPool("gemini");
+                    dialog.UpdateLayout();
+                    CollectTextProblems(Descendants(dialog).OfType<TextBlock>(), (FrameworkElement)dialog.Content, size, "AccountDetail/Gemini", problems);
+
+                    dialog.SelectPool("claude");
+                    dialog.UpdateLayout();
+                    CollectTextProblems(Descendants(dialog).OfType<TextBlock>(), (FrameworkElement)dialog.Content, size, "AccountDetail/Claude", problems);
+
+                    dialog.SwitchSectionTab(showModelsTab: true);
+                    dialog.UpdateLayout();
+                    CollectTextProblems(Descendants(dialog).OfType<TextBlock>(), (FrameworkElement)dialog.Content, size, "AccountDetail/Models", problems);
+
+                    dialog.SwitchSectionTab(showModelsTab: false);
+                    dialog.SelectPool("gemini");
+                }
+            });
+        }
+        finally
+        {
+            AppTestHost.RunOnUi(() => dialog.Close());
+        }
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
     /// <summary>把「当前会话」卡片填上接近真实上限的数值：长模型名、长阶段说明、位数多的数字，头部同时出现两个按钮。</summary>
@@ -555,6 +703,47 @@ public class EnhancementAppTests
         }, promo: true);
     }
 
+    private static void FillSampleConnections(ConnectionsViewModel connections)
+    {
+        connections.IsProxyActive = true;
+        connections.ProxyModeBadgeText = "透明代理运行中";
+        connections.PlatformRoutes[0].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
+            "antigravity", "Antigravity (Google)", "daily-cloudcode-pa.googleapis.com", true,
+            "透明代理桥 → SOCKS5 127.0.0.1:10808", "142.250.188.106", "US", "澳大利亚 (AU)", "SYD",
+            "AI 专线组 → 美国西雅图原生住宅节点 01 [DOMAIN-SUFFIX:googleapis.com]", 128, "Google API 隧道畅通（HTTP 404）"));
+        connections.PlatformRoutes[1].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
+            "claude", "Claude (Anthropic)", "claude.ai", true,
+            "透明代理桥 → SOCKS5 127.0.0.1:10808", "104.28.192.15", "US", "美国 (US)", "SJC",
+            "Claude 专属组 → 硅谷解锁节点 03", 94, "claude.ai 连通正常（边缘节点 SJC）"));
+        connections.PlatformRoutes[2].ApplyResult(new Core.Proxy.Monitor.PlatformExitRouteResult(
+            "codex", "Codex (OpenAI)", "chatgpt.com", false,
+            "透明代理桥 → SOCKS5 127.0.0.1:10808", null, null, null, null,
+            null, 6500, "连接 chatgpt.com 超时（请检查代理节点是否可用）"));
+
+        connections.LoadSnapshotsForView(new[]
+        {
+            new Core.Proxy.Monitor.TrackedConnectionSnapshot(
+                1, DateTimeOffset.Now, null, "Antigravity", "Antigravity Desktop", 28416,
+                "daily-cloudcode-pa.googleapis.com", "142.250.188.106", 443,
+                Core.Proxy.Monitor.ConnectionRouteKind.TransparentProxy,
+                "SOCKS5 127.0.0.1:10808", "AI 专线 → 美国圣何塞高速 IEPL 02 [DOMAIN-SUFFIX:googleapis.com]",
+                86, 512_480, 8_429_312, Core.Proxy.Monitor.TrackedConnectionState.Active, null),
+            new Core.Proxy.Monitor.TrackedConnectionSnapshot(
+                2, DateTimeOffset.Now.AddSeconds(-12), null, "Claude", "Claude Code CLI", 19304,
+                "statsig.anthropic.com", "160.79.104.10", 443,
+                Core.Proxy.Monitor.ConnectionRouteKind.AppLocalProxy,
+                "进程自带代理 → 127.0.0.1:7897", null,
+                null, 0, 0, Core.Proxy.Monitor.TrackedConnectionState.Active, "未经本软件内核分流",
+                IsTelemetry: true, TelemetryDescription: "Statsig 特性开关与客户端环境指纹上报"),
+            new Core.Proxy.Monitor.TrackedConnectionSnapshot(
+                3, DateTimeOffset.Now.AddSeconds(-45), DateTimeOffset.Now.AddSeconds(-5), "Codex", "Codex Desktop", 8412,
+                "ab.chatgpt.com", "172.64.155.209", 443,
+                Core.Proxy.Monitor.ConnectionRouteKind.DirectPublic,
+                "本机直连公网（未走代理）", null,
+                null, 12_800, 64_200, Core.Proxy.Monitor.TrackedConnectionState.Completed, null),
+        });
+    }
+
     private static void CheckSidebar(Window window, string size, List<string> problems)
     {
         var frame = (Border)window.Content;
@@ -567,7 +756,7 @@ public class EnhancementAppTests
         var buttons = navigation.Children.OfType<RadioButton>().ToList();
 
         Assert.Equal(
-            ["仪表盘", "账号管理", "进程代理", "Antigravity 增强", "用量与费用", "运行日志", "系统设置"],
+            ["仪表盘", "账号管理", "进程代理", "连接监控", "Antigravity 增强", "用量与费用", "运行日志", "系统设置"],
             buttons.Select(NavigationText));
 
         // 导航列表没有滚动条：放不下的话最后几项会被裁掉。

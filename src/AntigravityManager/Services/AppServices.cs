@@ -18,6 +18,7 @@ using Core.Enhancement.Settings;
 using Core.Proxy.Controller;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
+using Core.Proxy.Monitor;
 using Core.Proxy.Stats;
 
 namespace AntigravityManager.App;
@@ -32,6 +33,7 @@ public static class AppServices
     public static SwitchService SwitchService { get; private set; } = null!;
     public static AioInterop Aio { get; private set; } = null!;
     public static NetFilterDriverService DriverService { get; private set; } = null!;
+    public static ProxyConnectionTracker ConnectionTracker { get; private set; } = new();
     public static ProxyController Proxy { get; private set; } = null!;
     public static TrafficStatsService TrafficStats { get; private set; } = null!;
     public static TrafficHistoryStore TrafficHistory { get; private set; } = null!;
@@ -51,6 +53,8 @@ public static class AppServices
     public static event Action<EnhancementStatus>? EnhancementStatusChanged;
     /// <summary>增强设置变化（无论来自本软件界面还是 Antigravity 内的设置页；可能在工作线程触发）。</summary>
     public static event Action<EnhancementSettings>? EnhancementSettingsChanged;
+    /// <summary>曾成功接入过客户端主窗口，但随后调试端口消失（客户端自更新或外部重启）时触发一次。</summary>
+    public static event Action<string>? EnhancementDebugPortLost;
 
     private static readonly SemaphoreSlim EnhancementRestartGate = new(1, 1);
     private static readonly object EnhancementSettingsSnapshotGate = new();
@@ -74,6 +78,8 @@ public static class AppServices
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
         Config = ConfigStore.Load();
+        Config.QuickLaunch ??= new QuickLaunchConfig();
+        Config.QuickLaunch.EnsureInitialized();
         int retentionDays = Config.General.EffectiveDataRetentionDays;
         AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
@@ -90,7 +96,13 @@ public static class AppServices
             && File.Exists(AppPaths.NfApiDllPath);
         Aio = new AioInterop();
         DriverService = new NetFilterDriverService(AppPaths.NfDriverSysPath, Aio);
-        Proxy = new ProxyController(Aio, DriverService);
+        ConnectionTracker = new ProxyConnectionTracker();
+        ConnectionTracker.UpdateCustomBrands(Config.QuickLaunch);
+        Proxy = new ProxyController(
+            Aio,
+            DriverService,
+            connectionTracker: ConnectionTracker,
+            preferredRelayPort: Config.Proxy.EffectiveLocalRelayPort);
         TrafficStats = new TrafficStatsService(Aio);
         TrafficHistory = new TrafficHistoryStore(AppPaths.DataDirectory);
         TrafficStats.DeltaSampled += (up, down) =>
@@ -211,6 +223,11 @@ public static class AppServices
                 ScriptOverrideDirectory = EnhancementScriptOverrideDirectory,
             });
             host.StatusChanged += SetEnhancementStatus;
+            host.DebugPortLostAfterConnect += reason =>
+            {
+                try { EnhancementDebugPortLost?.Invoke(reason); }
+                catch (Exception ex) { AppLog.Warn($"[enhancement] 通知调试端口丢失失败：{ex.Message}"); }
+            };
             EnhancementHost = host;
             host.Start();
             AppLog.Info($"[enhancement] 注入宿主已启动，脚本版本 {effectiveVersion}");
@@ -314,6 +331,9 @@ public static class AppServices
     /// <summary>配置热更新（代理设置变化后重建配额刷新器并通知订阅者）。</summary>
     public static void OnConfigSaved()
     {
+        Config.QuickLaunch ??= new QuickLaunchConfig();
+        Config.QuickLaunch.EnsureInitialized();
+        ConnectionTracker?.UpdateCustomBrands(Config.QuickLaunch);
         HubFingerprint.SetOverride(Config.UserAgent?.Override);
         int days = Config.General?.EffectiveDataRetentionDays ?? 30;
         if (Interlocked.Exchange(ref _lastAppliedRetentionDays, days) != days)

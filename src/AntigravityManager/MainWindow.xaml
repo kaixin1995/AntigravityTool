@@ -39,31 +39,31 @@
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0">
                 <DockPanel>
                     <!-- 品牌区（支持拖动窗口） -->
-                    <Border DockPanel.Dock="Top" Height="74" Padding="18,16,16,10"
+                    <Border DockPanel.Dock="Top" Height="56" Padding="18,8,16,4"
                             Background="Transparent"
                             MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="36" Height="36" CornerRadius="10"
+                            <Border Width="32" Height="32" CornerRadius="9"
                                     Background="{DynamicResource Brush.Base3}"
                                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                                    Padding="4">
+                                    Padding="3">
                                 <Image Source="pack://application:,,,/AntigravityManager;component/app.ico"
                                        RenderOptions.BitmapScalingMode="HighQuality"
                                        Stretch="Uniform"/>
                             </Border>
-                            <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="Antigravity" FontSize="15.5" FontWeight="Bold"
+                            <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Antigravity" FontSize="15" FontWeight="Bold"
                                            Foreground="{DynamicResource Brush.Content}"/>
                                 <TextBlock Text="ACCOUNT MANAGER" FontSize="9.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,1,0,0"/>
+                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,1,2,0"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>
 
                     <!-- 底部工具区 -->
-                    <StackPanel DockPanel.Dock="Bottom" Margin="14,0,14,16">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="14,0,14,8">
                         <!-- 常驻当前激活账号胶囊（任意页面一眼确认当前登录账号） -->
-                        <Border CornerRadius="10" Padding="11,9" Margin="0,0,0,10"
+                        <Border CornerRadius="9" Padding="10,5" Margin="0,0,0,5"
                                 ToolTip="{Binding ActiveAccountTooltip}" Cursor="Hand">
                             <Border.InputBindings>
                                 <MouseBinding MouseAction="LeftClick" Command="{Binding NavigateCommand}" CommandParameter="accounts"/>
@@ -116,39 +116,65 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 三端快速启动（未安装自动置灰禁用；点击前检测进程代理状态） -->
+                        <!-- 统一外层「快速启动」大卡片：内部嵌套可配置的多品牌小卡片（超 3 个品牌时自动平滑滚动） -->
                         <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="10" Padding="10,9" Margin="0,0,0,10">
+                                BorderThickness="1" CornerRadius="10" Padding="6,5" Margin="0,0,0,5">
                             <StackPanel>
-                                <TextBlock Text="快速启动" FontSize="11" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="2,0,0,7"/>
-                                <Grid>
+                                <Grid Margin="3,0,2,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="6"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="6"/>
-                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <Button Grid.Column="0" Style="{DynamicResource BtnQuickLaunch}" Content="桌面版"
-                                            IsEnabled="{Binding IsClassicInstalled}"
-                                            ToolTip="{Binding ClassicLaunchTooltip}"
-                                            Command="{Binding LaunchClientCommand}" CommandParameter="classic"/>
-                                    <Button Grid.Column="2" Style="{DynamicResource BtnQuickLaunch}" Content="IDE"
-                                            IsEnabled="{Binding IsIdeInstalled}"
-                                            ToolTip="{Binding IdeLaunchTooltip}"
-                                            Command="{Binding LaunchClientCommand}" CommandParameter="ide"/>
-                                    <Button Grid.Column="4" Style="{DynamicResource BtnQuickLaunch}" Content="CLI"
-                                            IsEnabled="{Binding IsAgyInstalled}"
-                                            ToolTip="{Binding AgyLaunchTooltip}"
-                                            Command="{Binding LaunchClientCommand}" CommandParameter="cli"/>
+                                    <TextBlock Grid.Column="0" Text="快速启动" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="管理"
+                                            Padding="5,1" FontSize="10" Foreground="{DynamicResource Brush.Primary}"
+                                            Click="OnManageQuickLaunchClick"
+                                            ToolTip="自定义品牌小卡片与启动项数量，或自动扫描本机已安装的 AI 工具"/>
                                 </Grid>
+
+                                <ScrollViewer MaxHeight="146" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl ItemsSource="{Binding QuickLaunchBrands}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource Brush.Base2}" BorderBrush="{DynamicResource Brush.Border}"
+                                                        BorderThickness="1" CornerRadius="7" Padding="6,3" Margin="0,0,0,3">
+                                                    <StackPanel>
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="1,0,0,2">
+                                                            <Ellipse Width="5.5" Height="5.5" Fill="{Binding AccentBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                            <TextBlock Text="{Binding Name}" FontSize="10" FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                        <ItemsControl ItemsSource="{Binding Items}">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate>
+                                                                    <UniformGrid Columns="{Binding ColumnsCount}"/>
+                                                                </ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Button Style="{DynamicResource BtnQuickLaunch}" Padding="3,2" Margin="1,0" FontSize="10.5"
+                                                                            Content="{Binding Label}"
+                                                                            IsEnabled="{Binding IsAvailable}"
+                                                                            ToolTip="{Binding Tooltip}"
+                                                                            Command="{Binding DataContext.LaunchQuickItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                            CommandParameter="{Binding}"/>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
                             </StackPanel>
                         </Border>
 
                         <!-- 实时代理状态胶囊 -->
                         <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,10"
+                                BorderThickness="1" CornerRadius="9" Padding="10,5" Margin="0,0,0,5"
                                 ToolTip="{Binding ProxyHealthTooltip}">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
@@ -190,26 +216,26 @@
 
                         <!-- 主题切换按钮 -->
                         <Button Style="{DynamicResource BtnSecondary}" Command="{Binding ToggleThemeCommand}"
-                                HorizontalContentAlignment="Stretch" Padding="12,8">
+                                HorizontalContentAlignment="Stretch" Padding="10,5">
                             <DockPanel>
-                                <Path DockPanel.Dock="Left" Width="15" Height="15" Stretch="Uniform"
+                                <Path DockPanel.Dock="Left" Width="14" Height="14" Stretch="Uniform"
                                       Stroke="{DynamicResource Brush.ContentSub}" StrokeThickness="1.7"
-                                      VerticalAlignment="Center" Margin="0,0,9,0"
+                                      VerticalAlignment="Center" Margin="0,0,8,0"
                                       Data="M12,3 A9,9 0 1,0 21,12 A7,7 0 0,1 12,3 Z"/>
-                                <TextBlock Text="{Binding ThemeToggleLabel}" FontSize="12.5" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding ThemeToggleLabel}" FontSize="12" VerticalAlignment="Center"/>
                             </DockPanel>
                         </Button>
 
-                        <TextBlock Text="{Binding AppVersionText}" FontSize="11"
+                        <TextBlock Text="{Binding AppVersionText}" FontSize="10.5"
                                    Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.65"
-                                   HorizontalAlignment="Center" Margin="0,12,0,0"/>
+                                   HorizontalAlignment="Center" Margin="0,4,0,2"/>
                     </StackPanel>
 
-                    <!-- 主导航列表（没有滚动条：7 项连同上下间距必须能放进最小窗口高度 680，有排版测试把关） -->
-                    <StackPanel Margin="0,6,0,0">
-                        <TextBlock Text="工作台" FontSize="11" FontWeight="SemiBold"
+                    <!-- 主导航列表（没有滚动条：8 项连同上下间距必须能放进最小窗口高度 680，有排版测试把关） -->
+                    <StackPanel Margin="0,2,0,0">
+                        <TextBlock Text="工作台" FontSize="10.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.7"
-                                   Margin="24,4,0,6"/>
+                                   Margin="22,2,0,3"/>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
                                      IsChecked="{Binding IsDashboardPage, Mode=OneWay}"
@@ -262,6 +288,18 @@
                                     <TextBlock Text="进程代理" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DockPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                     IsChecked="{Binding IsConnectionsPage, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="connections">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M22,12 H18 L15,21 L9,3 L6,12 H2"/>
+                                <TextBlock Text="连接监控" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </RadioButton>
 
                         <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"

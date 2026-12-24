@@ -509,6 +509,15 @@ public sealed class QuotaTracker
         }
     }
 
+    /// <summary>只读返回历史窗口样本的独立深拷贝，供配额窗口分析使用，不产生任何状态副作用。</summary>
+    internal List<JsonObject> HistorySnapshot()
+    {
+        lock (_gate)
+        {
+            return _history.Select(sample => (JsonObject)sample.DeepClone()).ToList();
+        }
+    }
+
     private static double? FiniteNumber(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue(out double number) ? number : node is JsonValue other && other.TryGetValue(out long integer) ? integer : null;
 }

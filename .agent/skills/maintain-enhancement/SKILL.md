@@ -18,13 +18,12 @@ description: 维护、升级适配与自定义开发本项目内置的 Antigravi
 
 | 文件 / 目录 | 职责 | 什么时候改它 |
 | :--- | :--- | :--- |
-| `src/Core.Enhancement/Injection/native-bindings.js` | **77 行核心适配层**：按源码特征从客户端页面查找 31 个内部 React / Redux / Protobuf 对象 | **Antigravity 升级报不兼容时 90% 只需改这里** |
-| `src/Core.Enhancement/Injection/native-client.js` | 包装客户端实时状态（上下文、执行流、发送消息、会话分支等） | 客户端内部状态结构变化，或自定义状态读取逻辑 |
-| `src/Core.Enhancement/Injection/native-ui.js` | 注入界面主体（输入框圆环、速度、光环、流光、消息编辑、与宿主 RPC 通信） | 增删改输入框周边控件、快捷键、流光样式 |
-| `src/Core.Enhancement/Injection/native-panels.js` | 右侧面板（阶段汇报、任务清单、轮次大纲）与侧栏 Powertools 管理页 | 裁剪不喜欢的上游设置项（如隐藏已停用的多账号/代理区块）或加自定义面板 |
-| `src/Core.Enhancement/Injection/native-i18n.js` / `zh-tw.mjs` | 界面中文化词典与简繁转换 | 补全英文残留翻译或微调中文文案 |
-| `src/Core.Enhancement/Injection/InjectionBundle.cs` | 把 11 个脚本按顺序拼接，并支持读取 `scripts-override/` 热覆盖目录 | 修改了版本号 `Version` 或增删了脚本文件/别名时 |
-| `src/Core.Enhancement/Rpc/EnhancementRpcDispatcher.cs` | C# 宿主侧 RPC 应答（会话状态、看板、单价、额度估算、文件右键等） | 新增前端需要调用的本地 C# 能力时 |
+| `src/Core.Enhancement/Injection/native-i18n.js` / `zh-tw.mjs` | **零依赖独立前置启动**的界面中文化词典与简繁转换 | 补全英文残留翻译或微调中文文案 |
+| `src/Core.Enhancement/Injection/native-bindings.js` | 全可选、零抛错轻量探测器（不再硬绑定 31 个客户端内部混淆对象，仅可选获取 `React`） | 仅在极少数需要可选探测新全局对象时修改 |
+| `src/Core.Enhancement/Injection/native-client.js` | 极简状态适配层（零混淆依赖）：读取配额、实时执行态、运行中会话 ID、输入框 `cascadeId` | 客户端 Fiber Context 字段或选择器变化时 |
+| `src/Core.Enhancement/Injection/native-ui.js` | 纯原生 React 增强界面层（内置 `AgyPopover` / `AgyTriggerButton` / `AgyCollapsible`，不依赖客户端混淆 UI 组件）：圆环、实时 `tok/s` 速度、底栏 Gemini 限额胶囊、360° 流光、左侧运行中任务高亮 | 增删改输入框周边控件、流光样式或弹层细节 |
+| `src/Core.Enhancement/Injection/InjectionBundle.cs` | 将精简后的 8 个脚本按两级解耦架构（汉化独立前置 + 核心 UI）拼接，并支持 `scripts-override/` 热覆盖目录 | 修改了版本号 `Version` 或增删了脚本文件时 |
+| `src/Core.Enhancement/Rpc/EnhancementRpcDispatcher.cs` | C# 宿主侧 RPC 应答（会话状态、看板、单价、额度估算等） | 新增前端需要调用的本地 C# 能力时 |
 | `src/AntigravityManager/ViewModels/EnhancementViewModel.cs` & `Views/EnhancementView.xaml` | WPF 桌面端「Antigravity 增强」设置与状态页 | 新增可开关的自定义功能时同步加上桌面端开关 |
 
 > **关键约束**：
@@ -43,7 +42,7 @@ description: 维护、升级适配与自定义开发本项目内置的 Antigravi
 2. 一行命令热部署到运行目录（自动转 LF）：
    ```powershell
    .\scripts\adapt-antigravity.ps1 -HotDeploy -File native-ui.js
-   # 或一次性部署全部 11 个脚本
+   # 或一次性部署全部 8 个脚本
    .\scripts\adapt-antigravity.ps1 -HotDeploy
    ```
 3. 让用户在软件「Antigravity 增强」页点击右上角 **「重新注入」**（约 2 秒直接在已打开的 Antigravity 窗口生效，无需重新编译 exe，也不中断会话）；

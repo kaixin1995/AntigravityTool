@@ -86,12 +86,13 @@ public sealed class EnhancementHostOptions
 public sealed class EnhancementHost : IAsyncDisposable
 {
     private static readonly string[] AllowedWhileDisabled =
-        { "settings.get", "settings.set", "update.check", "update.autoCheck", "update.dismiss", "update.install", "update.status" };
+        { "native.bridgeScope", "native.installScopeHooks", "settings.get", "settings.set", "update.check", "update.autoCheck", "update.dismiss", "update.install", "update.status" };
 
     private static readonly Regex ClientVersionPattern = new(@"Antigravity\/([0-9.]+)", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions Json = new()
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
     };
 
     private const string HubProbeExpression =
@@ -109,8 +110,10 @@ public sealed class EnhancementHost : IAsyncDisposable
     private bool _settingsHooked;
     private bool _portReachable;
     private bool _everReached;
+    private bool _everConnectedWindow;
+    private bool _notifiedLostAfterConnect;
     private string _lastMissingPortReason = "";
-    private string _lastLoggedPortError = "";
+    private string _lastUnavailableLogReason = "";
     private IReadOnlyList<PageTargetInfo> _pageTargets = Array.Empty<PageTargetInfo>();
     private string _lastStatusMessage = "";
     private EnhancementStatus _status;
@@ -130,6 +133,9 @@ public sealed class EnhancementHost : IAsyncDisposable
 
     /// <summary>调试端口不可用（客户端未带调试端口运行）时触发，message 为原因。</summary>
     public event Action<string>? DebugPortMissing;
+
+    /// <summary>曾成功接入过客户端主窗口，但随后调试端口文件消失（常见于客户端自动更新自重启丢失调试参数）时触发一次。</summary>
+    public event Action<string>? DebugPortLostAfterConnect;
 
     public EnhancementStatus Status { get { lock (_gate) return _status; } }
 
@@ -369,21 +375,22 @@ public sealed class EnhancementHost : IAsyncDisposable
         try
         {
             if (Volatile.Read(ref _stopped) != 0) return;
-            int port = ReadDebugPort();
-            var targets = await ListTargetsAsync(port, ct).ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(_lastLoggedPortError))
+            if (!TryReadDebugPort(out int port, out string portError))
             {
-                _lastLoggedPortError = "";
-                AppLog.Debug($"[enhancement] 本地调试接口已恢复连接（127.0.0.1:{port}）");
+                await DropAllSessionsAsync().ConfigureAwait(false);
+                HandleDebugPortUnavailable(portError, portFileMissing: true);
+                return;
             }
+            var targets = await ListTargetsAsync(port, ct).ConfigureAwait(false);
             _portReachable = true;
             _everReached = true;
+            _lastUnavailableLogReason = "";
 
             var hubs = new List<TargetInfo>();
             foreach (var target in targets)
             {
                 bool isHub = TargetMatchers.IsHubTarget(target)
-                    || (TargetMatchers.IsLoopbackHttpsPage(target) && IsAttachedTo(target));
+                    || (TargetMatchers.IsLoopbackPage(target) && IsAttachedTo(target));
                 if (isHub) hubs.Add(target);
             }
 
@@ -391,7 +398,7 @@ public sealed class EnhancementHost : IAsyncDisposable
             var pageTargets = new List<PageTargetInfo>();
             foreach (var target in targets)
             {
-                if (TargetMatchers.IsLoopbackHttpsPage(target)) pageTargets.Add(new PageTargetInfo(target.Title, hubIds.Contains(target.Id)));
+                if (TargetMatchers.IsLoopbackPage(target)) pageTargets.Add(new PageTargetInfo(target.Title, hubIds.Contains(target.Id)));
             }
             _pageTargets = pageTargets;
 
@@ -410,6 +417,15 @@ public sealed class EnhancementHost : IAsyncDisposable
                 }
                 catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
+                    if (session is not null
+                        && session.Client.IsConnected
+                        && error is CdpException
+                        && error.Message.Contains("超时", StringComparison.Ordinal)
+                        && ++session.ConsecutiveMaintainTimeouts < 2)
+                    {
+                        AppLog.Debug($"[enhancement] 窗口健康检查瞬时超时（{session.ConsecutiveMaintainTimeouts}/2），保留连接待下轮复检：{error.Message}");
+                        continue;
+                    }
                     await DropClientAsync(target.Id, FindClient(target.Id)).ConfigureAwait(false);
                     Report(error.Message);
                 }
@@ -446,26 +462,45 @@ public sealed class EnhancementHost : IAsyncDisposable
         }
         catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _portReachable = false;
-            Report("等待 Antigravity 本地调试接口");
-            // 仅在错误原因首次出现或发生变化时记录一次调试日志，避免每 4 秒刷屏
-            if (!string.Equals(_lastLoggedPortError, error.Message, StringComparison.Ordinal))
-            {
-                _lastLoggedPortError = error.Message;
-                AppLog.Debug($"[enhancement] 调试接口暂不可用：{error.Message}（后续同原因将静默等待，不重复刷屏）");
-            }
-            // 只有原因发生变化时才通知一次，避免每 4 秒刷屏
-            if (!_everReached && !HasClients && !error.Message.Contains("超时", StringComparison.Ordinal) && error.Message != _lastMissingPortReason)
-            {
-                _lastMissingPortReason = error.Message;
-                DebugPortMissing?.Invoke(error.Message);
-            }
+            HandleDebugPortUnavailable(error.Message);
         }
         finally
         {
             _polling = false;
             PublishStatus();
         }
+    }
+
+    private void HandleDebugPortUnavailable(string reason, bool portFileMissing = false)
+    {
+        _portReachable = false;
+        Report("等待 Antigravity 本地调试接口");
+        // 只有不可用原因变化或从已连接退回不可用时记一次日志，避免每 4 秒刷爆运行日志
+        if (reason != _lastUnavailableLogReason)
+        {
+            _lastUnavailableLogReason = reason;
+            AppLog.Debug($"[enhancement] 调试接口暂不可用：{reason}");
+        }
+        // 只有原因发生变化时才通知一次，避免每 4 秒刷屏
+        if (!_everReached && !HasClients && !reason.Contains("超时", StringComparison.Ordinal) && reason != _lastMissingPortReason)
+        {
+            _lastMissingPortReason = reason;
+            DebugPortMissing?.Invoke(reason);
+        }
+        if (_everConnectedWindow && portFileMissing && !_notifiedLostAfterConnect)
+        {
+            _notifiedLostAfterConnect = true;
+            DebugPortLostAfterConnect?.Invoke(reason);
+        }
+    }
+
+    private async Task DropAllSessionsAsync()
+    {
+        foreach (var client in ClientsWhere(_ => true))
+            await DropClientAsync(client.TargetId, client).ConfigureAwait(false);
+        foreach (var swarm in SwarmsWhere(_ => true))
+            await DropSwarmAsync(swarm.TargetId, swarm).ConfigureAwait(false);
+        _pageTargets = Array.Empty<PageTargetInfo>();
     }
 
     private async Task AttachAsync(TargetInfo target, CancellationToken ct)
@@ -478,7 +513,7 @@ public sealed class EnhancementHost : IAsyncDisposable
             Origin = target.Origin,
             Endpoint = target.WebSocketDebuggerUrl,
         };
-        client.EventReceived += message => _ = HandleClientEventAsync(session, message);
+        client.EventReceived += message => HandleClientEvent(session, message);
         client.Closed += () => _ = DropClientAsync(target.Id, session);
 
         try
@@ -517,6 +552,8 @@ public sealed class EnhancementHost : IAsyncDisposable
             var result = await client.EvaluateAsync(source, ct: ct).ConfigureAwait(false);
             if (result.ExceptionText is { Length: > 0 } exception) throw new CdpException(exception);
             session.LastInjectAt = Now;
+            _everConnectedWindow = true;
+            _notifiedLostAfterConnect = false;
             Report("已接入原生输入框");
         }
         catch
@@ -529,7 +566,11 @@ public sealed class EnhancementHost : IAsyncDisposable
     /// <summary>已接入窗口的例行检查：页面跳转或渲染出错后脚本会失效，按需恢复。</summary>
     private async Task MaintainAsync(ClientSession session, CancellationToken ct)
     {
+        // 窗口正在执行 V8 调试器断点闭包桥接时，页面主线程处于暂停态，跳过本轮例行健康探测以免超时误掐连接。
+        if (session.ScopeBridgeGate.CurrentCount == 0) return;
+
         var info = await EvaluateHealthAsync(session, ct).ConfigureAwait(false);
+        session.ConsecutiveMaintainTimeouts = 0;
         session.LastHealthy = info.Healthy;
         if (info.CompatibilityError.Length > 0) session.CompatibilityError = info.CompatibilityError;
         else if (info.Healthy) session.CompatibilityError = "";
@@ -597,7 +638,7 @@ public sealed class EnhancementHost : IAsyncDisposable
                 Text(responseHeaders, "last-modified") is { Length: > 0 } modified ? modified : null);
         };
 
-    private async Task HandleClientEventAsync(ClientSession session, JsonElement message)
+    private void HandleClientEvent(ClientSession session, JsonElement message)
     {
         try
         {
@@ -629,7 +670,7 @@ public sealed class EnhancementHost : IAsyncDisposable
                     lock (session.Gate) session.Contexts.Clear();
                     break;
                 case "Runtime.bindingCalled":
-                    await HandleBindingAsync(session, parameters).ConfigureAwait(false);
+                    _ = HandleBindingAsync(session, parameters);
                     break;
             }
         }
@@ -641,41 +682,92 @@ public sealed class EnhancementHost : IAsyncDisposable
 
     private async Task HandleBindingAsync(ClientSession session, JsonElement parameters)
     {
-        if (Text(parameters, "name") != "__agyPowertoolsHost") return;
-        if (!parameters.TryGetProperty("executionContextId", out var contextElement) || !contextElement.TryGetInt64(out long contextId)) return;
-        lock (session.Gate)
-        {
-            if (!session.Contexts.Contains(contextId)) return;
-        }
-
-        string payload = Text(parameters, "payload");
-        if (payload.Length is 0 or > 65536) return;
-        JsonElement request;
         try
         {
-            request = JsonDocument.Parse(payload).RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-        if (request.ValueKind != JsonValueKind.Object
-            || !request.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out long requestId))
-            return;
-
-        var reply = await DispatchAsync(request).ConfigureAwait(false);
-        try
-        {
-            await session.Client.SendAsync("Runtime.evaluate", new JsonObject
+            if (Text(parameters, "name") != "__agyPowertoolsHost") return;
+            if (!parameters.TryGetProperty("executionContextId", out var contextElement) || !contextElement.TryGetInt64(out long contextId)) return;
+            lock (session.Gate)
             {
-                ["expression"] = $"globalThis.__agyPowertoolsReceive?.({requestId},{reply.ToJsonString(Json)})",
-                ["contextId"] = contextId,
-            }).ConfigureAwait(false);
+                if (!session.Contexts.Contains(contextId)) return;
+            }
+
+            string payload = Text(parameters, "payload");
+            if (payload.Length is 0 or > 65536) return;
+            JsonElement request;
+            try
+            {
+                request = JsonDocument.Parse(payload).RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                return;
+            }
+            if (request.ValueKind != JsonValueKind.Object
+                || !request.TryGetProperty("id", out var idElement) || !idElement.TryGetInt64(out long requestId))
+                return;
+
+            string method = Text(request, "method");
+            JsonObject reply = method is "native.bridgeScope" or "native.installScopeHooks"
+                ? await Task.Run(() => DispatchScopeBridgeAsync(session, method, request, contextId)).ConfigureAwait(false)
+                : await DispatchAsync(request).ConfigureAwait(false);
+            try
+            {
+                await session.Client.SendAsync("Runtime.evaluate", new JsonObject
+                {
+                    ["expression"] = $"globalThis.__agyPowertoolsReceive?.({requestId},{reply.ToJsonString(Json)})",
+                    ["contextId"] = contextId,
+                }).ConfigureAwait(false);
+            }
+            catch (CdpException)
+            {
+                // 页面跳转会让旧上下文失效
+            }
         }
-        catch (CdpException)
+        catch (Exception error)
         {
-            // 页面跳转会让旧上下文失效
+            AppLog.Debug($"[enhancement] 处理调试绑定调用失败：{error.Message}");
         }
+    }
+
+    /// <summary>处理需要直接访问当前窗口 CDP 会话的闭包作用域桥接调用（按窗口串行执行，防止并发操作 V8 调试器）。</summary>
+    private async Task<JsonObject> DispatchScopeBridgeAsync(ClientSession session, string method, JsonElement request, long contextId)
+    {
+        JsonObject reply;
+        bool entered = false;
+        try
+        {
+            await session.ScopeBridgeGate.WaitAsync(_stopCts.Token).ConfigureAwait(false);
+            entered = true;
+            if (method == "native.bridgeScope")
+            {
+                reply = await ClosedBundleScopeBridge.ExportClosedBundleScopeAsync(
+                    session.Client, session.DeclaredNames, contextId, ct: _stopCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                var names = new List<string>();
+                if (request.TryGetProperty("names", out var namesEl) && namesEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement item in namesEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } name)
+                            names.Add(name);
+                    }
+                }
+                reply = await ClosedBundleScopeBridge.InstallClosedBundleHooksAsync(
+                    session.Client, names, contextId, ct: _stopCts.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            reply = new JsonObject { ["error"] = error.Message };
+        }
+        finally
+        {
+            if (entered) session.ScopeBridgeGate.Release();
+        }
+        Replied?.Invoke(method, reply);
+        return reply;
     }
 
     /// <summary>应答页面的一次调用。任何异常都转成 {error}，保证页面总能收到一个对象。</summary>
@@ -775,13 +867,22 @@ public sealed class EnhancementHost : IAsyncDisposable
             ClientVersion: Text(value, "clientVersion"));
     }
 
-    private int ReadDebugPort()
+    private bool TryReadDebugPort(out int port, out string error)
     {
-        if (!File.Exists(_options.PortFile)) throw new InvalidOperationException("调试端口文件不存在");
+        port = 0;
+        if (!File.Exists(_options.PortFile))
+        {
+            error = "调试端口文件不存在";
+            return false;
+        }
         string firstLine = File.ReadAllText(_options.PortFile).Split('\n')[0].Trim();
-        return int.TryParse(firstLine, out int port) && port is >= 1 and <= 65535
-            ? port
-            : throw new InvalidOperationException("调试端口不可用");
+        if (int.TryParse(firstLine, out port) && port is >= 1 and <= 65535)
+        {
+            error = "";
+            return true;
+        }
+        error = "调试端口不可用";
+        return false;
     }
 
     private Task<IReadOnlyList<TargetInfo>> ListTargetsAsync(int port, CancellationToken ct) =>
@@ -906,6 +1007,7 @@ public sealed class EnhancementHost : IAsyncDisposable
         public required string Origin { get; init; }
         public required string Endpoint { get; init; }
         public object Gate { get; } = new();
+        public SemaphoreSlim ScopeBridgeGate { get; } = new(1, 1);
         public HashSet<long> Contexts { get; } = new();
         public string MainFrameId { get; set; } = "";
         public string ScriptId { get; set; } = "";
@@ -914,6 +1016,7 @@ public sealed class EnhancementHost : IAsyncDisposable
         public string CompatibilityError { get; set; } = "";
         public bool LastHealthy { get; set; }
         public int FailedBoots { get; set; }
+        public int ConsecutiveMaintainTimeouts { get; set; }
         public DateTimeOffset LastInjectAt { get; set; } = DateTimeOffset.MinValue;
     }
 

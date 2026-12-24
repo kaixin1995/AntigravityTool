@@ -11,13 +11,14 @@ namespace Core.Enhancement.Rpc;
 public sealed record ScriptSyncResult(string Version, string Tag, int FileCount, string ReleaseUrl);
 
 /// <summary>
-/// 从上游 agy-powertools 仓库一键拉取全部 11 个界面脚本写入本地热覆盖目录（scripts-override）。
-/// 用于 Antigravity 升级导致不兼容时免重新编译快速救急：下载到临时目录并逐文件校验通过后才原子替换，
+/// 从上游仓库拉取当前受支持的 8 个精简界面脚本写入本地热覆盖目录（scripts-override）。
+/// 用于需要免重新编译快速验证脚本时：下载到临时目录并逐文件校验通过后才原子替换，
 /// 失败不会破坏原有脚本，且随时可一键清除回到内置脚本。
 /// </summary>
 public sealed class UpstreamScriptSyncer(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
 {
     private const int MaxFileBytes = 4 * 1024 * 1024;
+    private static readonly string[] LegacyDeprecatedFiles = { "native-ssh-paste.mjs", "calendar-vendor.js", "native-panels.js" };
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly System.Text.Json.JsonSerializerOptions Indented = new()
     {
@@ -25,7 +26,7 @@ public sealed class UpstreamScriptSyncer(Func<HttpRequestMessage, CancellationTo
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    /// <summary>拉取上游最新 Release（或指定 tag）的全部 11 个脚本到 overrideDirectory。</summary>
+    /// <summary>拉取上游最新 Release（或指定 tag）的全部核心脚本到 overrideDirectory。</summary>
     public async Task<ScriptSyncResult> SyncAsync(string overrideDirectory, string? tag = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(overrideDirectory))
@@ -107,7 +108,7 @@ public sealed class UpstreamScriptSyncer(Func<HttpRequestMessage, CancellationTo
             return 0;
 
         int removed = 0;
-        foreach (string file in InjectionBundle.FileNames.Append("override-meta.json"))
+        foreach (string file in InjectionBundle.FileNames.Concat(LegacyDeprecatedFiles).Append("override-meta.json"))
         {
             string path = Path.Combine(overrideDirectory, file);
             if (!File.Exists(path)) continue;

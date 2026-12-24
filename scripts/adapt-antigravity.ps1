@@ -44,16 +44,18 @@ if ([string]::IsNullOrWhiteSpace($OverrideDir)) {
 
 $AllScripts = @(
     "native-bindings.js",
-    "native-ssh-paste.mjs",
     "native-client.js",
     "native-i18n.js",
-    "calendar-vendor.js",
-    "native-panels.js",
     "native-ui.js",
     "dashboard.mjs",
     "cache.mjs",
     "account-helpers.mjs",
     "zh-tw.mjs"
+)
+$LegacyScripts = @(
+    "native-ssh-paste.mjs",
+    "calendar-vendor.js",
+    "native-panels.js"
 )
 
 function Get-InstalledAntigravityVersion {
@@ -114,7 +116,7 @@ if ($HotDeploy) {
 if ($ClearHotDeploy) {
     if (Test-Path $OverrideDir) {
         $removed = 0
-        foreach ($name in ($AllScripts + @("override-meta.json"))) {
+        foreach ($name in ($AllScripts + $LegacyScripts + @("override-meta.json"))) {
             $p = Join-Path $OverrideDir $name
             if (Test-Path $p) { Remove-Item $p -Force; $removed++ }
         }
@@ -138,7 +140,7 @@ if ($Diagnose) {
         throw "无法连接回环调试接口 http://127.0.0.1:$port/json/list，请确认 Antigravity 正在带调试端口运行。"
     }
     $targetsJson = $rawTargets | ConvertFrom-Json
-    $hub = $targetsJson | Where-Object { $_.type -eq "page" -and $_.url -match '^https://(127\.0\.0\.1|localhost):\d+/' } | Select-Object -First 1
+    $hub = $targetsJson | Where-Object { $_.type -eq "page" -and $_.url -match '^https?://(127\.0\.0\.1|localhost|\[::1\]):\d+/' } | Select-Object -First 1
     if (-not $hub) {
         throw "在调试端口 $port 上未找到 Antigravity 主窗口页面。"
     }
@@ -149,14 +151,18 @@ if ($Diagnose) {
     $mainJsPath = Join-Path $LocalDir "main-js-$verLabel.js"
     $diagNode = Join-Path $LocalDir "diag-bindings.mjs"
 
-    # 通过 Node 忽略自签名证书拉取本地回环 /main.js，并扫描 native-bindings.js 中的特征串
+    # 通过 Node 按协议（http/https，忽略自签名证书）拉取本地回环 /main.js，并扫描 native-bindings.js 中的特征串
     $diagScript = @'
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 
 const [origin, bindingsPath, outMainPath] = process.argv.slice(2);
 const fetchText = (url) => new Promise((resolve, reject) => {
-  https.get(url, { rejectUnauthorized: false }, (res) => {
+  const isHttps = url.startsWith('https://');
+  const mod = isHttps ? https : http;
+  const opts = isHttps ? { rejectUnauthorized: false } : {};
+  mod.get(url, opts, (res) => {
     if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
     const chunks = [];
     res.on('data', (c) => chunks.push(c));
@@ -209,7 +215,8 @@ if (broken.length > 0) {
 }
 '@
     Write-Utf8Lf $diagNode $diagScript
-    $nodeExe = (Get-Command node -ErrorAction SilentlyContinue)?.Source
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    $nodeExe = if ($nodeCmd) { $nodeCmd.Source } else { $null }
     if (-not $nodeExe) { $nodeExe = Join-Path $env:ProgramFiles "nodejs\node.exe" }
     if (-not (Test-Path $nodeExe)) { throw "未找到 node.exe，无法运行签名诊断。" }
 

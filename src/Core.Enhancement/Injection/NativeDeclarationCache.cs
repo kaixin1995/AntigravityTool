@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace Core.Enhancement.Injection;
 
-/// <summary>一次读取 /main.js 的结果（本地 https 直连或页面内 fetch）。</summary>
+/// <summary>一次读取 /main.js 的结果（本地回环 http/https 直连或页面内 fetch）。</summary>
 public sealed record BundleResponse(int Status, string Source, string? Etag, string? LastModified);
 
 /// <summary>
@@ -22,7 +22,9 @@ public sealed class NativeDeclarationCache
 
     private static readonly string[] LoopbackHosts = { "127.0.0.1", "localhost", "[::1]" };
     private static readonly Regex IdentifierPattern = new("^[A-Za-z_$][A-Za-z0-9_$]*$", RegexOptions.Compiled);
-    private static readonly Regex DeclaredNamePattern = new(@"(?:\b(?:var|const|let)\s+|[,;])([A-Za-z_$][\w$]*)\s*=", RegexOptions.Compiled | RegexOptions.ECMAScript);
+    private static readonly Regex DeclaredNamePattern = new(
+        @"(?:\b(?:var|const|let)\s+|[,;])([A-Za-z_$][\w$]*)\s*=|\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(",
+        RegexOptions.Compiled | RegexOptions.ECMAScript);
     // 磁盘格式与上游一致（小写键名），两边的缓存文件可以互相识别
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -60,17 +62,17 @@ public sealed class NativeDeclarationCache
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match match in DeclaredNamePattern.Matches(source))
         {
-            string name = match.Groups[1].Value;
-            if (seen.Add(name)) names.Add(name);
+            string name = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+            if (name.Length > 0 && seen.Add(name)) names.Add(name);
         }
         return names;
     }
 
-    /// <summary>直接从本机 https 端口读取 /main.js（自签证书，仅允许回环地址）。</summary>
+    /// <summary>直接从本机回环 http/https 端口读取 /main.js（支持自签证书，仅允许回环地址）。</summary>
     public static async Task<BundleResponse> ReadLocalBundleAsync(string origin, IReadOnlyDictionary<string, string> headers, CancellationToken ct = default)
     {
         var url = new Uri(new Uri(origin, UriKind.Absolute), "/main.js");
-        if (url.Scheme != "https" || !LoopbackHosts.Contains(url.Host))
+        if (url.Scheme is not ("https" or "http") || !LoopbackHosts.Contains(url.Host))
             throw new InvalidOperationException("只支持本机界面");
 
         using var handler = new HttpClientHandler
@@ -165,7 +167,7 @@ public sealed class NativeDeclarationCache
         var names = cached is not null && cached.SourceHash == sourceHash ? cached.Names : _parse(response.Source);
         if (names.Count == 0) throw new InvalidOperationException("未找到原生界面组件");
 
-        var record = new CacheRecord(1, version, sourceHash, names, Hash(JsonSerializer.Serialize(names, Json)), response.Etag, response.LastModified);
+        var record = new CacheRecord(2, version, sourceHash, names, Hash(JsonSerializer.Serialize(names, Json)), response.Etag, response.LastModified);
         Remember(key, record);
         TryPersist(key, record);
         return new List<string>(names);
@@ -258,7 +260,7 @@ public sealed class NativeDeclarationCache
     private static bool IsValid(CacheRecord? record, string version)
     {
         return record is not null
-            && record.Format == 1
+            && record.Format == 2
             && record.Version == version
             && Regex.IsMatch(record.SourceHash, "^[a-f0-9]{64}$")
             && record.Names.Count > 0

@@ -6,6 +6,7 @@ using Core.Common.Logging;
 using Core.Common.Utils;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
+using Core.Proxy.Monitor;
 using Core.Proxy.Relay;
 
 namespace Core.Proxy.Controller;
@@ -227,6 +228,7 @@ public class ProxyController : IDisposable
     private readonly IAioInterop _aio;
     private readonly INetFilterDriverService _driver;
     private readonly IUpstreamProber _prober;
+    private readonly ProxyConnectionTracker? _connectionTracker;
     private readonly Func<bool> _isAdministrator;
     private readonly TimeSpan _healthCheckInterval;
     private readonly bool _hasCustomHealthInterval;
@@ -239,17 +241,20 @@ public class ProxyController : IDisposable
     private ActiveProfile? _activeProfile;
     private CancellationTokenSource? _watchdogCts;
     private SemaphoreSlim? _wakeSignal;
-    private volatile bool _networkChangedFlag;
+    private volatile bool _forceRecycleFlag;
+    private volatile bool _probeRequestedFlag;
     private bool _networkEventsHooked;
     private int _reconnectCount;
     private long _lastNetworkEventUtcTicks;
     private DateTimeOffset? _lastStartedAt;
+    private int _stickyRelayPort;
     private LocalSocks5RelayBridge? _relayBridge;
 
     public int? ActiveRelayPort { get { lock (_engineGate) return _relayBridge?.ListenPort; } }
     public bool IsHttpRelayActive { get { lock (_engineGate) return _relayBridge?.IsHttpRelay == true; } }
     public bool IsDnsTcpRelayActive { get { lock (_engineGate) return _relayBridge?.IsDnsTcpRelay == true; } }
     public DateTimeOffset? LastStartedAt { get { lock (_gate) return _lastStartedAt; } }
+    public UpstreamSettings? ActiveUpstream { get { lock (_gate) return _activeProfile?.Upstream; } }
 
     public ProxyState State
     {
@@ -273,15 +278,19 @@ public class ProxyController : IDisposable
         IUpstreamProber? prober = null,
         TimeSpan? healthCheckInterval = null,
         TimeSpan? retryQuickInterval = null,
-        Func<bool>? isAdministrator = null)
+        Func<bool>? isAdministrator = null,
+        ProxyConnectionTracker? connectionTracker = null,
+        int preferredRelayPort = 0)
     {
         _aio = aio;
         _driver = driver;
         _prober = prober ?? Socks5UpstreamProber.Default;
+        _connectionTracker = connectionTracker;
         _isAdministrator = isAdministrator ?? AdminCheck.IsAdministrator;
         _hasCustomHealthInterval = healthCheckInterval.HasValue;
         _healthCheckInterval = healthCheckInterval ?? TimeSpan.FromSeconds(8);
         _retryQuickInterval = retryQuickInterval ?? TimeSpan.FromSeconds(2);
+        _stickyRelayPort = preferredRelayPort is > 0 and <= 65535 ? preferredRelayPort : 0;
     }
 
     private void SetState(ProxyState s, string? healthMessage = null)
@@ -353,7 +362,8 @@ public class ProxyController : IDisposable
             {
                 _activeProfile = profile;
                 _reconnectCount = 0;
-                _networkChangedFlag = false;
+                _forceRecycleFlag = false;
+                _probeRequestedFlag = false;
                 _lastStartedAt = DateTimeOffset.UtcNow;
             }
 
@@ -414,12 +424,153 @@ public class ProxyController : IDisposable
         SetState(ProxyState.Stopped, "");
     }
 
-    /// <summary>外部通知系统刚从睡眠/休眠唤醒或网络切换，立刻触发看门狗体检与按需重建。</summary>
-    public void NotifyNetworkOrPowerResume(string reason = "系统休眠唤醒/网络变更")
+    /// <summary>
+    /// 零内核空窗期无缝切换上游代理（用于“一账号一静态出口”切号联动）：
+    /// 当本地混合中转桥运行中时，原地原子热更新中转桥的上游目标并切断旧存量长连接，
+    /// 全程不卸载 netfilter2 内核驱动（绝不调用 aio_free），彻底杜绝切换瞬间直连漏包。
+    /// </summary>
+    public void SwitchUpstream(UpstreamSettings newUpstream)
+    {
+        if (string.IsNullOrWhiteSpace(newUpstream.Host))
+            throw new ArgumentException("上游代理地址为空", nameof(newUpstream));
+        if (newUpstream.Port is <= 0 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(newUpstream), "上游代理端口必须在 1~65535 之间");
+
+        ActiveProfile? profile;
+        lock (_gate)
+        {
+            if (_state != ProxyState.Started || _activeProfile is null)
+                return;
+            profile = _activeProfile;
+        }
+
+        if (string.Equals(profile.Upstream.Host, newUpstream.Host, StringComparison.OrdinalIgnoreCase)
+            && profile.Upstream.Port == newUpstream.Port
+            && string.Equals(profile.Upstream.Username ?? "", newUpstream.Username ?? "", StringComparison.Ordinal)
+            && string.Equals(profile.Upstream.Password ?? "", newUpstream.Password ?? "", StringComparison.Ordinal)
+            && string.Equals(profile.Upstream.NormalizedScheme, newUpstream.NormalizedScheme, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        string newIp = ResolveUpstream(newUpstream.Host);
+        var resolved = newUpstream with { Host = newIp };
+
+        lock (_engineGate)
+        {
+            if (_relayBridge is { IsAcceptLoopAlive: true })
+            {
+                var filters = profile.Filters;
+                bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy
+                    && (filters.UseLocalDnsBridge || newUpstream.IsHttp || _connectionTracker is not null);
+                string dnsHost = string.IsNullOrWhiteSpace(filters.DnsHost) ? "1.1.1.1" : filters.DnsHost.Trim();
+                int dnsPortInt = int.TryParse(filters.DnsPort?.Trim(), out var dp) && dp is > 0 and <= 65535 ? dp : 53;
+
+                _relayBridge.UpdateTarget(
+                    resolved,
+                    enableDnsOverTcp: useDnsTcpRelay,
+                    primaryDnsHost: dnsHost,
+                    primaryDnsPort: dnsPortInt,
+                    displayUpstreamHost: newUpstream.Host);
+                // 切断旧账号/旧上游的存量 TCP 连接，防止复用到旧出口 IP；本地监听端口与内核驱动零中断
+                _relayBridge.DisconnectAllActiveConnections();
+            }
+            else
+            {
+                try { _aio.Free(); } catch { /* ignore */ }
+                newIp = InitializeEngineLocked(newUpstream, profile.Filters, profile.Handle, profile.Bypass);
+            }
+        }
+
+        lock (_gate)
+        {
+            if (_activeProfile is not null)
+                _activeProfile = _activeProfile with { Upstream = newUpstream, ResolvedUpstreamIp = newIp };
+        }
+
+        var msg = $"已无缝切换上游 → {newUpstream.NormalizedScheme.ToUpperInvariant()} {newUpstream.Host}:{newUpstream.Port}";
+        SetHealthMessage(msg);
+        AppLog.Info($"[进程代理] {msg}");
+        WakeWatchdog();
+    }
+
+    /// <summary>
+    /// 热重载拦截规则：保留本地混合中转桥监听端口持续存活（不断开已绑定代理环境变量的客户端通道），
+    /// 避免 Stop() + Start() 销毁桥端口导致的连接被拒与更长空窗期。
+    /// </summary>
+    public void ReloadRules(
+        UpstreamSettings upstream,
+        FilterSettings filters,
+        IReadOnlyList<string> handle,
+        IReadOnlyList<string> bypass)
+    {
+        if (!_isAdministrator())
+            throw new UnauthorizedAccessException("进程代理需要管理员权限（拦截系统网络流量必须提权）");
+        if (string.IsNullOrWhiteSpace(upstream.Host))
+            throw new ArgumentException("上游代理地址为空");
+        if (upstream.Port is <= 0 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(upstream), "上游代理端口必须在 1~65535 之间");
+
+        bool autoReconnect;
+        lock (_gate)
+        {
+            if (_state != ProxyState.Started || _activeProfile is null)
+            {
+                autoReconnect = _activeProfile?.AutoReconnect ?? true;
+                goto FallbackFullRestart;
+            }
+            autoReconnect = _activeProfile.AutoReconnect;
+        }
+
+        string resolvedIp;
+        lock (_engineGate)
+        {
+            bool preserveBridge = _relayBridge is { IsAcceptLoopAlive: true };
+            if (preserveBridge)
+                _relayBridge!.DisconnectAllActiveConnections();
+            else
+                DisposeBridgesLocked();
+
+            try { _aio.Free(); } catch { /* ignore */ }
+
+            resolvedIp = InitializeEngineLocked(
+                upstream, filters, handle, bypass,
+                reuseHealthyRelayBridge: preserveBridge);
+        }
+
+        lock (_gate)
+        {
+            _activeProfile = new ActiveProfile(
+                upstream, filters, handle.ToList(), bypass.ToList(), autoReconnect, resolvedIp);
+        }
+
+        AppLog.Info($"[进程代理] 热重载内核规则完成（Handle {handle.Count} 条 / Bypass {bypass.Count} 条，中转桥端口保持 {ActiveRelayPort?.ToString() ?? "直连"}）");
+        WakeWatchdog();
+        return;
+
+    FallbackFullRestart:
+        Stop();
+        Start(upstream, filters, handle, bypass, autoReconnect);
+    }
+
+    /// <summary>
+    /// 外部通知系统刚从睡眠/休眠唤醒或网络切换，立刻触发看门狗体检与按需重建。
+    /// forceRecycle=true（休眠唤醒/断网恢复）会强制重建内核拦截通道；
+    /// forceRecycle=false（普通本机网络地址变更）会立即执行完整健康体检，仅在异常或上游 IP 变更时重连，避免无谓抖动。
+    /// </summary>
+    public void NotifyNetworkOrPowerResume(string reason = "系统休眠唤醒/网络变更", bool forceRecycle = true)
     {
         if (State is not (ProxyState.Started or ProxyState.Reconnecting)) return;
-        AppLog.Info($"[代理看门狗] 捕获事件：{reason}，立即检查链路并按需重连");
-        _networkChangedFlag = true;
+        if (forceRecycle)
+        {
+            AppLog.Info($"[代理看门狗] 捕获事件：{reason}，立即检查链路并重建通道");
+            _forceRecycleFlag = true;
+        }
+        else
+        {
+            AppLog.Info($"[代理看门狗] 捕获事件：{reason}，立即体检链路（健康则保持现有连接）");
+            _probeRequestedFlag = true;
+        }
         WakeWatchdog();
     }
 
@@ -506,11 +657,12 @@ public class ProxyController : IDisposable
         if (now - prev < TimeSpan.FromSeconds(6).Ticks)
             return;
         Interlocked.Exchange(ref _lastNetworkEventUtcTicks, now);
-        NotifyNetworkOrPowerResume("本机网络地址变更");
+        // Windows 虚拟网卡/IPv6/DHCP 续租会高频触发地址变更：仅触发立即体检，健康时不强制拆建通道
+        NotifyNetworkOrPowerResume("本机网络地址变更", forceRecycle: false);
     }
 
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
-        => NotifyNetworkOrPowerResume(e.IsAvailable ? "网络连接已恢复" : "本机网络暂时断开");
+        => NotifyNetworkOrPowerResume(e.IsAvailable ? "网络连接已恢复" : "本机网络暂时断开", forceRecycle: true);
 
     private ulong SafeGetUploadedBytes()
     {
@@ -578,8 +730,17 @@ public class ProxyController : IDisposable
 
                 if (State is ProxyState.Stopped or ProxyState.Stopping) break;
 
-                bool forceRecycle = _networkChangedFlag;
-                _networkChangedFlag = false;
+                // 同步外部 SwitchUpstream / ReloadRules 原子更新后的最新活动配置，防止看门狗沿用旧上游引发误重连
+                lock (_gate)
+                {
+                    if (_activeProfile is not null)
+                        currentProfile = _activeProfile;
+                }
+
+                bool forceRecycle = _forceRecycleFlag;
+                _forceRecycleFlag = false;
+                bool immediateProbe = _probeRequestedFlag;
+                _probeRequestedFlag = false;
 
                 bool driverRunning = false;
                 try { driverRunning = _driver.IsServiceRunning(); } catch { driverRunning = false; }
@@ -618,7 +779,7 @@ public class ProxyController : IDisposable
                 if (ct.IsCancellationRequested) break;
 
                 // HTTP 上游在驱动正常、本地中转桥正常、无网络切换且本周期有真实下行响应流量回传时，跳过主动外网 CONNECT 探活
-                if (driverRunning && localRelayHealthy && !trafficBlackhole && !forceRecycle && consecutiveFailures == 0
+                if (driverRunning && localRelayHealthy && !trafficBlackhole && !forceRecycle && !immediateProbe && consecutiveFailures == 0
                     && currentProfile.Upstream.IsHttp && hasFreshDownload)
                 {
                     continue;
@@ -633,6 +794,8 @@ public class ProxyController : IDisposable
 
                 if (driverRunning && localRelayHealthy && !trafficBlackhole && probe.Healthy && !forceRecycle && !upstreamIpChanged)
                 {
+                    if (immediateProbe)
+                        AppLog.Debug("[代理看门狗] 网络地址变更后体检通过，链路与上游均健康，保持现有中转桥不断流");
                     consecutiveFailures = 0;
                     continue;
                 }
@@ -656,6 +819,7 @@ public class ProxyController : IDisposable
                 SetState(ProxyState.Reconnecting, $"链路中断（{triggerReason}），正在等待恢复并自动重连…");
 
                 // 持续退避重连，直到上游恢复且 aio_init 重建成功，或用户手动停止代理
+                bool bridgeNeedsRecreate = !localRelayHealthy;
                 int attempt = 0;
                 int[] backoffSecs = { 2, 4, 6, 10, 15 };
 
@@ -670,11 +834,21 @@ public class ProxyController : IDisposable
                         SetHealthMessage($"上游已恢复，正在重建拦截引擎（第 {attempt} 次）…");
                         try
                         {
-                            // 先彻底释放旧中转桥与原生拦截器（等同于手动点击「停止代理」）
+                            // 若本地中转桥自身健康：仅强断旧活跃回环连接以加速 aio_free，保留 127.0.0.1:{ListenPort} 监听不换端口；
+                            // 若中转桥自身已异常：释放旧桥并在新建时优先复用原端口
+                            bool preserveBridge = false;
                             lock (_engineGate)
                             {
                                 if (ct.IsCancellationRequested || State != ProxyState.Reconnecting) break;
-                                DisposeBridgesLocked();
+                                if (!bridgeNeedsRecreate && _relayBridge is { IsAcceptLoopAlive: true })
+                                {
+                                    _relayBridge.DisconnectAllActiveConnections();
+                                    preserveBridge = true;
+                                }
+                                else
+                                {
+                                    DisposeBridgesLocked();
+                                }
                                 try { _aio.Free(); } catch { /* ignore */ }
                             }
 
@@ -692,7 +866,8 @@ public class ProxyController : IDisposable
                                     currentProfile.Upstream,
                                     currentProfile.Filters,
                                     currentProfile.Handle,
-                                    currentProfile.Bypass);
+                                    currentProfile.Bypass,
+                                    reuseHealthyRelayBridge: preserveBridge);
                             }
 
                             if (ct.IsCancellationRequested || State != ProxyState.Reconnecting) break;
@@ -710,7 +885,8 @@ public class ProxyController : IDisposable
                             zeroDownlinkStallCycles = 0;
                             lastUploadedBytes = SafeGetUploadedBytes();
                             lastDownloadedBytes = SafeGetDownloadedBytes();
-                            _networkChangedFlag = false;
+                            _forceRecycleFlag = false;
+                            _probeRequestedFlag = false;
                             var okMsg = $"已于 {DateTime.Now:HH:mm:ss} 自动重连恢复（累计恢复 {totalReconnects} 次）";
                             SetState(ProxyState.Started, okMsg);
                             AppLog.Info($"[代理看门狗] 进程代理重连成功 → {currentProfile.Upstream.NormalizedScheme}://{currentProfile.Upstream.Host}:{currentProfile.Upstream.Port}");
@@ -758,6 +934,8 @@ public class ProxyController : IDisposable
 
     private void DisposeBridgesLocked()
     {
+        if (_relayBridge is { ListenPort: > 0 } existing && _stickyRelayPort <= 0)
+            _stickyRelayPort = existing.ListenPort;
         try { _relayBridge?.Dispose(); } catch { }
         _relayBridge = null;
     }
@@ -766,10 +944,15 @@ public class ProxyController : IDisposable
         UpstreamSettings upstream,
         FilterSettings filters,
         IReadOnlyList<string> handle,
-        IReadOnlyList<string> bypass)
+        IReadOnlyList<string> bypass,
+        bool reuseHealthyRelayBridge = false)
     {
-        // 先释放旧中转桥（重连重建时不遗留端口）
-        DisposeBridgesLocked();
+        bool createdBridgeThisCall = false;
+        if (!reuseHealthyRelayBridge)
+        {
+            // 非原地复用路径：先释放旧中转桥（重连重建时不遗留端口）
+            DisposeBridgesLocked();
+        }
 
         try
         {
@@ -780,8 +963,8 @@ public class ProxyController : IDisposable
             var upstreamIp = ResolveUpstream(upstream.Host);
             var resolvedUpstream = upstream with { Host = upstreamIp };
 
-            bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp);
-            bool useLocalRelay = upstream.IsHttp || useDnsTcpRelay;
+            bool useDnsTcpRelay = filters.FilterDns && filters.DnsProxy && (filters.UseLocalDnsBridge || upstream.IsHttp || _connectionTracker is not null);
+            bool useLocalRelay = upstream.IsHttp || useDnsTcpRelay || _connectionTracker is not null;
 
             // 3. 过滤开关（布尔值按 netch 协议传 "true"/"false" 字符串）
             DialFlag(AioType.FilterLoopback, filters.FilterLoopback);
@@ -822,11 +1005,30 @@ public class ProxyController : IDisposable
             // 6. 上游连接（需要本地中转桥时让 Redirector.bin 连 127.0.0.1:<桥端口>，否则直连上游 SOCKS5）
             if (useLocalRelay)
             {
-                _relayBridge = new LocalSocks5RelayBridge(
-                    resolvedUpstream,
-                    enableDnsOverTcp: useDnsTcpRelay,
-                    primaryDnsHost: dnsHost,
-                    primaryDnsPort: dnsPortInt);
+                if (reuseHealthyRelayBridge && _relayBridge is { IsAcceptLoopAlive: true })
+                {
+                    _relayBridge.UpdateTarget(
+                        resolvedUpstream,
+                        enableDnsOverTcp: useDnsTcpRelay,
+                        primaryDnsHost: dnsHost,
+                        primaryDnsPort: dnsPortInt,
+                        displayUpstreamHost: upstream.Host);
+                }
+                else
+                {
+                    DisposeBridgesLocked();
+                    _relayBridge = new LocalSocks5RelayBridge(
+                        resolvedUpstream,
+                        enableDnsOverTcp: useDnsTcpRelay,
+                        primaryDnsHost: dnsHost,
+                        primaryDnsPort: dnsPortInt,
+                        tracker: _connectionTracker,
+                        displayUpstreamHost: upstream.Host,
+                        preferredPort: _stickyRelayPort);
+                    createdBridgeThisCall = true;
+                }
+
+                _stickyRelayPort = _relayBridge.ListenPort;
                 DialOrThrow(AioType.TgtHost, "127.0.0.1");
                 DialOrThrow(AioType.TgtPort, _relayBridge.ListenPort.ToString());
                 DialOrThrow(AioType.TgtUser, "");
@@ -834,6 +1036,7 @@ public class ProxyController : IDisposable
             }
             else
             {
+                DisposeBridgesLocked();
                 DialOrThrow(AioType.TgtHost, upstreamIp);
                 DialOrThrow(AioType.TgtPort, upstream.Port.ToString());
                 DialOrThrow(AioType.TgtUser, upstream.Username ?? "");
@@ -855,7 +1058,8 @@ public class ProxyController : IDisposable
         }
         catch
         {
-            DisposeBridgesLocked();
+            if (!reuseHealthyRelayBridge || createdBridgeThisCall)
+                DisposeBridgesLocked();
             throw;
         }
     }

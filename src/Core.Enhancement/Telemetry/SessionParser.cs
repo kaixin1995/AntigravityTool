@@ -442,7 +442,8 @@ internal sealed class SessionParser(ConversationDatabaseReader database, Func<do
         }
         foreach (string line in text.Split('\n'))
         {
-            if (line.Length == 0) continue;
+            var trimmed = line.AsSpan().Trim();
+            if (trimmed.Length < 2 || trimmed[0] != '{' || trimmed[^1] != '}') continue;
             try
             {
                 steps.Add(new ProgressReader.TranscriptStep(JsonDocument.Parse(line).RootElement.Clone()));
@@ -505,7 +506,9 @@ internal sealed class SessionParser(ConversationDatabaseReader database, Func<do
             foreach (var property in rawArgs.EnumerateObject())
             {
                 JsonNode? value = JsonSerializer.SerializeToNode(property.Value, Js.Json);
-                if (value is JsonValue text && text.TryGetValue(out string? encoded) && encoded.StartsWith('"'))
+                if (value is JsonValue text && text.TryGetValue(out string? encoded)
+                    && encoded.Length >= 2 && encoded[0] == '"' && encoded[^1] == '"'
+                    && !encoded.AsSpan().ContainsAny('\r', '\n'))
                 {
                     try
                     {

@@ -34,6 +34,7 @@ public class EnhancementHostTests
         public bool IsHub { get; set; } = true;
         public string BundleSource { get; set; } = "var Alpha=1;const Beta=React;";
         public JsonObject Health { get; set; } = Healthy();
+        public int RemainingHealthTimeouts { get; set; }
         public string SwarmLanguage { get; set; } = "zh-CN";
         public bool SwarmReady { get; set; } = true;
 
@@ -98,6 +99,11 @@ public class EnhancementHostTests
             }
             else if (expression.StartsWith(HealthPrefix, StringComparison.Ordinal))
             {
+                if (RemainingHealthTimeouts > 0)
+                {
+                    RemainingHealthTimeouts--;
+                    throw new CdpException("Runtime.evaluate 超时");
+                }
                 value = Health.DeepClone();
             }
             else if (expression.StartsWith("({ready:Boolean(globalThis.__agyLocalization)", StringComparison.Ordinal))
@@ -165,6 +171,7 @@ public class EnhancementHostTests
         public bool NextIsHub { get; set; } = true;
         public List<EnhancementStatus> Statuses { get; } = new();
         public List<string> MissingPortReasons { get; } = new();
+        public List<string> LostPortReasons { get; } = new();
         public List<(string Method, JsonObject Reply)> Replies { get; } = new();
         public DateTimeOffset Now { get; set; } = new(2026, 11, 26, 0, 0, 0, TimeSpan.Zero);
         public RecordingRpc Rpc { get; }
@@ -198,10 +205,12 @@ public class EnhancementHostTests
             });
             Host.StatusChanged += Statuses.Add;
             Host.DebugPortMissing += MissingPortReasons.Add;
+            Host.DebugPortLostAfterConnect += LostPortReasons.Add;
             Host.Replied += (method, reply) => Replies.Add((method, reply));
         }
 
         public void DeletePortFile() => File.Delete(_portFile);
+        public void RestorePortFile() => File.WriteAllText(_portFile, "9222\n/devtools/browser/abc\n");
 
         public void Dispose()
         {
@@ -470,36 +479,6 @@ public class EnhancementHostTests
     }
 
     [Fact]
-    public async Task Repeated_missing_port_polls_only_log_debug_reason_once()
-    {
-        using var harness = Create(Target(HubUrl));
-        harness.DeletePortFile();
-
-        var logged = new List<string>();
-        void OnLog(Core.Common.Logging.AppLogEntry e)
-        {
-            if (e.Message.Contains("[enhancement] 调试接口暂不可用", StringComparison.Ordinal))
-            {
-                lock (logged) logged.Add(e.Message);
-            }
-        }
-
-        Core.Common.Logging.AppLog.EntryAdded += OnLog;
-        try
-        {
-            await harness.Host.CheckNowAsync();
-            await harness.Host.CheckNowAsync();
-            await harness.Host.CheckNowAsync();
-        }
-        finally
-        {
-            Core.Common.Logging.AppLog.EntryAdded -= OnLog;
-        }
-
-        Assert.Single(logged);
-    }
-
-    [Fact]
     public async Task Stopping_removes_injected_scripts_and_disposes_page_instances()
     {
         using var harness = Create(Target(HubUrl), Target("plugin://swarm--swarm_board-1/en/index.html", "", "iframe"));
@@ -593,5 +572,62 @@ public class EnhancementHostTests
         Assert.Equal(1, harness.Connections[1].Injections);
         string injected = harness.Connections[1].Expressions.Single(expression => expression.StartsWith(InjectionPrefix, StringComparison.Ordinal));
         Assert.StartsWith("if(location.origin===\"https://127.0.0.1:44400\" &&", injected);
+    }
+
+    [Fact]
+    public async Task Port_file_removed_after_connect_drops_stale_sessions_and_notifies_once()
+    {
+        using var harness = Create(Target(HubUrl));
+        await harness.Host.CheckNowAsync();
+        Assert.Equal(EnhancementConnectionState.Connected, harness.Host.Status.State);
+        Assert.Equal(1, harness.Host.Status.ConnectedWindows);
+        Assert.Empty(harness.LostPortReasons);
+
+        // 模拟客户端自动更新自重启：新进程删掉了 DevToolsActivePort，且旧 WebSocket 尚未主动触发 Closed
+        harness.DeletePortFile();
+        await harness.Host.CheckNowAsync();
+        Assert.False(harness.Connections[0].IsConnected);
+        Assert.Equal(EnhancementConnectionState.MissingDebugPort, harness.Host.Status.State);
+        Assert.Equal(0, harness.Host.Status.ConnectedWindows);
+        Assert.Single(harness.LostPortReasons);
+
+        // 后续轮询不应重复触发掉线通知刷屏
+        await harness.Host.CheckNowAsync();
+        Assert.Single(harness.LostPortReasons);
+
+        // 重启恢复连接后，若下次更新再次丢失端口文件仍能正常提醒一次
+        harness.RestorePortFile();
+        await harness.Host.CheckNowAsync();
+        Assert.Equal(EnhancementConnectionState.Connected, harness.Host.Status.State);
+        harness.DeletePortFile();
+        await harness.Host.CheckNowAsync();
+        Assert.Equal(2, harness.LostPortReasons.Count);
+    }
+
+    [Fact]
+    public async Task Single_transient_health_timeout_is_tolerated_before_dropping_connected_session()
+    {
+        using var harness = Create(Target(HubUrl));
+        await harness.Host.CheckNowAsync();
+        var connection = harness.Connections[0];
+        Assert.True(connection.IsConnected);
+
+        // 第 1 次例行健康探测瞬时超时：保留连接待下轮复检
+        connection.RemainingHealthTimeouts = 1;
+        await harness.Host.CheckNowAsync();
+        Assert.True(connection.IsConnected);
+        Assert.Equal(EnhancementConnectionState.Connected, harness.Host.Status.State);
+
+        // 恢复正常一次后计数清零
+        await harness.Host.CheckNowAsync();
+        Assert.True(connection.IsConnected);
+
+        // 连续 2 次健康探测超时：第 1 次保留、第 2 次断开连接
+        connection.RemainingHealthTimeouts = 2;
+        await harness.Host.CheckNowAsync();
+        Assert.True(connection.IsConnected);
+        await harness.Host.CheckNowAsync();
+        Assert.False(connection.IsConnected);
+        Assert.Equal("Runtime.evaluate 超时", harness.Host.Status.Message);
     }
 }

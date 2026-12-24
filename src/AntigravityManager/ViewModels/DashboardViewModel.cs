@@ -111,6 +111,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _proxyActionLabel = "启动代理";
     [ObservableProperty] private string _upstreamSummary = "127.0.0.1:1080";
     [ObservableProperty] private string _selfRouteSummary = "本程序：自动直连";
+    [ObservableProperty] private string _proxyTargetsSummary = "已纳管 2/6 款 AI 工具";
     [ObservableProperty] private string _autoRefreshStatusText = "自动刷新：准备中";
     [ObservableProperty] private string _upSpeedText = "0 B/s";
     [ObservableProperty] private string _downSpeedText = "0 B/s";
@@ -335,6 +336,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         UpstreamSummary = $"{scheme}  {up.Host}:{up.Port}";
         var selfDesc = AppServices.GetSelfProxyOptions().DescribeEffectiveRoute();
         SelfRouteSummary = $"本程序：{selfDesc.ShortLabel}";
+        var enabledCount = AppServices.Config.Proxy.Targets?.CountEnabled() ?? 2;
+        ProxyTargetsSummary = $"已纳管 {enabledCount}/6 款 AI 工具";
     }
 
     public void SyncAutoRefreshPresetFromConfig()

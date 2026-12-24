@@ -174,7 +174,16 @@
             <!-- 客户端可执行路径 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="客户端路径（便携版或自定义安装目录增强）" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="客户端路径（便携版或自定义安装目录增强）" Style="{DynamicResource TextSection}" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Style="{DynamicResource BtnPrimaryCompact}" Content="管理侧栏快速启动品牌…"
+                                Click="OnManageQuickLaunchClick"
+                                ToolTip="自定义左侧「快速启动」卡片的品牌数量、小卡片顺序与启动项，或自动扫描本机 AI 工具"/>
+                    </Grid>
                     <TextBlock Text="留空时自动探测 %APPDATA% 标准位置；指定可执行文件可优先定位便携版 state.vscdb 与 storage.json。"
                                Style="{DynamicResource TextMuted}" Margin="0,0,0,14"/>
                     <Grid>

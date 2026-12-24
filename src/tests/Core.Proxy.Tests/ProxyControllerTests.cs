@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using Core.Proxy.Controller;
 using Core.Proxy.Driver;
 using Core.Proxy.Interop;
@@ -402,6 +404,239 @@ public class ProxyControllerTests
             Assert.Equal(ProxyState.Started, controller.State);
             Assert.Equal(1, reconnects);
             Assert.Equal(2, aio.InitCount);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Watchdog_PowerResumeAndReconnect_PreservesLocalRelayPort()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "1.2.3.4", "OK"));
+
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromSeconds(10),
+            retryQuickInterval: TimeSpan.FromMilliseconds(25),
+            isAdministrator: () => true);
+
+        var reconnectedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.Reconnected += count => reconnectedTcs.TrySetResult(count);
+
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
+        try
+        {
+            Assert.NotNull(controller.ActiveRelayPort);
+            int initialPort = controller.ActiveRelayPort!.Value;
+
+            controller.NotifyNetworkOrPowerResume("系统休眠唤醒", forceRecycle: true);
+
+            var completed = await Task.WhenAny(reconnectedTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(reconnectedTcs.Task, completed);
+            Assert.Equal(1, await reconnectedTcs.Task);
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.True(aio.InitCount >= 2);
+
+            // 重连重建内核拦截引擎后，本地中转桥端口必须保持不变
+            Assert.Equal(initialPort, controller.ActiveRelayPort);
+            var dialedPorts = aio.Dials.Where(d => d.Type == AioType.TgtPort).Select(d => d.Value).ToList();
+            Assert.True(dialedPorts.Count >= 2);
+            Assert.All(dialedPorts, p => Assert.Equal(initialPort.ToString(), p));
+
+            // 已启动的客户端继续连接原端口应能立即完成 SOCKS5 握手
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, initialPort);
+            await using var stream = client.GetStream();
+            await stream.WriteAsync(new byte[] { 0x05, 0x01, 0x00 });
+            var resp = new byte[2];
+            await stream.ReadExactlyAsync(resp);
+            Assert.Equal(new byte[] { 0x05, 0x00 }, resp);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public void StopThenStart_ReusesSameLocalRelayPort()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(aio, driver, isAdministrator: () => true);
+
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        Assert.NotNull(controller.ActiveRelayPort);
+        int firstPort = controller.ActiveRelayPort!.Value;
+
+        controller.Stop();
+        Assert.Null(controller.ActiveRelayPort);
+
+        // 模拟规则热重载或用户手动停止后再次启动：应复用同一个中转桥端口
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "claude\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        try
+        {
+            Assert.Equal(firstPort, controller.ActiveRelayPort);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Watchdog_NetworkAddressChangedWhileHealthy_DoesNotRecycleEngineOrChangePort()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "1.2.3.4", "OK"));
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromSeconds(10),
+            retryQuickInterval: TimeSpan.FromMilliseconds(25),
+            isAdministrator: () => true);
+
+        int reconnects = 0;
+        controller.Reconnected += _ => Interlocked.Increment(ref reconnects);
+
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
+        try
+        {
+            Assert.NotNull(controller.ActiveRelayPort);
+            int initialPort = controller.ActiveRelayPort!.Value;
+
+            // 模拟 Windows 频繁抛出本机网络地址变更，但上游与驱动实际均健康
+            for (int i = 0; i < 3; i++)
+            {
+                controller.NotifyNetworkOrPowerResume("本机网络地址变更", forceRecycle: false);
+                await Task.Delay(50);
+            }
+
+            var waitClock = Stopwatch.StartNew();
+            while (prober.CallCount == 0 && waitClock.Elapsed < TimeSpan.FromSeconds(2))
+                await Task.Delay(20);
+
+            Assert.True(prober.CallCount >= 1, "网络地址变更后看门狗应执行了真实健康体检");
+            await Task.Delay(80);
+            Assert.Equal(0, Volatile.Read(ref reconnects));
+            Assert.Equal(0, aio.FreeCount);
+            Assert.Equal(1, aio.InitCount);
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(initialPort, controller.ActiveRelayPort);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Watchdog_NetworkAddressChangedWhenUpstreamIpChanges_RecyclesEngineButKeepsRelayPort()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        // 首次网络变更体检回报新解析 IP，触发看门狗按需重连
+        var prober = new SequenceUpstreamProber(_ => new UpstreamProbeResult(true, "5.6.7.8", "OK"));
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(
+            aio, driver, prober,
+            healthCheckInterval: TimeSpan.FromSeconds(10),
+            retryQuickInterval: TimeSpan.FromMilliseconds(25),
+            isAdministrator: () => true);
+
+        var reconnectedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.Reconnected += count => reconnectedTcs.TrySetResult(count);
+
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: true);
+        try
+        {
+            Assert.NotNull(controller.ActiveRelayPort);
+            int initialPort = controller.ActiveRelayPort!.Value;
+
+            controller.NotifyNetworkOrPowerResume("本机网络地址变更", forceRecycle: false);
+
+            var completed = await Task.WhenAny(reconnectedTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(reconnectedTcs.Task, completed);
+            Assert.Equal(1, await reconnectedTcs.Task);
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.True(aio.InitCount >= 2);
+            Assert.Equal(initialPort, controller.ActiveRelayPort);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public void SwitchUpstream_WithActiveRelayBridge_HotSwapsWithoutAioFree()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(
+            aio, driver,
+            isAdministrator: () => true);
+
+        controller.Start(Upstream, relayFilters, new[] { "claude\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        try
+        {
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(1, aio.InitCount);
+            Assert.Equal(0, aio.FreeCount);
+            int initialRelayPort = controller.ActiveRelayPort!.Value;
+
+            // 切号联动切换至新静态代理：本地中转桥原地热更新，内核驱动零卸载（aio_free 次数恒为 0）
+            var nextUpstream = new UpstreamSettings("5.6.7.8", 1081, "u1", "p1", "http");
+            controller.SwitchUpstream(nextUpstream);
+
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(0, aio.FreeCount);
+            Assert.Equal(1, aio.InitCount);
+            Assert.Equal(initialRelayPort, controller.ActiveRelayPort);
+            Assert.True(controller.IsHttpRelayActive);
+            Assert.Equal("5.6.7.8", controller.ActiveUpstream?.Host);
+            Assert.Equal(1081, controller.ActiveUpstream?.Port);
+        }
+        finally
+        {
+            controller.Stop();
+        }
+    }
+
+    [Fact]
+    public void ReloadRules_WithActiveRelayBridge_PreservesRelayListenPort()
+    {
+        var aio = new MockAio();
+        var driver = new MockDriverService();
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+
+        using var controller = new ProxyController(
+            aio, driver,
+            isAdministrator: () => true);
+
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        try
+        {
+            int initialRelayPort = controller.ActiveRelayPort!.Value;
+
+            controller.ReloadRules(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "claude\\.exe$" }, Array.Empty<string>());
+
+            Assert.Equal(ProxyState.Started, controller.State);
+            Assert.Equal(initialRelayPort, controller.ActiveRelayPort);
+            Assert.Equal(2, aio.InitCount);
+            Assert.Contains(aio.Dials, d => d.Type == AioType.AddName && d.Value == "claude\\.exe$");
         }
         finally
         {

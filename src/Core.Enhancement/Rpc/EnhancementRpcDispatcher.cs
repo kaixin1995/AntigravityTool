@@ -367,6 +367,38 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
         return new DashboardAnalyticsResult(summary, successCount, inputTokens, cacheReadTokens, avgCost, models, requestRows, errorRows);
     }, ct);
 
+    /// <summary>
+    /// 按指定账号的配额桶（5 小时限额 / 7 天限额）结合本机会话请求库，生成「上个窗口用量 · 当前窗口已用 · 当前窗口预测」卡片数据。
+    /// 纯只读聚合，不改动账号时间线或历史样本。
+    /// </summary>
+    public Task<IReadOnlyList<QuotaWindowCardData>> GetAccountQuotaWindowsAsync(
+        string? accountEmail,
+        IReadOnlyList<QuotaWindowBucketInput> buckets,
+        bool isCurrentActiveAccount = false,
+        bool force = false,
+        CancellationToken ct = default) => Task.Run(() =>
+    {
+        ct.ThrowIfCancellationRequested();
+        if (buckets is null || buckets.Count == 0)
+            return (IReadOnlyList<QuotaWindowCardData>)Array.Empty<QuotaWindowCardData>();
+
+        JsonObject data = _dashboard.Build(_options.AntigravityDataDirectory, force);
+        JsonArray? rates = _pricing.Get()["rates"] as JsonArray;
+        string pricingMode = _options.Settings.Get().PricingMode;
+        int knownCount = _options.KnownAccountCount();
+
+        return QuotaWindowAnalytics.BuildCards(
+            accountEmail,
+            isCurrentActiveAccount,
+            knownCount,
+            buckets,
+            data["requests"] as JsonArray,
+            rates,
+            pricingMode,
+            _quota,
+            Now);
+    }, ct);
+
     /// <summary>手动检查上游是否发布了新版本（供本软件的增强页使用）；网络失败时抛异常。</summary>
     public Task<JsonObject> CheckUpstreamAsync(CancellationToken ct = default) => _updates.CheckAsync(EffectiveScriptVersion, ct);
 

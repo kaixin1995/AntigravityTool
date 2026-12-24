@@ -12,6 +12,7 @@ public class AppConfig
     public GeneralConfig General { get; set; } = new();
     public ProxySectionConfig Proxy { get; set; } = new();
     public UserAgentConfig UserAgent { get; set; } = new();
+    public QuickLaunchConfig QuickLaunch { get; set; } = new();
 }
 
 public class AutoRefreshConfig
@@ -71,8 +72,23 @@ public class ProxySectionConfig
     /// <summary>兼容旧版配置字段；与 SelfProxyMode == "upstream" 保持双向同步。</summary>
     public bool ManageThroughProxy { get; set; }
 
+    /// <summary>默认本地混合中转桥监听端口（避开常见代理端口与 49152~65535 动态端口池，冲突时自动回退空闲端口）。</summary>
+    public const int DefaultLocalRelayPort = 27890;
+
     /// <summary>进程代理运行期间是否启用健康监测与断线自动重连（默认开启）。</summary>
     public bool AutoReconnect { get; set; } = true;
+
+    /// <summary>从本软件启动受控 AI 客户端时，强制注入进程级代理环境指向本地混合监控桥（覆盖系统代理，防止旁路偷连）。</summary>
+    public bool ForceHijackAppProxy { get; set; } = true;
+
+    /// <summary>
+    /// 本地混合中转桥期望固定监听端口（默认 27890；端口被占用或受系统保留时自动回退随机空闲端口）。
+    /// 保持端口稳定可避免看门狗重连、规则热重载或重启管理器后，已启动的强接管 AI 客户端断网。
+    /// </summary>
+    public int LocalRelayPort { get; set; } = DefaultLocalRelayPort;
+
+    [JsonIgnore]
+    public int EffectiveLocalRelayPort => LocalRelayPort is > 0 and <= 65535 ? LocalRelayPort : DefaultLocalRelayPort;
 
     [JsonIgnore]
     public string EffectiveSelfProxyMode => SelfProxyModes.Normalize(SelfProxyMode, ManageThroughProxy);
@@ -110,7 +126,7 @@ public static class SelfProxyModes
 }
 
 /// <summary>
-/// 进程代理目标客户端配置：支持 Antigravity Desktop 与 Google Antigravity CLI 独立开关及手动路径覆写。
+/// 进程代理目标客户端配置：支持 Antigravity / Claude / Codex 共 6 个桌面端与 CLI 的独立开关及手动路径覆写。
 /// 路径留空时自动扫描本机安装；若便携版/自定义目录未扫到，可手动指定 .exe 或安装目录。
 /// </summary>
 public class ProxyTargetsConfig
@@ -120,6 +136,42 @@ public class ProxyTargetsConfig
 
     public bool ProxyCli { get; set; } = true;
     public string? CliPath { get; set; }
+
+    public bool ProxyClaudeDesktop { get; set; } = false;
+    public string? ClaudeDesktopPath { get; set; }
+
+    public bool ProxyClaudeCli { get; set; } = false;
+    public string? ClaudeCliPath { get; set; }
+
+    public bool ProxyCodexDesktop { get; set; } = false;
+    public string? CodexDesktopPath { get; set; }
+
+    public bool ProxyCodexCli { get; set; } = false;
+    public string? CodexCliPath { get; set; }
+
+    public int CountEnabled()
+    {
+        int count = 0;
+        if (ProxyDesktop) count++;
+        if (ProxyCli) count++;
+        if (ProxyClaudeDesktop) count++;
+        if (ProxyClaudeCli) count++;
+        if (ProxyCodexDesktop) count++;
+        if (ProxyCodexCli) count++;
+        return count;
+    }
+
+    public List<string> GetEnabledDisplayNames()
+    {
+        var list = new List<string>(6);
+        if (ProxyDesktop) list.Add("Antigravity Desktop");
+        if (ProxyCli) list.Add("agy CLI");
+        if (ProxyClaudeDesktop) list.Add("Claude Desktop");
+        if (ProxyClaudeCli) list.Add("Claude Code CLI");
+        if (ProxyCodexDesktop) list.Add("Codex Desktop");
+        if (ProxyCodexCli) list.Add("Codex CLI");
+        return list;
+    }
 }
 
 public class UpstreamProxyConfig
@@ -197,6 +249,89 @@ public class UserAgentConfig
     public string? Saved { get; set; }
 }
 
+/// <summary>左侧边栏多品牌快速启动配置（持久化在 config.json，支持自由配置品牌小卡片与启动项数量）。</summary>
+public class QuickLaunchConfig
+{
+    public List<QuickLaunchBrandConfig> Brands { get; set; } = new();
+
+    /// <summary>若配置为空（首次升级或全新安装），自动填充内置的 Antigravity / Claude / Codex 三个默认品牌卡片。</summary>
+    public void EnsureInitialized()
+    {
+        Brands ??= new List<QuickLaunchBrandConfig>();
+        if (Brands.Count > 0) return;
+        Brands.AddRange(BuildDefaultBrands());
+    }
+
+    public static List<QuickLaunchBrandConfig> BuildDefaultBrands() => new()
+    {
+        new QuickLaunchBrandConfig
+        {
+            Id = "antigravity",
+            Name = "Antigravity",
+            AccentColor = "#7C6CFF",
+            Visible = true,
+            IsBuiltin = true,
+            Items = new List<QuickLaunchItemConfig>
+            {
+                new() { Id = "ag-desktop", Label = "桌面版", BuiltinTargetKey = "classic", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
+                new() { Id = "ag-ide", Label = "IDE", BuiltinTargetKey = "ide", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
+                new() { Id = "ag-cli", Label = "CLI", BuiltinTargetKey = "cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
+            },
+        },
+        new QuickLaunchBrandConfig
+        {
+            Id = "claude",
+            Name = "Claude",
+            AccentColor = "#D97757",
+            Visible = true,
+            IsBuiltin = true,
+            Items = new List<QuickLaunchItemConfig>
+            {
+                new() { Id = "claude-desktop", Label = "桌面版", BuiltinTargetKey = "claude-desktop", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
+                new() { Id = "claude-cli", Label = "CLI", BuiltinTargetKey = "claude-cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
+            },
+        },
+        new QuickLaunchBrandConfig
+        {
+            Id = "codex",
+            Name = "Codex",
+            AccentColor = "#10A37F",
+            Visible = true,
+            IsBuiltin = true,
+            Items = new List<QuickLaunchItemConfig>
+            {
+                new() { Id = "codex-desktop", Label = "桌面版", BuiltinTargetKey = "codex-desktop", IsCli = false, EnableProxyGuard = true, AutoAddProxyRule = false },
+                new() { Id = "codex-cli", Label = "CLI", BuiltinTargetKey = "codex-cli", IsCli = true, EnableProxyGuard = true, AutoAddProxyRule = false },
+            },
+        },
+    };
+}
+
+public class QuickLaunchBrandConfig
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
+    public string Name { get; set; } = "新品牌";
+    public string AccentColor { get; set; } = "#38BDF8";
+    public bool Visible { get; set; } = true;
+    public bool IsBuiltin { get; set; }
+    public List<QuickLaunchItemConfig> Items { get; set; } = new();
+}
+
+public class QuickLaunchItemConfig
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
+    public string Label { get; set; } = "桌面版";
+    /// <summary>自定义可执行文件或脚本路径；内置项留空时自动跟随系统探测路径。</summary>
+    public string? ExecutablePath { get; set; }
+    public bool IsCli { get; set; }
+    public bool EnableProxyGuard { get; set; } = true;
+    /// <summary>是否自动把自定义项的路径合成到进程代理 Handle 拦截规则中。</summary>
+    public bool AutoAddProxyRule { get; set; } = true;
+    public string? ExtraArguments { get; set; }
+    /// <summary>内置自动扫描绑定键（classic / ide / cli / claude-desktop / claude-cli / codex-desktop / codex-cli）。</summary>
+    public string? BuiltinTargetKey { get; set; }
+}
+
 public static class ProxyDefaults
 {
     /// <summary>首次加载配置时确保内置规则组与子配置节点就绪（不覆盖用户修改）。</summary>
@@ -209,6 +344,8 @@ public static class ProxyDefaults
         config.Proxy.Targets ??= new ProxyTargetsConfig();
         config.Proxy.RuleSets ??= new List<RuleSetConfig>();
         config.Proxy.SetSelfProxyMode(config.Proxy.EffectiveSelfProxyMode);
+        config.QuickLaunch ??= new QuickLaunchConfig();
+        config.QuickLaunch.EnsureInitialized();
 
         foreach (var builtin in new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters })
         {
