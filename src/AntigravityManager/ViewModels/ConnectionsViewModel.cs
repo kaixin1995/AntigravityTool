@@ -349,7 +349,7 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
         new[] { "全部程序", "Antigravity", "Claude", "Codex", "其他进程" };
 
     public ObservableCollection<PlatformExitCardVm> PlatformRoutes { get; }
-    public ObservableCollection<ConnectionRowVm> FilteredConnections { get; } = new();
+    [ObservableProperty] private ObservableCollection<ConnectionRowVm> _filteredConnections = new();
 
     public event Action<string>? Toast;
     public Func<Task>? StartProxyHandler { get; set; }
@@ -727,9 +727,8 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
                 .ToList();
         }
 
-        FilteredConnections.Clear();
-        foreach (var row in rows)
-            FilteredConnections.Add(row);
+        // 单次整体替换集合，避免每秒刷新时 Clear + 逐条 Add 触发数百次 WPF CollectionChanged 布局通知
+        FilteredConnections = new ObservableCollection<ConnectionRowVm>(rows);
 
         HasConnections = FilteredConnections.Count > 0;
         if (!HasConnections)
